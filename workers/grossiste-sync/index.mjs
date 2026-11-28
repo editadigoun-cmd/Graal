@@ -38,7 +38,8 @@ async function promoLogin(page,env){
   for(let i=0;i<count;i++){
    const b=buttons.nth(i);
    const meta=await b.evaluate(e=>({value:e.value||"",text:(e.innerText||e.textContent||"").trim(),onclick:e.getAttribute("onclick")||""}));
-   if(/valid\\s*\\(/i.test(meta.onclick)||/entrée|entree|enter|\\bok\\b/i.test(meta.value+" "+meta.text)){
+   const label=(meta.value+" "+meta.text).toLowerCase();
+   if(meta.onclick.toLowerCase().includes("valid(")||["entrée","entree","enter","ok"].some(x=>label.includes(x))){
     await timed(b.click({timeout:10000}),12000,stage+"_click");return true;
    }
   }
@@ -46,7 +47,6 @@ async function promoLogin(page,env){
  };
  if(!env.PROMO_USERNAME||!env.PROMO_PASSWORD||!env.PROMO_SECOND_PASSWORD)
   return{ok:false,reason:"promo_credentials_incomplete",diagnostics:await inspect()};
- // Step 1: the initial page explicitly asks for User and Password.
  const user=page.locator('input[name="name1"]:visible').first();
  const firstPassword=page.locator('input[name="name2"]:visible').first();
  if(!(await timed(user.count(),8000,"promo_user_field"))||!(await timed(firstPassword.count(),8000,"promo_first_password_field")))
@@ -56,21 +56,20 @@ async function promoLogin(page,env){
  if(!(await submit("promo_first_login")))return{ok:false,reason:"promo_first_login_button_not_found",diagnostics:await inspect()};
  try{await timed(page.waitForLoadState("domcontentloaded",{timeout:18000}),19000,"promo_first_login_navigation")}catch{}
  await timed(page.waitForTimeout(1500),3000,"promo_first_login_wait");
- let afterFirst=await inspect();
+ const afterFirst=await inspect();
  if(afterFirst.verificationRequired)return{ok:false,reason:"verification_required_after_first_login",diagnostics:afterFirst};
- // Step 2: PROMO asks for a separate second password on a new screen.
  const secondCount=await timed(visiblePasswords.count(),8000,"promo_second_password_count");
  if(!secondCount)return{ok:false,reason:"promo_second_password_screen_not_found",diagnostics:afterFirst};
- const secondField=visiblePasswords.first();
- await timed(secondField.fill(env.PROMO_SECOND_PASSWORD),10000,"promo_second_password_fill");
+ await timed(visiblePasswords.first().fill(env.PROMO_SECOND_PASSWORD),10000,"promo_second_password_fill");
  if(!(await submit("promo_second_login")))return{ok:false,reason:"promo_second_login_button_not_found",diagnostics:await inspect()};
  try{await timed(page.waitForLoadState("domcontentloaded",{timeout:18000}),19000,"promo_second_login_navigation")}catch{}
  await timed(page.waitForTimeout(1800),3500,"promo_second_login_wait");
  const finalDiagnostics=await inspect();
  if(finalDiagnostics.verificationRequired)return{ok:false,reason:"verification_required_after_second_login",diagnostics:finalDiagnostics};
  const passwordStillVisible=await timed(visiblePasswords.count(),8000,"promo_final_password_count");
- const loginText=/user\\s*:|password\\s*:/i.test(finalDiagnostics.bodyTextExcerpt||"");
- const protectedSignals=(finalDiagnostics.pageTextSignals||[]).some(x=>["laboratoire","produit","commande","vente","statistique"].includes(x))||finalDiagnostics.links.length>0||finalDiagnostics.tables.some(t=>t.rowCount>0);
+ const finalText=(finalDiagnostics.bodyTextExcerpt||"").toLowerCase();
+ const loginText=finalText.includes("user")&&finalText.includes("password");
+ const protectedSignals=(finalDiagnostics.pageTextSignals||[]).length>0||finalDiagnostics.links.length>0||finalDiagnostics.tables.some(t=>t.rowCount>0);
  if(passwordStillVisible&&loginText&&!protectedSignals)
   return{ok:false,reason:"promo_second_password_rejected_or_not_submitted",diagnostics:finalDiagnostics};
  return{ok:true,diagnostics:finalDiagnostics};
