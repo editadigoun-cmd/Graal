@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import dayjs from 'dayjs'
 import { Card } from '@/components/ui/Card'
+import { Skeleton } from '@/components/ui/Skeleton'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { IconPlus } from '@/components/ui/icons'
@@ -19,7 +20,7 @@ export default function RapportActiviteHebdomadaire() {
   const [formOpen, setFormOpen] = useState(false)
 
   async function load() {
-    if (profile?.role === 'superviseur') { setLoading(false); return }
+    if (profile?.role === 'superviseur') return
     const [{ data: v }, { data: r }, teams] = await Promise.all([
       supabase.from('profiles').select('id,full_name').eq('role','vm').eq('actif',true).order('full_name'),
       supabase.from('rapports_activite_hebdomadaires' as any).select('*').order('semaine_debut',{ascending:false}).limit(100) as any,
