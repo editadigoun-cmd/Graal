@@ -30,22 +30,50 @@ const links=[...document.querySelectorAll("a")].filter(visible).map(a=>({text:(a
 const downloads=[...document.querySelectorAll("a[href],button")].filter(visible).map(e=>({label:(e.innerText||e.textContent||"").trim().slice(0,120),url:e.href||"",download:e.getAttribute("download")||"",type:e.getAttribute("type")||""})).filter(x=>/pdf|csv|excel|export|télécharg|download|rapport/i.test(x.label+" "+x.url+" "+x.download)).slice(0,50);
 return{url:location.href,title:document.title,text,tables,links,downloadCandidates:downloads}})}
 async function promoLogin(page,env){
- // PROMO starts with a single "code identifiant" prompt (field f1_4),
- // not the generic username/password form used by ordinary websites.
- const identifier=page.locator('#f1_4').first();
- if(!(await timed(identifier.count(),8000,"promo_identifier_form")))return{ok:false,reason:"promo_identifier_field_not_found",diagnostics:await timed(diagnostics(page),LIMIT.diagnostics,"promo_identifier_diagnostics")};
- if(!env.PROMO_USERNAME)return{ok:false,reason:"promo_identifier_missing",diagnostics:await timed(diagnostics(page),LIMIT.diagnostics,"promo_identifier_diagnostics")};
- await timed(identifier.fill(env.PROMO_USERNAME),10000,"promo_identifier_fill");
- const enter=page.locator('#1_btn').first();
- if(!(await timed(enter.count(),8000,"promo_enter_button")))return{ok:false,reason:"promo_enter_button_not_found",diagnostics:await timed(diagnostics(page),LIMIT.diagnostics,"promo_enter_diagnostics")};
- await timed(enter.click({timeout:10000}),12000,"promo_enter_click");
- try{await timed(page.waitForLoadState("domcontentloaded",{timeout:15000}),16000,"promo_after_identifier")}catch{}
- await timed(page.waitForTimeout(1800),4000,"promo_after_identifier_wait");
- const d=await timed(diagnostics(page),LIMIT.diagnostics,"promo_after_identifier_diagnostics");
- if(d.verificationRequired)return{ok:false,reason:"verification_required",diagnostics:d};
- const stillIdentifier=d.url===PROMO_PORTAL&&d.bodyTextExcerpt?.includes("Veuillez saisir votre code identifiant");
- if(stillIdentifier)return{ok:false,reason:"promo_identifier_rejected_or_not_submitted",diagnostics:d};
- return{ok:true,diagnostics:d};
+ const inspect=()=>timed(diagnostics(page),LIMIT.diagnostics,"promo_login_diagnostics");
+ const visiblePasswords=page.locator('input[type="password"]:visible');
+ const submit=async(stage)=>{
+  const buttons=page.locator('input[type="button"]:visible,button:visible,input[type="submit"]:visible');
+  const count=await timed(buttons.count(),8000,stage+"_buttons");
+  for(let i=0;i<count;i++){
+   const b=buttons.nth(i);
+   const meta=await b.evaluate(e=>({value:e.value||"",text:(e.innerText||e.textContent||"").trim(),onclick:e.getAttribute("onclick")||""}));
+   if(/valid\\s*\\(/i.test(meta.onclick)||/entrée|entree|enter|\\bok\\b/i.test(meta.value+" "+meta.text)){
+    await timed(b.click({timeout:10000}),12000,stage+"_click");return true;
+   }
+  }
+  return false;
+ };
+ if(!env.PROMO_USERNAME||!env.PROMO_PASSWORD||!env.PROMO_SECOND_PASSWORD)
+  return{ok:false,reason:"promo_credentials_incomplete",diagnostics:await inspect()};
+ // Step 1: the initial page explicitly asks for User and Password.
+ const user=page.locator('input[name="name1"]:visible').first();
+ const firstPassword=page.locator('input[name="name2"]:visible').first();
+ if(!(await timed(user.count(),8000,"promo_user_field"))||!(await timed(firstPassword.count(),8000,"promo_first_password_field")))
+  return{ok:false,reason:"promo_first_login_fields_not_found",diagnostics:await inspect()};
+ await timed(user.fill(env.PROMO_USERNAME),10000,"promo_username_fill");
+ await timed(firstPassword.fill(env.PROMO_PASSWORD),10000,"promo_password_fill");
+ if(!(await submit("promo_first_login")))return{ok:false,reason:"promo_first_login_button_not_found",diagnostics:await inspect()};
+ try{await timed(page.waitForLoadState("domcontentloaded",{timeout:18000}),19000,"promo_first_login_navigation")}catch{}
+ await timed(page.waitForTimeout(1500),3000,"promo_first_login_wait");
+ let afterFirst=await inspect();
+ if(afterFirst.verificationRequired)return{ok:false,reason:"verification_required_after_first_login",diagnostics:afterFirst};
+ // Step 2: PROMO asks for a separate second password on a new screen.
+ const secondCount=await timed(visiblePasswords.count(),8000,"promo_second_password_count");
+ if(!secondCount)return{ok:false,reason:"promo_second_password_screen_not_found",diagnostics:afterFirst};
+ const secondField=visiblePasswords.first();
+ await timed(secondField.fill(env.PROMO_SECOND_PASSWORD),10000,"promo_second_password_fill");
+ if(!(await submit("promo_second_login")))return{ok:false,reason:"promo_second_login_button_not_found",diagnostics:await inspect()};
+ try{await timed(page.waitForLoadState("domcontentloaded",{timeout:18000}),19000,"promo_second_login_navigation")}catch{}
+ await timed(page.waitForTimeout(1800),3500,"promo_second_login_wait");
+ const finalDiagnostics=await inspect();
+ if(finalDiagnostics.verificationRequired)return{ok:false,reason:"verification_required_after_second_login",diagnostics:finalDiagnostics};
+ const passwordStillVisible=await timed(visiblePasswords.count(),8000,"promo_final_password_count");
+ const loginText=/user\\s*:|password\\s*:/i.test(finalDiagnostics.bodyTextExcerpt||"");
+ const protectedSignals=(finalDiagnostics.pageTextSignals||[]).some(x=>["laboratoire","produit","commande","vente","statistique"].includes(x))||finalDiagnostics.links.length>0||finalDiagnostics.tables.some(t=>t.rowCount>0);
+ if(passwordStillVisible&&loginText&&!protectedSignals)
+  return{ok:false,reason:"promo_second_password_rejected_or_not_submitted",diagnostics:finalDiagnostics};
+ return{ok:true,diagnostics:finalDiagnostics};
 }
 export default{async scheduled(controller,env,ctx){ctx.waitUntil(dailyCollection(env).catch(e=>console.error(JSON.stringify({event:"grossiste_daily_sync_failed",message:String(e)}))))},async fetch(request,env){const url=new URL(request.url);if(request.method==="OPTIONS")return new Response(null,{status:204,headers:CORS});if(request.method==="GET"&&url.pathname==="/health")return json({service:"provisit-grossiste-sync",status:"ok",mode:"read-only-portal-extraction",provider:"ubipharm"});
 const route=url.pathname.replace(/\/+$/,"")||"/";if(route==="/sync/ubipharm")return manualUbipharmSync(request,env);if(request.method!=="POST"||!["/inspect/ubipharm","/inspect/ubipharm/authenticated","/extract/ubipharm","/inspect/promo","/inspect/promo/authenticated"].includes(route))return json({error:"Not found"},404);
