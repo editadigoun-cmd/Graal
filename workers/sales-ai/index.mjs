@@ -1205,6 +1205,7 @@ export default {
         neurons_limit: reservation?.neurons_limit ?? 6000
       }, 429, cors);
     }
-    const pageContext = body?.page_context && typeof body.page_context === "object" ? body.page_context : {};\n    return processChat(request, env, auth, { conversation_id: conversationId, message, page_context: pageContext }, reservation, cors);
+    const pageContext = body?.page_context && typeof body.page_context === "object" ? body.page_context : {};
+    return processChat(request, env, auth, { conversation_id: conversationId, message, page_context: pageContext }, reservation, cors);
   }
 };
