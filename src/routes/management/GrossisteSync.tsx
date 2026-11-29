@@ -169,8 +169,8 @@ export default function GrossisteSync(){
     for(const match of result.matches||[])matches[String(match.row_id)]=(match.candidates||[]).map((x:any)=>({product_id:String(x.product_id),score:Number(x.score)||0,reason:String(x.reason||'')})).filter((x:any)=>catalog.some(p=>p.id===x.product_id));
     setPromoAiMatches(matches);
     setChoices(prev=>{const next={...prev};for(const [code,list] of Object.entries(matches)){if(!next['promo:'+code]&&list[0]?.score>=0.72)next['promo:'+code]=list[0].product_id;}return next;});
-   }catch(err){if(!cancelled)setError(err instanceof Error?err.message:'Échec de l’analyse IA des produits PROMO.');}
-   finally{if(!cancelled)setPromoAiBusy(false);}
+   }catch(err){if(!cancelled)setPromoAiError(err instanceof Error?(err.name==='AbortError'?'L’analyse IA a dépassé 25 secondes. Actualise le relevé pour réessayer.':err.message):'Échec de l’analyse IA des produits PROMO.');}
+   finally{clearTimeout(timeout);if(!cancelled)setPromoAiBusy(false);}
   };
   runAi();
   return ()=>{cancelled=true;setPromoAiBusy(false);};
