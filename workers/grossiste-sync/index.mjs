@@ -42,6 +42,58 @@ async function inspectPromoScripts(){
  }
  return{provider:"promo",status:"script_probe",assets};
 }
+function promoEncode(value){
+ const from="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$";
+ const to="QbA0HPGsaBmZtM1YuhC2W6Lw8j9dOc_SFrfIngT3JvlDyiUkxK7XVRe4qEzNo5p";
+ let translated="";
+ for(const char of String(value)){
+  const index=from.indexOf(char);
+  translated+=index<0?char:to[index];
+ }
+ return encodeURIComponent(translated);
+}
+async function inspectPromoDirectLogin(env){
+ if(!env.PROMO_USERNAME||!env.PROMO_PASSWORD)return{provider:"promo",status:"credentials_missing"};
+ const initial=await fetch(PROMO_PORTAL,{headers:{"accept":"text/html,*/*;q=0.8","user-agent":"Mozilla/5.0 ProvisitDataCollector/1.0"}});
+ const cookieHeaders=initial.headers.getSetCookie?.()||[];
+ const cookies=cookieHeaders.map(v=>v.split(";")[0]).filter(Boolean);
+ const cookie=cookies.join("; ");
+ const loginUrl=new URL("/cgiphl/pw_login.pgm",PROMO_PORTAL);
+ const body=[
+  "function=1",
+  "name1="+promoEncode(env.PROMO_USERNAME),
+  "name2="+promoEncode(env.PROMO_PASSWORD),
+  "apkode="
+ ].join("&");
+ const response=await fetch(loginUrl,{method:"POST",headers:{
+  "accept":"*/*",
+  "content-type":"application/x-www-form-urlencoded;charset=utf-8",
+  "origin":new URL(PROMO_PORTAL).origin,
+  "referer":PROMO_PORTAL,
+  "user-agent":"Mozilla/5.0 ProvisitDataCollector/1.0",
+  ...(cookie?{cookie}:{})
+ },body});
+ const reply=await response.text();
+ const read=(name)=>{
+  const match=reply.match(new RegExp("(?:^|[;\\s])"+name+"\\s*=\\s*(?:'([^']*)'|\"([^\"]*)\"|([^;\\s]+))","i"));
+  return match?(match[1]??match[2]??match[3]??""):null;
+ };
+ const assigned=[...reply.matchAll(/\\b(val|day|limit|pw_id|pw_apkode|texterror)\\s*=/g)].map(m=>m[1]);
+ const val=read("val"),day=read("day"),limit=read("limit");
+ return{
+  provider:"promo",status:"direct_login_probe",
+  initialHttpStatus:initial.status,loginHttpStatus:response.status,
+  contentType:response.headers.get("content-type"),
+  responseLength:reply.length,
+  responseAssignments:[...new Set(assigned)],
+  authenticationResult:val==="1"?"rejected":val==="0"?"accepted": "undetermined",
+  dayValue:day,expiryLimit:limit,
+  sessionIdReturned:Boolean(read("pw_id")),
+  cookieNames:cookieHeaders.map(v=>v.split("=")[0]),
+  responseLooksLikeHtml:/<html|<!doctype/i.test(reply),
+  responseLooksLikeError:/invalid|incorrect|error|erreur|password|mot de passe/i.test(reply.slice(0,1200))
+ };
+}
 async function inspectPromoHttp(){
  const started=Date.now();
  const response=await fetch(PROMO_PORTAL,{redirect:"manual",headers:{"accept":"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8","user-agent":"Mozilla/5.0 ProvisitDataCollector/1.0"}});
