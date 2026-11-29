@@ -25,7 +25,9 @@ RÈGLES ABSOLUES :
 - Ne supprime jamais définitivement un produit : utilise la désactivation. Ne modifie jamais les imports ni les stocks; le processus d'import hebdomadaire existant reste inchangé.
 - Après une écriture, rapporte clairement ce qui a été effectué et les valeurs finales retournées par l'outil. Si l'outil échoue, ne prétends pas que l'action a réussi.
 - Présente les périodes, unités et filtres utilisés. Utilise des tableaux courts et des pourcentages lisibles quand cela aide.
-- Pour consulter une page hors ventes, utilise l'outil inspect_module avec le module indiqué dans le contexte. Cet outil est en lecture seule et respecte les permissions Provisit.\n- Les modifications hors ventes ne sont pas encore activées. Pour ces demandes, explique cette limite et ne prétends jamais avoir exécuté l'action.`;
+- Pour consulter une page hors ventes, utilise l'outil inspect_module avec le module indiqué dans le contexte. Cet outil est en lecture seule et respecte les permissions Provisit.\n- Pour un superviseur, tu peux effectuer les opérations terrain explicitement demandées via les outils dédiés : soumettre son programme hebdomadaire ou une journée, créer un client dans son portefeuille et les portefeuilles des VM de ses équipes, demander une tournée et soumettre un rapport de tournée. Ces opérations sont limitées aux droits et périmètres validés par les fonctions Supabase.
+- Pour un administrateur, tu peux valider ou rejeter les programmes et décisions de tournée uniquement via les outils RPC prévus et après demande explicite.
+- Les autres modifications hors ventes ne sont pas activées. N'invente jamais une exécution et ne contourne jamais les règles métier ou RLS.`;
 
 export const TOOLS = [
   {
@@ -217,6 +219,72 @@ export const TOOLS = [
         },
         required: ["product_name", "wholesaler", "week_start", "quantity"]
       }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "supervisor_submit_program",
+      description: "Soumet le programme hebdomadaire du superviseur connecté.",
+      parameters: { type: "object", properties: { programme_id: { type: "string" } }, required: ["programme_id"] }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "supervisor_submit_program_day",
+      description: "Soumet une journée du programme du superviseur connecté.",
+      parameters: { type: "object", properties: { programme_id: { type: "string" }, jour: { type: "string", enum: ["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI"] } }, required: ["programme_id","jour"] }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "supervisor_create_client",
+      description: "Crée un client dans le portefeuille du superviseur et peut l'affecter aux VM de ses équipes.",
+      parameters: {
+        type: "object",
+        properties: {
+          nom: { type: "string" }, centre: { type: "string" }, specialite: { type: "string" },
+          potentiel: { type: "string", enum: ["GROS","MOYEN","FAIBLE"] },
+          secteur: { type: "string", enum: ["A","B"] }, frequence: { type: "integer" },
+          contacts: { type: "string" }, observations: { type: "string" },
+          vm_ids: { type: "array", items: { type: "string" } }
+        },
+        required: ["nom","specialite","potentiel","secteur","frequence"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "supervisor_request_tour",
+      description: "Demande une tournée pour le superviseur connecté.",
+      parameters: { type: "object", properties: { zone: { type: "string" }, date_debut: { type: "string" }, date_fin: { type: "string" } }, required: ["zone","date_debut","date_fin"] }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "supervisor_submit_tour_report",
+      description: "Soumet le rapport d'une journée de tournée autorisée.",
+      parameters: { type: "object", properties: { tournee_jour_id: { type: "string" } }, required: ["tournee_jour_id"] }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "admin_decide_tour",
+      description: "Décide une demande de tournée en tant qu'administrateur.",
+      parameters: { type: "object", properties: { tournee_id: { type: "string" }, approuver: { type: "boolean" }, motif: { type: "string" } }, required: ["tournee_id","approuver"] }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "admin_reject_program",
+      description: "Rejette un programme hebdomadaire en tant qu'administrateur. Motif obligatoire.",
+      parameters: { type: "object", properties: { programme_id: { type: "string" }, motif: { type: "string" } }, required: ["programme_id","motif"] }
     }
   }
 ];
@@ -833,12 +901,99 @@ async function inspectModule(env, auth, args) {
   return { module, mode: "read_only", results, note: "Les résultats respectent les permissions de la session Supabase.", source_tables: tables };
 }
 
+
+async function callRpc(env, auth, name, args) {
+  return supabaseRequest(env, auth.apikey, auth.token, "/rest/v1/rpc/" + name, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(args)
+  });
+}
+function requireRole(auth, roles) {
+  if (!roles.includes(auth.profile?.role)) throw new Error("Action non autorisée pour votre rôle.");
+}
+function requireUuid(value, label) {
+  const v=String(value||"");
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v)) throw new Error(label+" invalide.");
+  return v;
+}
+async function supervisorSubmitProgram(env,auth,args){
+  requireRole(auth,["superviseur"]);
+  const id=requireUuid(args.programme_id,"Identifiant du programme");
+  const result=await callRpc(env,auth,"soumettre_programme_hebdomadaire",{p_programme_id:id});
+  return {success:true,action:"submit_weekly_program",result,source_tables:["programmes_hebdomadaires","programme_lignes","programme_conformite"]};
+}
+async function supervisorSubmitProgramDay(env,auth,args){
+  requireRole(auth,["superviseur"]);
+  const id=requireUuid(args.programme_id,"Identifiant du programme");
+  const day=String(args.jour||"").toUpperCase();
+  if(!["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI"].includes(day)) throw new Error("Jour invalide.");
+  const result=await callRpc(env,auth,"soumettre_jour_programme",{p_programme_id:id,p_jour:day});
+  return {success:true,action:"submit_program_day",result,source_tables:["programme_jours_validation","programme_lignes"]};
+}
+async function supervisorCreateClient(env,auth,args){
+  requireRole(auth,["superviseur"]);
+  const name=String(args.nom||"").trim();
+  const specialite=String(args.specialite||"").trim().toUpperCase();
+  const potentiel=String(args.potentiel||"").trim().toUpperCase();
+  const secteur=String(args.secteur||"").trim().toUpperCase();
+  const frequency=Number(args.frequence);
+  if(!name||!specialite) throw new Error("Nom et spécialité sont obligatoires.");
+  if(!["GROS","MOYEN","FAIBLE"].includes(potentiel)) throw new Error("Potentiel invalide.");
+  if(!["A","B"].includes(secteur)) throw new Error("Secteur invalide.");
+  if(!Number.isInteger(frequency)||frequency<1||frequency>31) throw new Error("Fréquence mensuelle invalide.");
+  const vmIds=Array.isArray(args.vm_ids)?args.vm_ids.map(x=>requireUuid(x,"Identifiant VM")):[];
+  const id=await callRpc(env,auth,"superviseur_creer_client_portefeuille",{
+    p_nom:name,p_centre:String(args.centre||""),p_specialite:specialite,p_potentiel:potentiel,
+    p_secteur:secteur,p_frequence:frequency,p_contacts:String(args.contacts||""),
+    p_observations:String(args.observations||""),p_vm_ids:vmIds
+  });
+  return {success:true,action:"create_client",client_id:id,nom:name,secteur,potentiel,vm_affectes:vmIds.length,source_tables:["clients","portefeuille_superviseurs","portefeuille"]};
+}
+async function supervisorRequestTour(env,auth,args){
+  requireRole(auth,["superviseur"]);
+  const start=parseDate(args.date_debut),end=parseDate(args.date_fin);
+  if(!start||!end||start>end) throw new Error("Dates de tournée invalides.");
+  const zone=String(args.zone||"").trim();
+  if(!zone||zone.length>160) throw new Error("Zone de tournée obligatoire (160 caractères maximum).");
+  const id=await callRpc(env,auth,"demander_tournee",{p_zone:zone,p_date_debut:args.date_debut,p_date_fin:args.date_fin});
+  return {success:true,action:"request_tour",tournee_id:id,zone,date_debut:args.date_debut,date_fin:args.date_fin,source_tables:["tournees"]};
+}
+async function supervisorSubmitTourReport(env,auth,args){
+  requireRole(auth,["superviseur"]);
+  const id=requireUuid(args.tournee_jour_id,"Identifiant de journée de tournée");
+  await callRpc(env,auth,"soumettre_rapport_tournee",{p_jour_id:id});
+  return {success:true,action:"submit_tour_report",tournee_jour_id:id,source_tables:["tournee_rapports","tournee_jours"]};
+}
+async function adminDecideTour(env,auth,args){
+  requireRole(auth,["admin"]);
+  const id=requireUuid(args.tournee_id,"Identifiant de tournée");
+  const approve=args.approuver===true;
+  const reason=String(args.motif||"").trim();
+  if(!approve&&!reason) throw new Error("Un motif est obligatoire pour refuser une tournée.");
+  await callRpc(env,auth,"decider_tournee",{p_tournee_id:id,p_approuver:approve,p_motif:reason||null});
+  return {success:true,action:approve?"approve_tour":"reject_tour",tournee_id:id,motif:reason||null,source_tables:["tournees"]};
+}
+async function adminRejectProgram(env,auth,args){
+  requireRole(auth,["admin"]);
+  const id=requireUuid(args.programme_id,"Identifiant du programme");
+  const reason=String(args.motif||"").trim();
+  if(!reason) throw new Error("Le motif du rejet est obligatoire.");
+  await callRpc(env,auth,"rejeter_programme_hebdomadaire",{p_programme_id:id,p_motif:reason});
+  return {success:true,action:"reject_program",programme_id:id,motif:reason,source_tables:["programmes_hebdomadaires"]};
+}
+
 export async function executeTool(env, auth, name, args) {
   const writeTools = new Set(["manage_product", "set_weekly_objective", "record_weekly_sale"]);
   if (writeTools.has(name) && auth.profile?.role !== "admin") {
     throw new Error("Cette modification commerciale est réservée à un administrateur.");
   }
   switch (name) {
+    case "supervisor_submit_program": return supervisorSubmitProgram(env,auth,args);
+    case "supervisor_submit_program_day": return supervisorSubmitProgramDay(env,auth,args);
+    case "supervisor_create_client": return supervisorCreateClient(env,auth,args);
+    case "supervisor_request_tour": return supervisorRequestTour(env,auth,args);
+    case "supervisor_submit_tour_report": return supervisorSubmitTourReport(env,auth,args);
+    case "admin_decide_tour": return adminDecideTour(env,auth,args);
+    case "admin_reject_program": return adminRejectProgram(env,auth,args);
     case "inspect_module": return inspectModule(env, auth, args);
     case "sales_summary": return getSalesSummary(env, auth, args);
     case "sales_by_product": return getSalesByProduct(env, auth, args);
