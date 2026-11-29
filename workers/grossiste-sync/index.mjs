@@ -30,6 +30,21 @@ const text=(document.body?.innerText||"").trim().slice(0,12000);
 const links=[...document.querySelectorAll("a")].filter(visible).map(a=>({text:(a.innerText||a.textContent||"").trim().slice(0,120),url:a.href})).filter(a=>a.text&&/^https?:/.test(a.url)).slice(0,100);
 const downloads=[...document.querySelectorAll("a[href],button")].filter(visible).map(e=>({label:(e.innerText||e.textContent||"").trim().slice(0,120),url:e.href||"",download:e.getAttribute("download")||"",type:e.getAttribute("type")||""})).filter(x=>/pdf|csv|excel|export|télécharg|download|rapport/i.test(x.label+" "+x.url+" "+x.download)).slice(0,50);
 const formFields=[...document.querySelectorAll('input[id^="f5_"],input[id^="f3_"],input[id^="f4_"]')].map(e=>({id:e.id,type:e.type||"",value:String(e.value||"").slice(0,300)}));return{url:location.href,title:document.title,text,tables,links,downloadCandidates:downloads,formFields}})}
+async function inspectPromoHttp(){
+ const started=Date.now();
+ const response=await fetch(PROMO_PORTAL,{redirect:"manual",headers:{"accept":"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8","user-agent":"Mozilla/5.0 ProvisitDataCollector/1.0"}});
+ const html=await response.text();
+ const attr=(tag,name)=>{const m=tag.match(new RegExp(name+'\\s*=\\s*(?:"([^"]*)"|\\'([^\\']*)\\'|([^\\s>]+))','i'));return m?.[1]??m?.[2]??m?.[3]??""};
+ const forms=[...html.matchAll(/<form\\b[^>]*>[\\s\\S]*?<\\/form>/gi)].slice(0,12).map(m=>{
+  const form=m[0],open=form.match(/<form\\b[^>]*>/i)?.[0]||"";
+  const inputs=[...form.matchAll(/<(?:input|select|textarea|button)\\b[^>]*>/gi)].slice(0,80).map(x=>{const t=x[0];return{tag:(t.match(/^<([a-z]+)/i)||[])[1]?.toLowerCase(),name:attr(t,"name"),id:attr(t,"id"),type:attr(t,"type"),value:attr(t,"value"),onclick:attr(t,"onclick")};});
+  return{action:attr(open,"action"),method:(attr(open,"method")||"get").toUpperCase(),inputs};
+ });
+ const title=(html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i)||[])[1]?.replace(/<[^>]+>/g," ").trim()||"";
+ const scripts=[...html.matchAll(/<script\\b[^>]*src\\s*=\\s*(?:"([^"]*)"|'([^']*)')/gi)].slice(0,30).map(m=>m[1]||m[2]);
+ const cookieHeaders=response.headers.get("set-cookie")||"";
+ return{provider:"promo",status:"http_probe",mode:"read-only",httpStatus:response.status,finalUrl:response.url||PROMO_PORTAL,redirectLocation:response.headers.get("location"),contentType:response.headers.get("content-type"),title,forms,scripts,htmlExcerpt:html.slice(0,10000),setCookieNames:[...cookieHeaders.matchAll(/(?:^|,\\s*)([^=;,\\s]+)=/g)].map(m=>m[1]),elapsedMs:Date.now()-started};
+}
 function attachPromoNetworkCapture(page){
  const captured=[]; const pending=[];
  page.on("response",response=>{
@@ -107,7 +122,7 @@ if(d.verificationRequired)return{ok:false,reason:"verification_required",diagnos
 if(d.loginVisible)return{ok:false,reason:"login_failed_or_rejected",diagnostics:d};
 return{ok:true,diagnostics:d}}
 export default{async scheduled(controller,env,ctx){ctx.waitUntil(dailyCollection(env).catch(e=>console.error(JSON.stringify({event:"grossiste_daily_sync_failed",message:String(e)}))))},async fetch(request,env){const url=new URL(request.url);if(request.method==="OPTIONS")return new Response(null,{status:204,headers:CORS});if(request.method==="GET"&&url.pathname==="/health")return json({service:"provisit-grossiste-sync",status:"ok",mode:"read-only-portal-extraction",provider:"ubipharm"});
-const route=url.pathname.replace(/\/+$/,"")||"/";if(route==="/store/promo/preview"){if(request.method!=="POST"||!authorized(request,env))return json({error:"Unauthorized"},401);return storePromoPreview(request,env)}if(route==="/sync/ubipharm")return manualUbipharmSync(request,env);if(request.method!=="POST"||!["/inspect/ubipharm","/inspect/ubipharm/authenticated","/extract/ubipharm","/inspect/promo","/inspect/promo/authenticated"].includes(route))return json({error:"Not found"},404);
+const route=url.pathname.replace(/\/+$/,"")||"/";if(route==="/inspect/promo/http"){if(request.method!=="GET"||!authorized(request,env))return json({error:"Unauthorized"},401);try{return json(await inspectPromoHttp())}catch(error){return json({provider:"promo",status:"http_probe_failed",error:String(error).slice(0,300)},502)}}if(route==="/store/promo/preview"){if(request.method!=="POST"||!authorized(request,env))return json({error:"Unauthorized"},401);return storePromoPreview(request,env)}if(route==="/sync/ubipharm")return manualUbipharmSync(request,env);if(request.method!=="POST"||!["/inspect/ubipharm","/inspect/ubipharm/authenticated","/extract/ubipharm","/inspect/promo","/inspect/promo/authenticated"].includes(route))return json({error:"Not found"},404);
 if(!authorized(request,env))return json({error:"Unauthorized"},401);if(route==="/inspect/promo/authenticated"&&(!env.PROMO_USERNAME||!env.PROMO_PASSWORD))return json({provider:"promo",status:"credentials_missing"},503);if(route!=="/inspect/promo"&&route!=="/inspect/promo/authenticated"&&route!=="/inspect/ubipharm"&&(!env.UBIPHARM_USERNAME||!env.UBIPHARM_PASSWORD))return json({status:"credentials_missing"},503);if(!env.BROWSER)return json({status:"browser_binding_missing"},503);
 let browser,stage="browser_launch",started=Date.now();try{const{launch}=await import("@cloudflare/playwright");browser=await launchBrowserWithRetry(launch,env.BROWSER,stage);stage="new_page";const page=await timed(browser.newPage(),10000,stage);page.setDefaultNavigationTimeout(LIMIT.navigation);const getPromoNetworkResponses=route.includes("/promo")?attachPromoNetworkCapture(page):null;stage="navigation";await timed(page.goto(route.includes("/promo")?PROMO_PORTAL:PORTAL,{waitUntil:"domcontentloaded",timeout:LIMIT.navigation}),LIMIT.navigation+3000,stage);stage="initial_wait";await timed(page.waitForTimeout(1200),3000,stage);
 if(route==="/inspect/promo"){const d=await timed(diagnostics(page),LIMIT.diagnostics,"promo_initial_diagnostics");return json({provider:"promo",status:"portal_inspected",mode:"read-only",source:PROMO_PORTAL,diagnostics:d,elapsedMs:Date.now()-started});}
