@@ -51,33 +51,21 @@ jobs:
       - name: Inspect authenticated PROMO portal (read-only)
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         run: |
-          for supplier in 1 2 3 4 5 6; do
-            echo "PROMO supplier extraction: $supplier"
-            for attempt in 1 2; do
-              curl --silent --show-error --output "promo-supplier-$supplier.json" --max-time 90 --connect-timeout 15 \
-                -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/inspect/promo/authenticated?supplier=$supplier" \
-                -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" || true
-              if jq -e '(.supplierResults // []) | length > 0' "promo-supplier-$supplier.json" >/dev/null 2>&1; then break; fi
-              echo "PROMO supplier $supplier attempt $attempt not successful; waiting before retry."
-              sleep 35
-            done
-            if [ "$supplier" = "1" ] && [ -f "promo-supplier-$supplier.json" ]; then cp "promo-supplier-$supplier.json" promo-auth-response.json; fi
-            sleep 20
-          done
-          for supplier in 1 2 3 4 5 6; do
-            if [ -f "promo-supplier-$supplier.json" ]; then
-              jq '{provider,status,authenticated,elapsedMs,summary,supplierResults:(.supplierResults // [] | map({line,supplierName,productCount,productPages:(.productPages|length),productDetails:(.productDetails|length)}))}' "promo-supplier-$supplier.json" || true
-            fi
-          done
-          jq -s '{provider:"promo",supplierResults:(map(.supplierResults // [])|add)}' promo-supplier-*.json > promo-all.json
-          if jq -e '(.supplierResults // []) | length > 0' promo-all.json >/dev/null; then
-            store_code=$(curl --silent --show-error --output promo-store-result.json --write-out "%{http_code}" --max-time 45 --connect-timeout 15 \
+          echo "PROMO extraction: one authenticated browser session for all suppliers"
+          curl --silent --show-error --output promo-auth-response.json --write-out "PROMO HTTP %{http_code}\n" --max-time 240 --connect-timeout 20 \
+            -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/inspect/promo/authenticated" \
+            -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" || true
+          if jq -e '(.supplierResults // []) | length > 0' promo-auth-response.json >/dev/null 2>&1; then
+            cp promo-auth-response.json promo-all.json
+            jq '{provider,status,authenticated,elapsedMs,summary,supplierResults:(.supplierResults|map({line,supplierName,productCount,productPages:(.productPages|length),productDetails:(.productDetails|length)}))}' promo-auth-response.json
+            store_code=$(curl --silent --show-error --output promo-store-result.json --write-out "%{http_code}" --max-time 60 --connect-timeout 15 \
               -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/store/promo/preview" \
-              -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" --data-binary @promo-all.json) || store_status=$?
+              -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" --data-binary @promo-all.json) || true
             echo "PROMO staging HTTP status: ${store_code:-no-response}"
             cat promo-store-result.json 2>/dev/null || true
           else
-            echo "No supplier detail payload was available; nothing was staged."
+            echo "PROMO extraction returned no supplier payload:"
+            cat promo-auth-response.json
           fi
         env:
           SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
@@ -104,7 +92,6 @@ jobs:
           path: |
             workers/grossiste-sync/response.json
             workers/grossiste-sync/promo-auth-response.json
-            workers/grossiste-sync/promo-supplier-*.json
             workers/grossiste-sync/promo-all.json
             workers/grossiste-sync/promo-store-result.json
             workers/grossiste-sync/promo-response.json
