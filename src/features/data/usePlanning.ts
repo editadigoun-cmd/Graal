@@ -228,7 +228,7 @@ export function usePlanning() {
       }
       // TIL Nord programme par fréquence, sans restriction sectorielle.
       // Les autres équipes restent sur leur secteur actif, sauf dérogation ou exception connue.
-      if (!estTilNord && !estFagbede && !estFawaz && !zoneLibre && secteursAutorises.size > 0 && !secteursAutorises.has(client.secteur ?? '')) return false
+      if (!estTilNord && !estOdypharm2 && !estFagbede && !estFawaz && !zoneLibre && secteursAutorises.size > 0 && !secteursAutorises.has(client.secteur ?? '')) return false
       // Hors dérogation de zone, les clients restent limités au portefeuille du VM.
       if (!idsPortefeuille.has(client.id) && !zoneLibre) return false
       return true
