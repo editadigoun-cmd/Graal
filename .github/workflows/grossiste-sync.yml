@@ -21,6 +21,7 @@ jobs:
       - run: npm install
       - run: npm test
       - name: Sync PROMO credentials to Cloudflare Worker
+        if: github.event_name == 'workflow_dispatch'
         run: |
           if [ -z "$PROMO_USERNAME" ] || [ -z "$PROMO_PASSWORD" ] || [ -z "$PROMO_SECOND_PASSWORD" ]; then
             echo "PROMO GitHub secrets are incomplete; skipping credential sync."
