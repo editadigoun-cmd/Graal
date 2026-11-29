@@ -64,6 +64,12 @@ jobs:
               jq '{provider,status,authenticated,elapsedMs,summary,supplierResults:(.supplierResults|map({line,supplierName,productCount,productPages:(.productPages|length),productDetails:(.productDetails|length)}))}' "promo-supplier-$supplier.json" || true
             fi
           done
+          jq -s '{provider:"promo",supplierResults:map(.supplierResults[])}' promo-supplier-*.json > promo-all.json
+          store_code=$(curl --silent --show-error --output promo-store-result.json --write-out "%{http_code}" --max-time 45 --connect-timeout 15 \\
+            -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/store/promo/preview" \\
+            -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" --data-binary @promo-all.json) || store_status=$?
+          echo "PROMO staging HTTP status: ${store_code:-no-response}"
+          cat promo-store-result.json 2>/dev/null || true
         env:
           SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
       - name: Read-only UBIPHARM extraction preview
@@ -90,6 +96,8 @@ jobs:
             workers/grossiste-sync/response.json
             workers/grossiste-sync/promo-auth-response.json
             workers/grossiste-sync/promo-supplier-*.json
+            workers/grossiste-sync/promo-all.json
+            workers/grossiste-sync/promo-store-result.json
             workers/grossiste-sync/promo-response.json
           if-no-files-found: ignore
           retention-days: 3
