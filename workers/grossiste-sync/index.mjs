@@ -152,7 +152,7 @@ if(route==="/inspect/promo/authenticated"){
    if(!gtins.length||seenPages.has(pageKey))break;
    seenPages.add(pageKey);
    productPages.push({page:pageNo,content:listing.page,diagnostics:listing.diagnostics,gtins});
-   const rowCount=Math.min(5,gtins.length);
+   const rowCount=Math.min(25,gtins.length);
    for(let row=1;row<=rowCount;row++){
     stage="promo_supplier_"+line+"_product_"+pageNo+"_"+row;
     if(!(await setField("#f5_223_phl",row,"promo_product_select_"+line+"_"+pageNo+"_"+row)))break;
