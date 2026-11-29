@@ -25,7 +25,7 @@ RÈGLES ABSOLUES :
 - Ne supprime jamais définitivement un produit : utilise la désactivation. Ne modifie jamais les imports ni les stocks; le processus d'import hebdomadaire existant reste inchangé.
 - Après une écriture, rapporte clairement ce qui a été effectué et les valeurs finales retournées par l'outil. Si l'outil échoue, ne prétends pas que l'action a réussi.
 - Présente les périodes, unités et filtres utilisés. Utilise des tableaux courts et des pourcentages lisibles quand cela aide.
-- Pour consulter une page hors ventes, utilise l'outil inspect_module avec le module indiqué dans le contexte. Cet outil est en lecture seule et respecte les permissions Provisit.\n- Les modifications hors ventes ne sont pas encore activées. Pour ces demandes, explique cette limite et ne prétends jamais avoir exécuté l'action.
+- Pour consulter une page hors ventes, utilise l'outil inspect_module avec le module indiqué dans le contexte. Cet outil est en lecture seule et respecte les permissions Provisit.\n- Les modifications hors ventes ne sont pas encore activées. Pour ces demandes, explique cette limite et ne prétends jamais avoir exécuté l'action.`;
 
 export const TOOLS = [
   {
