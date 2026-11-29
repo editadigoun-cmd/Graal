@@ -7,7 +7,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { IconPlus, IconX, IconClock, IconCheckCircle, IconAlert, IconSearch, IconCheck } from '@/components/ui/icons'
 import { usePlanning, targetSemaineDebut } from '@/features/data/usePlanning'
 import { supabase } from '@/lib/supabase'
-import { JOURS } from '@/lib/rules'
+import { JOURS, JOURS_DEROGATION_MOYEN, potentielAutorise } from '@/lib/rules'
 import { JOUR_LABEL } from '@/lib/theme'
 import { deadlineSoumission, formatCountdown, nowBenin } from '@/lib/time'
 import { normalizeText } from '@/lib/text'
@@ -86,7 +86,7 @@ function selectionGrosCountSafe(selection: Set<string>, portefeuille: Database['
 }
 
 export default function Planning() {
-  const { programme, lignes, portefeuille, visitesMois, loading, error, setError, reload, estOdypharm2, retirerLigne } = usePlanning()
+  const { programme, lignes, portefeuille, visitesMois, loading, error, setError, reload, estOdypharm2, estTilNord, estFawaz, estFagbede, derogationPotentielActive, retirerLigne } = usePlanning()
   const [jourActif, setJourActif] = useState<Jour>('LUNDI')
   const [picking, setPicking] = useState<TypeVisite | null>(null)
   const [recherche, setRecherche] = useState('')
@@ -211,8 +211,10 @@ export default function Planning() {
   const autoriseClientRepete = ['b981f7a8-559c-45ca-ba9a-52130d3bff6d', 'a995e1bf-54fd-4af6-8b42-11cf514d0298'].includes(programme?.vm_id ?? '')
   const pharmacieUniquement = !!programme?.mode_pharmacie_uniquement
   const pharmaciesDuJour = lignesJour.filter((l) => l.type_visite === 'PHARMACIE')
-  const quotaPharmacieRespecte = (jour: Jour) =>
-    lignes.filter((l) => l.jour === jour && l.type_visite === 'PHARMACIE').length === 15
+  const quotaPharmacieRespecte = (jour: Jour) => {
+    const total = lignes.filter((l) => l.jour === jour && l.type_visite === 'PHARMACIE').length
+    return total >= 15 && total <= 18
+  }
 
   const candidats = portefeuille.filter((c) => {
     if (!picking) return false
@@ -221,11 +223,13 @@ export default function Planning() {
     // ne doit pas mélanger les catégories de clients.
     if (picking === 'PHARMACIE' && c.specialite !== 'PHARMACIE') return false
     if (picking === 'MEDICAL' && c.specialite === 'PHARMACIE') return false
-    // Un client reste disponible tant que sa fréquence mensuelle n'est pas consommée.
-    const dateVisitePrevue = dayjs(programme?.semaine_debut ?? semaineDebut).add(JOURS.indexOf(jourActif), 'day')
-    const moisPrevu = dateVisitePrevue.format('YYYY-MM')
-    const frequence = c.frequence_visite_mensuelle
-    if (frequence != null && frequence > 0 && (visitesMois[`${c.id}:${moisPrevu}`] ?? 0) >= frequence && !(autoriseClientRepete && (picking === 'PHARMACIE' || picking === 'MEDICAL') && lignes.some((l) => l.client_id === c.id))) return false
+    // La fréquence mensuelle ne limite que les clients de TIL Nord.
+    if (estTilNord) {
+      const dateVisitePrevue = dayjs(programme?.semaine_debut ?? semaineDebut).add(JOURS.indexOf(jourActif), 'day')
+      const moisPrevu = dateVisitePrevue.format('YYYY-MM')
+      const frequence = c.frequence_visite_mensuelle
+      if (frequence != null && frequence > 0 && (visitesMois[`${c.id}:${moisPrevu}`] ?? 0) >= frequence && !(autoriseClientRepete && lignes.some((l) => l.client_id === c.id))) return false
+    }
     if (clientIdsUtilises.has(c.id) && !(autoriseClientRepete && ((picking === 'PHARMACIE' && c.specialite === 'PHARMACIE') || (picking === 'MEDICAL' && c.specialite !== 'PHARMACIE')) && !lignes.some((l) => l.client_id === c.id && l.jour === jourActif))) return false
     if (recherche) {
       // Accepter les mots dans n'importe quel ordre : « Pharmacie Togoudo »
@@ -246,16 +250,38 @@ export default function Planning() {
   const countSelection = (p: Potentiel) => selectionArray.filter((id) => portefeuille.find((c) => c.id === id)?.potentiel === p).length
   const totalJourProjete = lignesJour.length + selection.size
   const faibleJourProjete = lignesJour.filter((l) => l.clients?.potentiel === 'FAIBLE').length + countSelection('FAIBLE')
+  const moyenJourProjete = lignesJour.filter((l) => l.clients?.potentiel === 'MOYEN').length + countSelection('MOYEN')
+  const grosJourProjete = lignesJour.filter((l) => l.clients?.potentiel === 'GROS').length + countSelection('GROS')
+  const grosMoyenRestant = portefeuille.some((client) => !clientIdsUtilises.has(client.id) && !selection.has(client.id) && client.actif && (client.potentiel === 'GROS' || client.potentiel === 'MOYEN'))
   function quotaPotentielBloque(candidatId: string, potentiel: string) {
     if (selection.has(candidatId)) return false
-    if (!estOdypharm2 && totalJourProjete >= seuils.maxVisitesJour) return true
+    if (estTilNord) return ['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif) && totalJourProjete >= 5
     if (estOdypharm2 && picking === 'PHARMACIE') {
       const pharmaciesSelectionnees = selectionArray.filter((id) => portefeuille.find((client) => client.id === id)?.specialite === 'PHARMACIE').length
-      if (pharmaciesDuJour.length + pharmaciesSelectionnees >= 15) return true
+      return pharmaciesDuJour.length + pharmaciesSelectionnees >= 18
     }
-    return ['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif)
-      && potentiel === 'FAIBLE'
-      && faibleJourProjete >= 3
+    if (!estOdypharm2 && totalJourProjete >= seuils.maxVisitesJour) return true
+    if (jourActif === 'SAMEDI' || derogationPotentielActive || estFawaz || estFagbede || pharmacieUniquement) return false
+    if (quotasPersonnalisesLydieSylvestre) {
+      if (JOURS_DEROGATION_MOYEN.includes(jourActif) && picking === 'MEDICAL') {
+        const moyenMedical = lignesJour.filter((l) => l.type_visite === 'MEDICAL' && l.clients?.potentiel === 'MOYEN').length + countSelection('MOYEN')
+        const faibleMedical = lignesJour.filter((l) => l.type_visite === 'MEDICAL' && l.clients?.potentiel === 'FAIBLE').length + countSelection('FAIBLE')
+        if (potentiel === 'MOYEN' && moyenMedical >= 7) return true
+        if (potentiel === 'FAIBLE' && faibleMedical >= 2) return true
+      }
+      return false
+    }
+    if (JOURS_DEROGATION_MOYEN.includes(jourActif)) {
+      if (potentiel === 'FAIBLE') return true
+      if (potentiel === 'MOYEN' && moyenJourProjete >= seuils.maxMoyenLunMarMer) return true
+    }
+    if (jourActif === 'JEUDI' || jourActif === 'VENDREDI') {
+      const maxGros = jourActif === 'JEUDI' ? seuils.maxGrosJeudi : seuils.maxGrosVendredi
+      const maxFaible = jourActif === 'JEUDI' ? seuils.maxFaibleJeudi : seuils.maxFaibleVendredi
+      if (potentiel === 'GROS' && grosJourProjete >= maxGros) return true
+      if (potentiel === 'FAIBLE' && faibleJourProjete >= maxFaible && grosMoyenRestant) return true
+    }
+    return false
   }
 
   // Récapitulatif hebdomadaire par spécialité et potentiel, tous jours confondus.
@@ -299,31 +325,38 @@ export default function Planning() {
   // Seuls les volumes médicaux/pharmaceutiques non liés au potentiel sont conservés.
   const idsLydieSylvestre = ['62cdc900-5544-470a-94bf-ef30c9c8fb2f', 'db3b946a-165e-4a20-91e0-073c2e170a72']
   const quotasPersonnalisesLydieSylvestre = idsLydieSylvestre.includes(programme?.vm_id ?? '')
-  const jourOk = (j: Jour) => estOdypharm2
-    ? quotaPharmacieRespecte(j)
-    : pharmacieUniquement
-      ? true
-      : quotasPersonnalisesLydieSylvestre
-        ? (['JEUDI', 'VENDREDI'].includes(j) ? parJour[j].medical >= 16 : true) && parJour[j].pharmacie >= 2
-        : pointsMedical(j) >= 100 - 0.01 && parJour[j].pharmacie >= seuils.minPharmacie
+  const jourOk = (j: Jour) => estTilNord
+    ? lignes.filter((l) => l.jour === j).length > 0
+    : estOdypharm2
+      ? quotaPharmacieRespecte(j)
+      : pharmacieUniquement
+        ? true
+        : quotasPersonnalisesLydieSylvestre
+          ? (['JEUDI', 'VENDREDI'].includes(j) ? parJour[j].medical >= 16 : true) && parJour[j].pharmacie >= 2
+          : pointsMedical(j) >= 100 - 0.01 && parJour[j].pharmacie >= seuils.minPharmacie
   const joursCouverts = JOURS.filter((j) => lignes.some((l) => l.jour === j)).length
-  const prêtPourSoumission = estOdypharm2
-    ? JOURS.every(quotaPharmacieRespecte)
-    : pharmacieUniquement
-      ? lignes.length > 0
-      : joursCouverts === 5 && JOURS.every(jourOk)
+  const prêtPourSoumission = estTilNord
+    ? joursCouverts === 5
+    : estOdypharm2
+      ? JOURS.every(quotaPharmacieRespecte)
+      : pharmacieUniquement
+        ? lignes.length > 0
+        : joursCouverts === 5 && JOURS.every(jourOk)
 
   // Verrouillage progressif : un jour n'est accessible que lorsque tous les
   // jours précédents atteignent leur quota quotidien et leurs règles métier.
   // Ces VM de TIL Nord ont un portefeuille pharmacie insuffisant : leur progression
   // quotidienne dépend du minimum médical, pas du quota pharmacie.
   const progressionSansQuotaPharmacie = ['c06cf54f-365b-41f4-96e2-adaee2ad25f9', '7a8b0a66-70d6-45cb-bdb5-f2466523612c', 'd0be68dd-eba0-4b9e-8215-df216d6a7963', 'a995e1bf-54fd-4af6-8b42-11cf514d0298', 'b981f7a8-559c-45ca-ba9a-52130d3bff6d'].includes(programme?.vm_id ?? '')
-  const minimumVisitesJour = (j: Jour) => estOdypharm2 || progressionSansQuotaPharmacie
-    ? 15
-    : Math.max(1, seuils.minMedical + seuils.minPharmacie)
+  const minimumVisitesJour = (j: Jour) => estTilNord
+    ? 1
+    : estOdypharm2 || progressionSansQuotaPharmacie
+      ? 15
+      : Math.max(1, seuils.minMedical + seuils.minPharmacie)
   const jourComplet = (j: Jour) => {
     const total = lignes.filter((l) => l.jour === j).length
-    // Pour ces VM de TIL Nord, seul le minimum médical conditionne
+    if (estTilNord) return total >= 1
+    // Pour les VM disposant d'une dérogation de portefeuille, le minimum médical conditionne
     // l'accès au jour suivant ; le quota pharmacie reste contrôlé à la soumission.
     if (progressionSansQuotaPharmacie) return parJour[j].medical >= seuils.minMedical
     // Odypharm2 conserve ses propres quotas pharmacie pour le passage au jour suivant.
@@ -517,7 +550,7 @@ export default function Planning() {
         <Card>
           <div className="mb-3 flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <p className="min-w-0 text-xs font-bold text-ink-600">Récapitulatif de la semaine — par spécialité</p>
-            <p className="max-w-full min-w-0 break-words text-left text-sm font-extrabold text-royal-600 sm:text-right">{estOdypharm2 ? `${lignes.filter((l) => l.type_visite === 'PHARMACIE').length} / 75 pharmacies · ${lignes.filter((l) => l.type_visite === 'MEDICAL').length} centres en plus` : `${lignes.length} / ${totalObjectifSpecialites || '—'} visites`}</p>
+            <p className="max-w-full min-w-0 break-words text-left text-sm font-extrabold text-royal-600 sm:text-right">{estOdypharm2 ? `${lignes.filter((l) => l.type_visite === 'PHARMACIE').length} / 90 pharmacies · ${lignes.filter((l) => l.type_visite === 'MEDICAL').length} centres en plus` : `${lignes.length} / ${totalObjectifSpecialites || '—'} visites`}</p>
           </div>
           <div className="space-y-2">
             {ciblesRecap.map((item) => (
@@ -556,11 +589,11 @@ export default function Planning() {
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-ink-600">Pharmacies programmées</span>
-                <span className={pharmaciesDuJour.length === 15 ? 'font-bold text-emerald-600' : 'font-bold text-ink-700'}>{pharmaciesDuJour.length}/15</span>
+                <span className={pharmaciesDuJour.length >= 15 && pharmaciesDuJour.length <= 18 ? 'font-bold text-emerald-600' : 'font-bold text-ink-700'}>{pharmaciesDuJour.length}/15–18</span>
               </div>
               <div className="grid grid-cols-3 gap-2">
               </div>
-              <p className="text-[11px] text-ink-400">Centres ajoutés : {lignesJour.filter((l) => l.type_visite === 'MEDICAL').length} · en supplément des 15 pharmacies</p>
+              <p className="text-[11px] text-ink-400">Minimum 15 et maximum 18 pharmacies par jour. Centres ajoutés : {lignesJour.filter((l) => l.type_visite === 'MEDICAL').length} en supplément.</p>
             </div>
           ) : (
             <div className={`grid ${pharmacieUniquement ? 'grid-cols-1' : 'grid-cols-2'} gap-2`}>
@@ -648,8 +681,13 @@ export default function Planning() {
               <p className="text-xs font-bold text-flame-700 mb-2">À compléter avant de soumettre :</p>
               <ul className="space-y-1">
                 {estOdypharm2 ? (
-                  JOURS.filter((j) => !quotaPharmacieRespecte(j)).map((j) => (
-                    <li key={j} className="text-xs text-flame-700">• {JOUR_LABEL[j]} : programmer 15 pharmacies ({lignes.filter((l) => l.jour === j && l.type_visite === 'PHARMACIE').length}/15)</li>
+                  JOURS.filter((j) => !quotaPharmacieRespecte(j)).map((j) => {
+                    const total = lignes.filter((l) => l.jour === j && l.type_visite === 'PHARMACIE').length
+                    return <li key={j} className="text-xs text-flame-700">• {JOUR_LABEL[j]} : programmer entre 15 et 18 pharmacies ({total}/15 minimum)</li>
+                  })
+                ) : estTilNord ? (
+                  JOURS.filter((j) => lignes.filter((l) => l.jour === j).length === 0).map((j) => (
+                    <li key={j} className="text-xs text-flame-700">• {JOUR_LABEL[j]} : programmer au moins un client selon sa fréquence</li>
                   ))
                 ) : pharmacieUniquement ? (
                   lignes.length === 0 && (
@@ -717,7 +755,7 @@ export default function Planning() {
                 {candidats.length === 0 && <p className="text-sm text-ink-400 text-center py-6">Aucun client disponible pour ce jour.</p>}
                 {candidats.map((c) => {
                   const selected = selection.has(c.id)
-                  const potentielIndisponible = false
+                  const potentielIndisponible = !estTilNord && !estOdypharm2 && !pharmacieUniquement && !derogationPotentielActive && !estFawaz && !estFagbede && !potentielAutorise(jourActif, c.potentiel, picking!)
                   const bloqueQuota = quotaPotentielBloque(c.id, c.potentiel)
                   const bloque = potentielIndisponible || bloqueQuota
                   return (
@@ -746,11 +784,13 @@ export default function Planning() {
                           {bloque && (
                             <p className="text-[10px] text-flame-600 truncate">
                               {bloqueQuota
-                                ? totalJourProjete >= seuils.maxVisitesJour ? `Maximum de ${seuils.maxVisitesJour} visites par jour atteint` :
-                                  ['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif) && c.potentiel === 'FAIBLE'
-                                    ? 'Maximum de 3 FAIBLES par jour (médical + pharmacie) atteint'
-                                    : 'Maximum de visites par jour atteint'
-                                : 'Client indisponible'}
+                                ? estTilNord && ['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif) ? 'Maximum de 5 clients par jour atteint' :
+                                  estOdypharm2 ? 'Maximum de 18 pharmacies par jour atteint' :
+                                  totalJourProjete >= seuils.maxVisitesJour ? `Maximum de ${seuils.maxVisitesJour} visites par jour atteint` :
+                                  JOURS_DEROGATION_MOYEN.includes(jourActif) && c.potentiel === 'MOYEN' ? `Maximum de ${seuils.maxMoyenLunMarMer} MOYENS par jour atteint` :
+                                  JOURS_DEROGATION_MOYEN.includes(jourActif) ? 'Potentiel FAIBLE non autorisé du lundi au mercredi' :
+                                  c.potentiel === 'GROS' ? `Maximum de ${jourActif === 'JEUDI' ? seuils.maxGrosJeudi : seuils.maxGrosVendredi} GROS` : 'Quota FAIBLE atteint'
+                                : potentielIndisponible ? `Potentiel ${c.potentiel} non autorisé le ${JOUR_LABEL[jourActif]}` : 'Client indisponible'}
                             </p>
                           )}
                         </div>
