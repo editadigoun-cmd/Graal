@@ -69,6 +69,25 @@ jobs:
           fi
         env:
           SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
+      - name: Recover last successful PROMO capture and stage it in Provisit
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        run: |
+          mkdir -p recovered-promo
+          curl --fail-with-body --silent --show-error --location --max-time 60 \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            "https://api.github.com/repos/editadigoun-cmd/Graal/actions/artifacts/15306253655/zip" \
+            -o promo-recovery.zip
+          unzip -o promo-recovery.zip 'promo-supplier-*.json' -d recovered-promo
+          jq -s '{provider:"promo",supplierResults:(map(.supplierResults // [])|add)}' recovered-promo/promo-supplier-*.json > promo-recovered-all.json
+          jq '{supplier_count:(.supplierResults|length),products:(.supplierResults|map(.productCount)|add),details:(.supplierResults|map(.productDetails|length)|add)}' promo-recovered-all.json
+          store_code=$(curl --silent --show-error --output promo-recovery-store-result.json --write-out "%{http_code}" --max-time 60 --connect-timeout 15 \
+            -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/store/promo/preview" \
+            -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" --data-binary @promo-recovered-all.json) || true
+          echo "PROMO recovery staging HTTP status: ${store_code:-no-response}"
+          cat promo-recovery-store-result.json 2>/dev/null || true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
       - name: Read-only UBIPHARM extraction preview
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         run: |
