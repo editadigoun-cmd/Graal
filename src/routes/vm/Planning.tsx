@@ -706,9 +706,7 @@ export default function Planning() {
                     return <li key={j} className="text-xs text-flame-700">• {JOUR_LABEL[j]} : programmer entre 15 et 18 pharmacies ({total}/15 minimum)</li>
                   })
                 ) : estTilNord ? (
-                  JOURS.filter((j) => lignes.filter((l) => l.jour === j).length === 0).map((j) => (
-                    <li key={j} className="text-xs text-flame-700">• {JOUR_LABEL[j]} : programmer au moins un client selon sa fréquence</li>
-                  ))
+                  <li className="text-xs text-flame-700">• Programmer au moins un client selon sa fréquence</li>
                 ) : pharmacieUniquement ? (
                   lignes.length === 0 && (
                     <li className="text-xs text-flame-700">• Programmer au moins une pharmacie</li>
