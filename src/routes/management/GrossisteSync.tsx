@@ -158,8 +158,8 @@ export default function GrossisteSync(){
     const rows=promoProducts.slice(0,80).map(p=>{
      const source=normalize(p.label);const tokens=new Set(source.split(' ').filter(t=>t.length>1));
      const candidates=catalogPayload.map(item=>{const target=normalize(item.name);const targetTokens=new Set(target.split(' ').filter(t=>t.length>1));const overlap=[...tokens].filter(t=>targetTokens.has(t)).length;const union=new Set([...tokens,...targetTokens]).size;const numericA=source.match(/\\d+(?:[.,]\\d+)?/g)||[];const numericB=target.match(/\\d+(?:[.,]\\d+)?/g)||[];let score=union?overlap/union:0;if(numericA.length&&numericB.length&&(numericA.length!==numericB.length||numericA.some((n,i)=>n!==numericB[i])))score*=0.5;return {...item,score};}).sort((a,b)=>b.score-a.score).slice(0,6);
-     for(const item of candidates)candidateCatalog.set(item.id,{id:item.id,name:item.nom});
-     return {row_id:p.code,source:p.label,candidates:candidates.map(({id,nom})=>({id,name:nom}))};
+     for(const item of candidates)candidateCatalog.set(item.id,{id:item.id,name:item.name});
+     return {row_id:p.code,source:p.label,candidates:candidates.map(({id,name})=>({id,name}))};
     });
     const response=await fetch('https://graal-sales-ai.ccds22431.workers.dev/api/match-products',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,apikey:import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,'Content-Type':'application/json'},body:JSON.stringify({rows,catalog:[...candidateCatalog.values()] }),signal:controller.signal});
     const result=await response.json().catch(()=>({}));
