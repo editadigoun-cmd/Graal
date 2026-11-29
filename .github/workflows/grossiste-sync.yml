@@ -123,6 +123,14 @@ jobs:
           grep -Ein 'name1|name2|password|login|valid|submit|form|fetch\(|XMLHttpRequest|\.pgm|PGMA|parm\.' promo-scripts.txt | head -n 160 || true
         env:
           SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
+      - name: Probe PROMO login through direct HTTP (read-only)
+        if: github.event_name == 'push'
+        run: |
+          curl --fail-with-body --silent --show-error --max-time 60 \
+            -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/inspect/promo/direct-auth" \
+            -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" | jq .
+        env:
+          SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
       - name: Upload supplier portal previews for review
         if: always() && github.event_name == 'push'
         uses: actions/upload-artifact@v4
