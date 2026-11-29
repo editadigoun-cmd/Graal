@@ -29,7 +29,7 @@ async function extractPage(page){return page.evaluate(()=>{const visible=e=>!!(e
 const text=(document.body?.innerText||"").trim().slice(0,12000);
 const links=[...document.querySelectorAll("a")].filter(visible).map(a=>({text:(a.innerText||a.textContent||"").trim().slice(0,120),url:a.href})).filter(a=>a.text&&/^https?:/.test(a.url)).slice(0,100);
 const downloads=[...document.querySelectorAll("a[href],button")].filter(visible).map(e=>({label:(e.innerText||e.textContent||"").trim().slice(0,120),url:e.href||"",download:e.getAttribute("download")||"",type:e.getAttribute("type")||""})).filter(x=>/pdf|csv|excel|export|télécharg|download|rapport/i.test(x.label+" "+x.url+" "+x.download)).slice(0,50);
-const formFields=[...document.querySelectorAll('input[id^="f5_"],input[id^="f3_"],input[id^="f4_"]')].filter(visible).map(e=>({id:e.id,type:e.type||"",value:String(e.value||"").slice(0,300)}));return{url:location.href,title:document.title,text,tables,links,downloadCandidates:downloads,formFields}})}
+const formFields=[...document.querySelectorAll('input[id^="f5_"],input[id^="f3_"],input[id^="f4_"]')].map(e=>({id:e.id,type:e.type||"",value:String(e.value||"").slice(0,300)}));return{url:location.href,title:document.title,text,tables,links,downloadCandidates:downloads,formFields}})}
 function attachPromoNetworkCapture(page){
  const captured=[]; const pending=[];
  page.on("response",response=>{
@@ -279,7 +279,7 @@ async function storePromoPreview(request,env){
  const pages=[];let productCount=0,detailCount=0;
  for(const supplier of suppliers){
   const listing=supplier.productPages?.[0]?.content?.text||"";
-  const products=parsePromoProductRows(listing);
+  const products=parsePromoProductRows(listing).map(p=>({...p,stock_total:p.values.length>=1?Number(p.values[0]):null,current_month_sales:p.values.length>=9?Number(p.values[8]):null,current_month_sales_status:p.values.length>=9?"mapped_from_listing_headers":"missing_listing_column"}));
   const details=(supplier.productDetails||[]).map(d=>{
    const text=String(d.detail?.text||"").replace(/\u00a0/g," ");
    const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
@@ -289,7 +289,8 @@ async function storePromoPreview(request,env){
    const openOrderCodes=[...new Set(ordersSection.join(" ").match(/\b\d{2}(?:\.\d+){3}\s+CO\b/g)?.map(x=>x.split(/\s+/)[0])||[])];
    const monthEc=lines.findIndex(x=>/^Mois\s*EC$/i.test(x));
    const monthEcValues=monthEc>=0?lines.slice(monthEc+1).filter(x=>/^\d[\d ]*$/.test(x)).slice(0,12):[];
-   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,stock_total:stockRaw?Number(stockRaw.replace(/\s/g,"")):null,open_orders_count:openOrderCodes.length,open_order_references:openOrderCodes,current_month_sales:null,current_month_sales_status:"needs_exact_column_mapping",month_ec_values_raw:monthEcValues};
+   const listingProduct=products.find(p=>String(p.code)===String(d.gtin||""));
+   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,stock_total:listingProduct?.stock_total??(stockRaw?Number(stockRaw.replace(/\s/g,"")):null),current_month_sales:listingProduct?.current_month_sales??null,current_month_sales_status:listingProduct?.current_month_sales_status||"missing_listing_column",open_orders_count:openOrderCodes.length,open_order_references:openOrderCodes,month_ec_values_raw:monthEcValues};
   });
   productCount+=products.length;detailCount+=details.length;
   pages.push({url:PROMO_PORTAL,title:supplier.supplierName||("PROMO fournisseur "+supplier.line),page_kind:"promo_supplier_products",provider:"promo",raw_text:products.map(p=>[p.index,p.code,p.designation,...p.values].join(" ")).join("\n"),supplier_line:supplier.line,supplier_name:supplier.supplierName||null,supplier_page_text:supplier.supplierPage?.text||"",listing_page_text:supplier.productPages?.map(p=>p.content?.text||"").join("\n--- PAGE ---\n")||"",listing_fields:supplier.productPages?.flatMap(p=>p.content?.formFields||[])||[],products,product_details:details,product_page_count:(supplier.productPages||[]).length,detail_count:details.length});
