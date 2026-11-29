@@ -111,7 +111,7 @@ function parseSseFrame(frame: string) {
 }
 
 export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes' }: { pagePath?: string }) {
-  const { session, profile } = useAuth()
+  const { session } = useAuth()
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [conversationId, setConversationId] = useState('')
   const [messages, setMessages] = useState<ChatMessage[]>([])
