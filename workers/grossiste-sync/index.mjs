@@ -279,7 +279,25 @@ async function storePromoPreview(request,env){
  const pages=[];let productCount=0,detailCount=0;
  for(const supplier of suppliers){
   const listing=supplier.productPages?.[0]?.content?.text||"";
-  const products=parsePromoProductRows(listing).map(p=>({...p,stock_total:p.values.length>=1?Number(p.values[0]):null,current_month_sales:p.values.length>=10?Number(p.values[9]):null,current_month_sales_status:p.values.length>=10?"mapped_from_listing_headers":"missing_listing_column",monthly_values:{m7:p.values[2]??null,m6:p.values[3]??null,m5:p.values[4]??null,m4:p.values[5]??null,m3:p.values[6]??null,m2:p.values[7]??null,m1:p.values[8]??null,current_month:p.values[9]??null,average_3_months:p.values[10]??null,total_12_months:p.values[11]??null}}));
+  const listingTables=supplier.productPages?.flatMap(p=>p.content?.tables||[])||[];
+  const normalizePromoHeader=value=>String(value||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+  const parsePromoNumber=value=>{const raw=String(value??"").replace(/[\\s\\u00a0]/g,"").replace(",",".");if(!raw)return null;const n=Number(raw);return Number.isFinite(n)?n:null;};
+  const products=parsePromoProductRows(listing).map(p=>{
+   let stock=null,currentSales=null,currentSalesStatus="missing_listing_column",monthly={};
+   for(const table of listingTables){
+    const headers=(table.headers||[]).map(normalizePromoHeader);
+    const stockIndex=headers.findIndex(h=>h==="total stock"||h==="stock total");
+    const currentIndex=headers.findIndex(h=>h==="vente du mois en cours"||h==="ventes du mois en cours");
+    const row=(table.rows||[]).find(r=>(r||[]).some(cell=>String(cell||"").includes(p.code)));
+    if(!row)continue;
+    if(stockIndex>=0)stock=parsePromoNumber(row[stockIndex]);
+    if(currentIndex>=0){currentSales=parsePromoNumber(row[currentIndex]);currentSalesStatus="mapped_from_live_listing_header";}
+    const monthHeaders=["m 7","m 6","m 5","m 4","m 3","m 2","m 1","co","vente du mois en cours","vente moyenne sur 3 mois","12 mois"];
+    for(const h of monthHeaders){const i=headers.findIndex(x=>x===h);if(i>=0)monthly[h]=row[i]??null;}
+    break;
+   }
+   return {...p,stock_total:stock,current_month_sales:currentSales,current_month_sales_status:currentSalesStatus,monthly_values:Object.keys(monthly).length?monthly:null};
+  });
   const details=(supplier.productDetails||[]).map(d=>{
    const text=String(d.detail?.text||"").replace(/\u00a0/g," ");
    const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
