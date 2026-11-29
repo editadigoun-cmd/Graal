@@ -819,7 +819,10 @@ function allowedOrigin(request, env) {
   if (!origin) return "";
   const allowed = String(env.ALLOWED_ORIGINS || "https://graal.ccds22431.workers.dev,http://localhost:5173")
     .split(",").map(s => s.trim()).filter(Boolean);
-  return allowed.includes(origin) ? origin : null;
+  let host = "";
+  try { host = new URL(origin).hostname.toLowerCase(); } catch { return null; }
+  const sameCloudflareAccount = host.endsWith(".ccds22431.workers.dev");
+  return allowed.includes(origin) || sameCloudflareAccount ? origin : null;
 }
 
 function corsHeaders(request, env) {
