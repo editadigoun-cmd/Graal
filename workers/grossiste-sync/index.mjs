@@ -34,16 +34,16 @@ async function inspectPromoHttp(){
  const started=Date.now();
  const response=await fetch(PROMO_PORTAL,{redirect:"manual",headers:{"accept":"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8","user-agent":"Mozilla/5.0 ProvisitDataCollector/1.0"}});
  const html=await response.text();
- const attr=(tag,name)=>{const m=tag.match(new RegExp(name+'\\s*=\\s*(?:"([^"]*)"|\\'([^\\']*)\\'|([^\\s>]+))','i'));return m?.[1]??m?.[2]??m?.[3]??""};
- const forms=[...html.matchAll(/<form\\b[^>]*>[\\s\\S]*?<\\/form>/gi)].slice(0,12).map(m=>{
-  const form=m[0],open=form.match(/<form\\b[^>]*>/i)?.[0]||"";
-  const inputs=[...form.matchAll(/<(?:input|select|textarea|button)\\b[^>]*>/gi)].slice(0,80).map(x=>{const t=x[0];return{tag:(t.match(/^<([a-z]+)/i)||[])[1]?.toLowerCase(),name:attr(t,"name"),id:attr(t,"id"),type:attr(t,"type"),value:attr(t,"value"),onclick:attr(t,"onclick")};});
+ const attr=(tag,name)=>{const re=new RegExp(name+"\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))","i");const m=tag.match(re);return m?.[1]??m?.[2]??m?.[3]??""};
+ const forms=[...html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/gi)].slice(0,12).map(m=>{
+  const form=m[0],open=form.match(/<form\b[^>]*>/i)?.[0]||"";
+  const inputs=[...form.matchAll(/<(?:input|select|textarea|button)\b[^>]*>/gi)].slice(0,80).map(x=>{const t=x[0];return{tag:(t.match(/^<([a-z]+)/i)||[])[1]?.toLowerCase(),name:attr(t,"name"),id:attr(t,"id"),type:attr(t,"type"),value:attr(t,"value"),onclick:attr(t,"onclick")};});
   return{action:attr(open,"action"),method:(attr(open,"method")||"get").toUpperCase(),inputs};
  });
- const title=(html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i)||[])[1]?.replace(/<[^>]+>/g," ").trim()||"";
- const scripts=[...html.matchAll(/<script\\b[^>]*src\\s*=\\s*(?:"([^"]*)"|'([^']*)')/gi)].slice(0,30).map(m=>m[1]||m[2]);
+ const title=(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)||[])[1]?.replace(/<[^>]+>/g," ").trim()||"";
+ const scripts=[...html.matchAll(/<script\b[^>]*src\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].slice(0,30).map(m=>m[1]||m[2]);
  const cookieHeaders=response.headers.get("set-cookie")||"";
- return{provider:"promo",status:"http_probe",mode:"read-only",httpStatus:response.status,finalUrl:response.url||PROMO_PORTAL,redirectLocation:response.headers.get("location"),contentType:response.headers.get("content-type"),title,forms,scripts,htmlExcerpt:html.slice(0,10000),setCookieNames:[...cookieHeaders.matchAll(/(?:^|,\\s*)([^=;,\\s]+)=/g)].map(m=>m[1]),elapsedMs:Date.now()-started};
+ return{provider:"promo",status:"http_probe",mode:"read-only",httpStatus:response.status,finalUrl:response.url||PROMO_PORTAL,redirectLocation:response.headers.get("location"),contentType:response.headers.get("content-type"),title,forms,scripts,htmlExcerpt:html.slice(0,10000),setCookieNames:[...cookieHeaders.matchAll(/(?:^|,\s*)([^=;,\s]+)=/g)].map(m=>m[1]),elapsedMs:Date.now()-started};
 }
 function attachPromoNetworkCapture(page){
  const captured=[]; const pending=[];
