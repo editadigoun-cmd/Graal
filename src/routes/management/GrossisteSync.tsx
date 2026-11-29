@@ -152,7 +152,7 @@ export default function GrossisteSync(){
   let cancelled=false;
   const runAi=async()=>{
    setPromoAiBusy(true);setPromoAiError('');
-   const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),12000);
+   const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),30000);
    try{
     const normalize=(s:string)=>s.normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
     const catalogPayload=catalog.map(p=>({id:p.id,name:p.nom}));const candidateCatalog=new Map<string,{id:string;name:string}>();
@@ -171,7 +171,7 @@ export default function GrossisteSync(){
     for(const match of result.matches||[])matches[String(match.row_id)]=(match.candidates||[]).map((x:any)=>({product_id:String(x.product_id),score:Number(x.score)||0,reason:String(x.reason||'')})).filter((x:any)=>catalog.some(p=>p.id===x.product_id));
     setPromoAiMatches(matches);
     setChoices(prev=>{const next={...prev};for(const [code,list] of Object.entries(matches)){if(!next['promo:'+code]&&list.length>0)next['promo:'+code]=list[0].product_id;}return next;});
-   }catch(err){if(!cancelled)setPromoAiError(err instanceof Error?(err.name==='AbortError'?'L’analyse IA dépasse le délai de 12 secondes. Les suggestions provisoires restent disponibles ; tu peux réessayer plus tard.':err.message):'Échec de l’analyse IA des produits PROMO.');}
+   }catch(err){if(!cancelled)setPromoAiError(err instanceof Error?(err.name==='AbortError'?'L’analyse IA dépasse le délai de 30 secondes. Les suggestions provisoires restent disponibles ; tu peux réessayer plus tard.':err.message):'Échec de l’analyse IA des produits PROMO.');}
    finally{clearTimeout(timeout);if(!cancelled)setPromoAiBusy(false);}
   };
   runAi();
