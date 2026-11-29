@@ -278,8 +278,8 @@ Sources: ${JSON.stringify(input)}`;
   const parsed=JSON.parse(raw),out=new Map();
   for(const p of parsed.products||[]){
    const source=details.find(d=>String(d.gtin||"")===String(p.gtin));if(!source)continue;
-   const sourceText=String(source.detail?.text||"");const sourceMaterial=sourceText+" "+JSON.stringify(source.detail?.tables||[]);
-   const validField=field=>{const x=p[field];if(!x||!Number.isFinite(Number(x.value))||Number(x.confidence)<0.85||!x.header||!x.evidence)return null;const value=String(x.value);if(!sourceMaterial.includes(value)||!sourceMaterial.toLowerCase().includes(String(x.evidence).toLowerCase()))return null;return {value:Number(x.value),confidence:Number(x.confidence),header:String(x.header).slice(0,100),evidence:String(x.evidence).slice(0,180)};};
+   const sourceText=String(source.detail?.text||"");const sourceMaterial=sourceText+" "+JSON.stringify(source.detail?.tables||[]);const normalizeEvidence=s=>String(s||"").replace(/\\s+/g," ").trim().toLowerCase();
+   const validField=field=>{const x=p[field];if(!x||!Number.isFinite(Number(x.value))||Number(x.confidence)<0.85||!x.header||!x.evidence)return null;const valueDigits=String(Number(x.value)).replace(/\\D/g,"");const evidenceDigits=String(x.evidence).replace(/\\D/g,"");if(!normalizeEvidence(sourceMaterial).includes(normalizeEvidence(x.evidence))||!evidenceDigits.includes(valueDigits))return null;return {value:Number(x.value),confidence:Number(x.confidence),header:String(x.header).slice(0,100),evidence:String(x.evidence).slice(0,180)};};
    out.set(String(p.gtin),{stock_total:validField("stock_total"),current_month_sales:validField("current_month_sales"),open_orders_quantity:validField("open_orders_quantity")});
   }
   return out;
