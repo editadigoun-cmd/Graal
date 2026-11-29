@@ -38,7 +38,7 @@ function attachPromoNetworkCapture(page){
     const responseUrl=new URL(response.url());const pageUrl=new URL(page.url());
     if(responseUrl.origin!==pageUrl.origin||!["xhr","fetch"].includes(resourceType)||captured.length>=30)return;
     const headers=response.headers();const contentType=headers["content-type"]||"";
-    if(!/json|text\\/plain|javascript/i.test(contentType))return;
+    if(!/json|text\/plain|javascript/i.test(contentType))return;
     const item={path:responseUrl.pathname,method:request.method(),resourceType,status:response.status(),contentType,body:null,bodyTruncated:false};
     try{
      const body=await response.text();
