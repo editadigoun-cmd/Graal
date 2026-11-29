@@ -344,7 +344,7 @@ export default function Planning() {
           : pointsMedical(j) >= 100 - 0.01 && parJour[j].pharmacie >= seuils.minPharmacie
   const joursCouverts = JOURS.filter((j) => lignes.some((l) => l.jour === j)).length
   const prêtPourSoumission = estTilNord
-    ? joursCouverts === 5
+    ? lignes.length > 0
     : estOdypharm2
       ? JOURS.every(quotaPharmacieRespecte)
       : pharmacieUniquement
@@ -357,13 +357,13 @@ export default function Planning() {
   // quotidienne dépend du minimum médical, pas du quota pharmacie.
   const progressionSansQuotaPharmacie = ['c06cf54f-365b-41f4-96e2-adaee2ad25f9', '7a8b0a66-70d6-45cb-bdb5-f2466523612c', 'd0be68dd-eba0-4b9e-8215-df216d6a7963', 'a995e1bf-54fd-4af6-8b42-11cf514d0298', 'b981f7a8-559c-45ca-ba9a-52130d3bff6d'].includes(programme?.vm_id ?? '')
   const minimumVisitesJour = (j: Jour) => estTilNord
-    ? 1
+    ? 0
     : estOdypharm2 || progressionSansQuotaPharmacie
       ? 15
       : Math.max(1, seuils.minMedical + seuils.minPharmacie)
   const jourComplet = (j: Jour) => {
     const total = lignes.filter((l) => l.jour === j).length
-    if (estTilNord) return total >= 1
+    if (estTilNord) return true
     // Pour les VM disposant d'une dérogation de portefeuille, le minimum médical conditionne
     // l'accès au jour suivant ; le quota pharmacie reste contrôlé à la soumission.
     if (progressionSansQuotaPharmacie) return parJour[j].medical >= seuils.minMedical
@@ -527,30 +527,42 @@ export default function Planning() {
         })}
       </div>
 
-      <Card className={jourComplet(jourActif) ? 'border-emerald-200 bg-emerald-50/60' : 'border-amber-200 bg-amber-50/60'}>
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-xs font-bold text-ink-700">Verrouillage progressif — {JOUR_LABEL[jourActif]}</p>
-          <p className={`text-sm font-extrabold tabular-nums ${jourComplet(jourActif) ? 'text-emerald-700' : 'text-amber-700'}`}>
-            {lignes.filter((l) => l.jour === jourActif).length}/{minimumVisitesJour(jourActif)}
+      {estTilNord ? (
+        <Card className="border-sky-200 bg-sky-50/60">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-ink-700">Programmation par fréquence — {JOUR_LABEL[jourActif]}</p>
+            <p className="text-sm font-extrabold tabular-nums text-sky-700">{lignes.filter((l) => l.jour === jourActif).length} client(s)</p>
+          </div>
+          <p className="mt-2 text-xs text-ink-600">
+            Les clients sont sélectionnés selon leur fréquence de visite. Maximum 5 clients du lundi au mercredi ; aucun quota GROS, MOYEN ou FAIBLE.
           </p>
-        </div>
-        <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/80">
-          <div className={`h-full rounded-full transition-all ${jourComplet(jourActif) ? 'bg-emerald-500' : 'bg-amber-500'}`}
-            style={{ width: `${Math.min(100, (lignes.filter((l) => l.jour === jourActif).length / minimumVisitesJour(jourActif)) * 100)}%` }} />
-        </div>
-        {jourComplet(jourActif) ? (
-          <p className="mt-2 text-xs text-emerald-700">Quota atteint. Le jour suivant est accessible.</p>
-        ) : lignes.filter((l) => l.jour === jourActif).length >= minimumVisitesJour(jourActif) ? (
-          <p className="mt-2 text-xs font-medium text-amber-800">
-            Le nombre total est atteint, mais la répartition des visites ou les règles de potentiel du jour ne sont pas encore respectées.
-          </p>
-        ) : (
-          <p className="mt-2 text-xs font-medium text-amber-800">
-            Il manque {Math.max(0, minimumVisitesJour(jourActif) - lignes.filter((l) => l.jour === jourActif).length)} visite(s).
-            Complétez ce jour pour débloquer le suivant.
-          </p>
-        )}
-      </Card>
+        </Card>
+      ) : (
+        <Card className={jourComplet(jourActif) ? 'border-emerald-200 bg-emerald-50/60' : 'border-amber-200 bg-amber-50/60'}>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-ink-700">Verrouillage progressif — {JOUR_LABEL[jourActif]}</p>
+            <p className={`text-sm font-extrabold tabular-nums ${jourComplet(jourActif) ? 'text-emerald-700' : 'text-amber-700'}`}>
+              {lignes.filter((l) => l.jour === jourActif).length}/{minimumVisitesJour(jourActif)}
+            </p>
+          </div>
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/80">
+            <div className={`h-full rounded-full transition-all ${jourComplet(jourActif) ? 'bg-emerald-500' : 'bg-amber-500'}`}
+              style={{ width: `${Math.min(100, (lignes.filter((l) => l.jour === jourActif).length / Math.max(1, minimumVisitesJour(jourActif))) * 100)}%` }} />
+          </div>
+          {jourComplet(jourActif) ? (
+            <p className="mt-2 text-xs text-emerald-700">Quota atteint. Le jour suivant est accessible.</p>
+          ) : lignes.filter((l) => l.jour === jourActif).length >= minimumVisitesJour(jourActif) ? (
+            <p className="mt-2 text-xs font-medium text-amber-800">
+              Le nombre total est atteint, mais la répartition des visites ou les règles de potentiel du jour ne sont pas encore respectées.
+            </p>
+          ) : (
+            <p className="mt-2 text-xs font-medium text-amber-800">
+              Il manque {Math.max(0, minimumVisitesJour(jourActif) - lignes.filter((l) => l.jour === jourActif).length)} visite(s).
+              Complétez ce jour pour débloquer le suivant.
+            </p>
+          )}
+        </Card>
+      )}
 
 
 
