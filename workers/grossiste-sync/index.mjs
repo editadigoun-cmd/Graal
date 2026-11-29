@@ -127,7 +127,7 @@ if(route==="/inspect/promo/authenticated"){
  const supplierRows=supplierText.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
  const supplierNumbers=[];
  for(let i=0;i<supplierRows.length-2;i++){if(/^\d{1,2}$/.test(supplierRows[i])&&supplierRows[i+1]&&!/^\d+$/.test(supplierRows[i+1])&&/^\d{3,5}$/.test(supplierRows[i+2]))supplierNumbers.push(Number(supplierRows[i]));}
- const uniqueSupplierLines=[...new Set(supplierNumbers)].sort((a,b)=>a-b);
+ const requestedSupplier=Number(new URL(request.url).searchParams.get("supplier")||0);const uniqueSupplierLines=[...new Set(supplierNumbers)].sort((a,b)=>a-b).filter(n=>!requestedSupplier||n===requestedSupplier);
  const supplierResults=[];
  for(const line of uniqueSupplierLines){
   stage="promo_supplier_"+line;
