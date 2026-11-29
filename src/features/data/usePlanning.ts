@@ -23,6 +23,7 @@ export function usePlanning() {
   // Fagbede est autorisé à programmer des clients de tous les secteurs.
   const estFagbede = profile?.id === '96388406-e88e-4146-a372-1df07481c8e4'
   const estOdypharm2 = profile?.equipe_id === 'd8e7f5d2-0d77-4c0b-8a01-000000000002'
+  const estTilNord = profile?.equipe_id === '1674d861-cd10-428e-a430-cfb6790faf62'
   const [programme, setProgramme] = useState<Programme | null>(null)
   const [lignes, setLignes] = useState<Ligne[]>([])
   const [portefeuille, setPortefeuille] = useState<ClientRow[]>([])
@@ -100,14 +101,11 @@ export function usePlanning() {
     const delaiActif = !!programmeActuel?.delai_supplementaire_jusqu_a &&
       new Date(programmeActuel.delai_supplementaire_jusqu_a).getTime() > Date.now()
     const semaineDebut = programmeActuel && delaiActif && !statutTermine ? semaineActuelle : semaineSuivante
-    // Le secteur n'intervient plus dans la programmation : le portefeuille complet
-    // du VM est éligible, sous réserve des fréquences mensuelles et des autres règles métier.
-
     let prog = semaineDebut === semaineActuelle ? programmeActuel : programmeSuivant
 
     if (!prog) {
       const { data: created, error: createError } = await supabase
-        .from('programmes_hebdomadaires').insert({ vm_id: vmId, semaine_debut: semaineDebut, secteur: null }).select('*').maybeSingle()
+        .from('programmes_hebdomadaires').insert({ vm_id: vmId, semaine_debut: semaineDebut, secteur: estTilNord || estOdypharm2 || estFawaz || estFagbede ? null : profile?.secteur ?? null }).select('*').maybeSingle()
       if (createError) {
         if (createError.code === '23505') {
           const { data: existing, error: refetchError } = await supabase
@@ -138,9 +136,11 @@ export function usePlanning() {
         prog = existing
       }
     }
-    if (prog!.secteur !== null && prog!.statut === 'BROUILLON') {
+    // Les équipes classiques programment sur le secteur actif du VM.
+    // TIL Nord utilise la fréquence et les équipes à régime spécial gardent leur configuration.
+    if (prog!.statut === 'BROUILLON' && prog!.secteur === null && !estTilNord && !estOdypharm2 && !estFawaz && !estFagbede && profile?.secteur) {
       const { data: secteurCorrige, error: erreurSecteur } = await supabase
-        .from('programmes_hebdomadaires').update({ secteur: null }).eq('id', prog!.id).select('*').maybeSingle()
+        .from('programmes_hebdomadaires').update({ secteur: profile.secteur }).eq('id', prog!.id).select('*').maybeSingle()
       if (erreurSecteur) { setError(erreurSecteur.message); setLoading(false); return }
       if (secteurCorrige) prog = secteurCorrige
     }
@@ -221,6 +221,9 @@ export function usePlanning() {
       if (prog!.mode_pharmacie_uniquement) {
         return idsPortefeuille.has(client.id) && client.specialite === 'PHARMACIE'
       }
+      // TIL Nord programme par fréquence, sans restriction sectorielle.
+      // Les autres équipes restent sur leur secteur actif, sauf dérogation ou exception connue.
+      if (!estTilNord && !estFagbede && !estFawaz && !zoneLibre && profile?.secteur && client.secteur !== profile.secteur) return false
       // Hors dérogation de zone, les clients restent limités au portefeuille du VM.
       if (!idsPortefeuille.has(client.id) && !zoneLibre) return false
       return true
@@ -245,5 +248,5 @@ export function usePlanning() {
     return () => window.removeEventListener('online', load)
   }, [load])
 
-  return { programme, lignes, portefeuille, visitesMois, loading, error, setError, reload: load, retirerLigne, estFawaz, estFagbede, estOdypharm2, derogationZoneActive, derogationPotentielActive, derogationGeneralisteActive }
+  return { programme, lignes, portefeuille, visitesMois, loading, error, setError, reload: load, retirerLigne, estFawaz, estFagbede, estOdypharm2, estTilNord, derogationZoneActive, derogationPotentielActive, derogationGeneralisteActive }
 }
