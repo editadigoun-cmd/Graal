@@ -1,4 +1,5 @@
 name: Deploy Provisit UBIPHARM Sync Worker
+# Manual recovery: rerun authenticated PROMO extraction and AI column analysis on each main update.
 on:
   push:
     branches: [main]
