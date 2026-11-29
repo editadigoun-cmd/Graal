@@ -1,5 +1,6 @@
 const PORTAL="https://fournisseur-benin.ubipharm.com";
 const PROMO_PORTAL="https://service16co.eurapharma.com/cgiphl/pw_call.pgm?PGMA=VID020";
+// Keep authenticated supplier extraction and Provisit preview staging deployed together.
 const LIMIT={launch:20000,navigation:45000,diagnostics:15000,close:5000};
 function json(data,status=200){return new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store",...CORS}})}
 function authorized(r,e){return Boolean(e.SYNC_TOKEN&&r.headers.get("authorization")===`Bearer ${e.SYNC_TOKEN}`)}
