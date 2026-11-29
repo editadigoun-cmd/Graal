@@ -260,6 +260,31 @@ async function savePreviewPages(env,runId,pages) {
  const res=await sbRequest(env,"/rest/v1/grossiste_sync_preview_pages",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify(rows)});
  if(!res.ok)throw new Error("preview_save_failed_"+res.status+"_"+(await res.text()).slice(0,180));
 }
+async function aiMapPromoDetails(env, details, captureDate){
+ if(!env.AI||!details.length)return new Map();
+ const monthName=new Date(captureDate+"T12:00:00").toLocaleDateString("fr-FR",{month:"long",timeZone:"Africa/Porto-Novo"});
+ const input=details.map(d=>({gtin:String(d.gtin||""),detail_text:String(d.detail?.text||"").slice(0,9000),tables:(d.detail?.tables||[]).slice(0,8).map(t=>({headers:t.headers||[],rows:(t.rows||[]).slice(0,30)}))}));
+ const prompt=`Tu extrais les colonnes d'un tableau grossiste pharmaceutique. Date: ${captureDate}; mois courant: ${monthName}.
+Pour chaque GTIN, identifie à partir des en-têtes et cellules:
+stock_total = colonne Stock/Total Stock;
+current_month_sales = colonne du mois courant (${monthName}) ou Vente du mois en cours; exclure stock, mois précédents, total pays, moyenne et total annuel;
+open_orders_quantity = somme de la colonne Commandée des lignes de commande en mode M; exclure CO/livré.
+Chaque valeur doit être accompagnée du titre exact de colonne et d'une preuve textuelle exacte. Si ambigu, retourne null. Ne devine jamais.
+JSON strict: {"products":[{"gtin":"...","stock_total":{"value":0,"confidence":0.0,"header":"...","evidence":"..."},"current_month_sales":{"value":0,"confidence":0.0,"header":"...","evidence":"..."},"open_orders_quantity":{"value":0,"confidence":0.0,"header":"...","evidence":"..."}}]}.
+Sources: ${JSON.stringify(input)}`;
+ try{
+  const result=await env.AI.run("@cf/zai-org/glm-4.7-flash",{messages:[{role:"system",content:"Extracteur de colonnes. N'invente rien. JSON strict."},{role:"user",content:prompt}],max_tokens:1800,chat_template_kwargs:{enable_thinking:false}});
+  const raw=String(result?.choices?.[0]?.message?.content||result?.response||"").trim().replace(/^```(?:json)?/i,"").replace(/```$/,"").trim();
+  const parsed=JSON.parse(raw),out=new Map();
+  for(const p of parsed.products||[]){
+   const source=details.find(d=>String(d.gtin||"")===String(p.gtin));if(!source)continue;
+   const sourceText=String(source.detail?.text||"");
+   const validField=field=>{const x=p[field];if(!x||!Number.isFinite(Number(x.value))||Number(x.confidence)<0.85||!x.header||!x.evidence)return null;const value=String(x.value);if(!sourceText.includes(value)||!sourceText.toLowerCase().includes(String(x.evidence).toLowerCase()))return null;return {value:Number(x.value),confidence:Number(x.confidence),header:String(x.header).slice(0,100),evidence:String(x.evidence).slice(0,180)};};
+   out.set(String(p.gtin),{stock_total:validField("stock_total"),current_month_sales:validField("current_month_sales"),open_orders_quantity:validField("open_orders_quantity")});
+  }
+  return out;
+ }catch(error){console.error("promo_ai_column_mapping_failed",String(error));return new Map();}
+}
 function parsePromoProductRows(text){
  const lines=String(text||"").split(/\r?\n/).map(x=>x.replace(/\u00a0/g," ").trim());
  const rows=[];
@@ -276,7 +301,7 @@ async function storePromoPreview(request,env){
  let payload;try{payload=await request.json()}catch{return json({status:"invalid_json"},400)}
  const suppliers=Array.isArray(payload?.supplierResults)?payload.supplierResults:[];
  if(!suppliers.length)return json({status:"empty_preview",error:"No supplier results supplied."},400);
- const pages=[];let productCount=0,detailCount=0;
+ const pages=[];let productCount=0,detailCount=0;const captureDate=String(payload.captureDate||payload.capturedAt||new Date().toISOString()).slice(0,10);
  for(const supplier of suppliers){
   const listing=supplier.productPages?.[0]?.content?.text||"";
   const listingTables=supplier.productPages?.flatMap(p=>p.content?.tables||[])||[];
@@ -298,11 +323,12 @@ async function storePromoPreview(request,env){
    }
    return {...p,stock_total:stock,current_month_sales:currentSales,current_month_sales_status:currentSalesStatus,monthly_values:Object.keys(monthly).length?monthly:null};
   });
+  const aiColumnMaps=await aiMapPromoDetails(env,supplier.productDetails||[],captureDate);
   const details=(supplier.productDetails||[]).map(d=>{
    const text=String(d.detail?.text||"").replace(/\u00a0/g," ");
    const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
    const retour=lines.findIndex(x=>/^Retour$/i.test(x));
-   const stockRaw=retour>=0?lines.slice(retour+1).find(x=>/^\d[\d ]*$/.test(x))||null:null;
+   const stockNext=retour>=0?lines[retour+1]||null:null;const stockRaw=stockNext&&/^\d[\d ]*$/.test(stockNext)?stockNext:null;
    const orderTables=d.detail?.tables||[];
    const normalizeHeader=value=>String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
    let orderedQuantity=0,orderedQuantityFound=false,orderQuantityRows=0;
@@ -325,12 +351,13 @@ async function storePromoPreview(request,env){
     const hasOrdersHeader=/Commande\(s\)\s*en cours/i.test(text)||/Commande\(s\) en cours/i.test(text);
     if(!orderedQuantityFound&&hasOrdersHeader){orderedQuantity=0;orderedQuantityFound=true;}
    }
-   const monthEc=lines.findIndex(x=>/^Mois\s*EC$/i.test(x));
-   const monthEcValues=monthEc>=0?lines.slice(monthEc+1).filter(x=>/^\d[\d ]*$/.test(x)).slice(0,12):[];
-   const monthIndex=(new Date().getMonth()+5)%12;
-   const currentMonthFromDetail=monthEcValues.length===12?Number(monthEcValues[monthIndex]):null;
+   const aiMap=aiColumnMaps.get(String(d.gtin||""));
    const listingProduct=products.find(p=>String(p.code)===String(d.gtin||""));
-   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,stock_total:listingProduct?.stock_total??(stockRaw?Number(stockRaw.replace(/\s/g,"")):null),current_month_sales:currentMonthFromDetail??listingProduct?.current_month_sales??null,current_month_sales_status:currentMonthFromDetail!==null?"mapped_from_month_ec_detail":listingProduct?.current_month_sales_status||"missing_listing_column",open_orders_quantity:orderedQuantityFound?orderedQuantity:null,open_orders_quantity_status:orderedQuantityFound?"summed_commanded_quantity":"commanded_quantity_column_not_found",open_order_quantity_rows:orderQuantityRows,month_ec_values_raw:monthEcValues};
+   const detailStock=stockRaw!==null?Number(stockRaw.replace(/\s/g,"")):null;
+   const trustedStock=aiMap?.stock_total?.value??listingProduct?.stock_total??detailStock;
+   const trustedMonth=aiMap?.current_month_sales?.value??listingProduct?.current_month_sales??null;
+   const trustedOrders=aiMap?.open_orders_quantity?.value??(orderedQuantityFound?orderedQuantity:null);
+   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,detail_tables:d.detail?.tables||[],stock_total:trustedStock,current_month_sales:trustedMonth,current_month_sales_status:aiMap?.current_month_sales?"ai_verified_column_mapping":listingProduct?.current_month_sales_status||"needs_column_verification",stock_total_status:aiMap?.stock_total?"ai_verified_column_mapping":stockRaw!==null?"detail_stock_line":listingProduct?.stock_total!==null?"listing_stock_column":"needs_column_verification",open_orders_quantity:trustedOrders,open_orders_quantity_status:aiMap?.open_orders_quantity?"ai_verified_column_mapping":orderedQuantityFound?"summed_commanded_quantity":"commanded_quantity_column_not_found",open_order_quantity_rows:orderQuantityRows,ai_column_evidence:aiMap||null};
   });
   productCount+=products.length;detailCount+=details.length;
   pages.push({url:PROMO_PORTAL,title:supplier.supplierName||("PROMO fournisseur "+supplier.line),page_kind:"promo_supplier_products",provider:"promo",raw_text:products.map(p=>[p.index,p.code,p.designation,...p.values].join(" ")).join("\n"),supplier_line:supplier.line,supplier_name:supplier.supplierName||null,supplier_page_text:supplier.supplierPage?.text||"",listing_page_text:supplier.productPages?.map(p=>p.content?.text||"").join("\n--- PAGE ---\n")||"",listing_fields:supplier.productPages?.flatMap(p=>p.content?.formFields||[])||[],products,product_details:details,product_page_count:(supplier.productPages||[]).length,detail_count:details.length});
