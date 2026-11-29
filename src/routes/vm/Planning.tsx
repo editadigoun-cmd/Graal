@@ -256,11 +256,19 @@ export default function Planning() {
   function quotaPotentielBloque(candidatId: string, potentiel: string) {
     if (selection.has(candidatId)) return false
     if (estTilNord) return ['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif) ? totalJourProjete >= 5 : totalJourProjete >= seuils.maxVisitesJour
-    if (estOdypharm2 && picking === 'PHARMACIE') {
-      const pharmaciesSelectionnees = selectionArray.filter((id) => portefeuille.find((client) => client.id === id)?.specialite === 'PHARMACIE').length
-      return pharmaciesDuJour.length + pharmaciesSelectionnees >= 18
+    if (estOdypharm2) {
+      if (picking === 'PHARMACIE') {
+        const pharmaciesSelectionnees = selectionArray.filter((id) => portefeuille.find((client) => client.id === id)?.specialite === 'PHARMACIE').length
+        return pharmaciesDuJour.length + pharmaciesSelectionnees >= 18
+      }
+      if (picking === 'MEDICAL' && potentiel === 'GROS' && ['JEUDI', 'VENDREDI'].includes(jourActif)) {
+        const currentGross = lignesJour.filter((l) => l.type_visite === 'MEDICAL' && l.clients?.potentiel === 'GROS').length
+        const selectedGross = selectionArray.filter((id) => portefeuille.find((client) => client.id === id)?.potentiel === 'GROS').length
+        return currentGross + selectedGross >= 2
+      }
+      return false
     }
-    if (!estOdypharm2 && totalJourProjete >= seuils.maxVisitesJour) return true
+    if (totalJourProjete >= seuils.maxVisitesJour) return true
     if (jourActif === 'SAMEDI' || derogationPotentielActive || estFawaz || estFagbede || pharmacieUniquement) return false
     if (quotasPersonnalisesLydieSylvestre) {
       if (JOURS_DEROGATION_MOYEN.includes(jourActif) && picking === 'MEDICAL') {
