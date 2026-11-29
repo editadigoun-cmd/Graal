@@ -159,13 +159,13 @@ if(route==="/inspect/promo/authenticated"){
     if(!(await pressEnter("promo_product_enter_"+line+"_"+pageNo+"_"+row)))break;
     const detail=await snapshot("promo_product_detail_"+line+"_"+pageNo+"_"+row);
     productDetails.push({page:pageNo,row,gtin:gtins[row-1],detail:detail.page,diagnostics:detail.diagnostics});
-    if(!(await button(/exit/i,"promo_product_exit_"+line+"_"+pageNo+"_"+row)))break;
+    if(!(await button(/retour/i,"promo_product_return_"+line+"_"+pageNo+"_"+row)))break;
    }
    if(productDetails.length>=500)break;
    if(pageNo===100)break;
   }
   supplierResults.push({line,supplierName,supplierPage:supplierScreen.page,productPages,productDetails,productCount:productDetails.length});
-  await button(/exit/i,"promo_product_list_exit_"+line);
+  await button(/exit/i,"promo_product_list_exit_"+line);await button(/exit/i,"promo_supplier_exit_"+line);
  }
  const networkResponses=await getPromoNetworkResponses();
  const summary={supplierCount:supplierResults.length,productListPages:supplierResults.reduce((n,s)=>n+(s.productPages?.length||0),0),productDetails:supplierResults.reduce((n,s)=>n+(s.productDetails?.length||0),0),supplierLinesDetected:uniqueSupplierLines};
