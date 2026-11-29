@@ -255,7 +255,12 @@ export default function Planning() {
   const grosMoyenRestant = portefeuille.some((client) => !clientIdsUtilises.has(client.id) && !selection.has(client.id) && client.actif && (client.potentiel === 'GROS' || client.potentiel === 'MOYEN'))
   function quotaPotentielBloque(candidatId: string, potentiel: string) {
     if (selection.has(candidatId)) return false
-    if (estTilNord) return ['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif) && totalJourProjete >= 5
+    if (estTilNord) {
+      if (!['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif) || potentiel !== 'FAIBLE') return false
+      const faiblesExistants = lignesJour.filter((l) => l.clients?.potentiel === 'FAIBLE').length
+      const faiblesSelectionnes = selectionArray.filter((id) => portefeuille.find((client) => client.id === id)?.potentiel === 'FAIBLE').length
+      return faiblesExistants + faiblesSelectionnes >= 5
+    }
     if (estOdypharm2) {
       if (picking === 'PHARMACIE') {
         const pharmaciesSelectionnees = selectionArray.filter((id) => portefeuille.find((client) => client.id === id)?.specialite === 'PHARMACIE').length
@@ -802,7 +807,7 @@ export default function Planning() {
                           {bloque && (
                             <p className="text-[10px] text-flame-600 truncate">
                               {bloqueQuota
-                                ? estTilNord && ['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif) ? 'Maximum de 5 clients par jour atteint' :
+                                ? estTilNord && ['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif) && c.potentiel === 'FAIBLE' ? 'Maximum de 5 clients FAIBLES par jour atteint' :
                                   estOdypharm2 ? 'Maximum de 18 pharmacies par jour atteint' :
                                   totalJourProjete >= seuils.maxVisitesJour ? `Maximum de ${seuils.maxVisitesJour} visites par jour atteint` :
                                   JOURS_DEROGATION_MOYEN.includes(jourActif) && c.potentiel === 'MOYEN' ? `Maximum de ${seuils.maxMoyenLunMarMer} MOYENS par jour atteint` :
