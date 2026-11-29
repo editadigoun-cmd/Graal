@@ -280,7 +280,17 @@ async function storePromoPreview(request,env){
  for(const supplier of suppliers){
   const listing=supplier.productPages?.[0]?.content?.text||"";
   const products=parsePromoProductRows(listing);
-  const details=(supplier.productDetails||[]).map(d=>({gtin:d.gtin||null,page:d.page,row:d.row,text:d.detail?.text||""}));
+  const details=(supplier.productDetails||[]).map(d=>{
+   const text=String(d.detail?.text||"").replace(/\u00a0/g," ");
+   const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+   const retour=lines.findIndex(x=>/^Retour$/i.test(x));
+   const stockRaw=retour>=0?lines.slice(retour+1).find(x=>/^\d[\d ]*$/.test(x))||null:null;
+   const ordersSection=lines.slice(0,Math.max(0,lines.findIndex(x=>/Commande\(s\) en cours/i.test(x))));
+   const openOrderCodes=[...new Set(ordersSection.flatMap(x=>[...x.matchAll(/\b\d{2}\.\d+\.\d+\s+CO\b/g)].map(m=>m[0].split(/\s+/)[0])))];
+   const monthEc=lines.findIndex(x=>/^Mois\s*EC$/i.test(x));
+   const monthEcValues=monthEc>=0?lines.slice(monthEc+1).filter(x=>/^\d[\d ]*$/.test(x)).slice(0,12):[];
+   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,stock_total:stockRaw?Number(stockRaw.replace(/\s/g,"")):null,open_orders_count:openOrderCodes.length,open_order_references:openOrderCodes,current_month_sales:null,current_month_sales_status:"needs_exact_column_mapping",month_ec_values_raw:monthEcValues};
+  });
   productCount+=products.length;detailCount+=details.length;
   pages.push({url:PROMO_PORTAL,title:supplier.supplierName||("PROMO fournisseur "+supplier.line),page_kind:"promo_supplier_products",provider:"promo",raw_text:products.map(p=>[p.index,p.code,p.designation,...p.values].join(" ")).join("\n"),supplier_line:supplier.line,supplier_name:supplier.supplierName||null,supplier_page_text:supplier.supplierPage?.text||"",products,product_details:details,product_page_count:(supplier.productPages||[]).length,detail_count:details.length});
  }
