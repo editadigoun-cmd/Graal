@@ -1,15 +1,19 @@
 package com.provisit.provisit;
 
+import android.app.Activity;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
 
+import com.getcapacitor.ActivityResult;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.OutputStream;
@@ -31,14 +35,34 @@ public class NativePdfPlugin extends Plugin {
             filename += ".pdf";
         }
 
+        byte[] bytes;
+        try {
+            bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
+        } catch (IllegalArgumentException error) {
+            call.reject("Les données du fichier PDF sont invalides.", error);
+            return;
+        }
+
+        // Android 9 et versions antérieures : laisser le sélecteur système
+        // enregistrer le PDF. Cette méthode ne nécessite pas d'accès direct
+        // au stockage partagé ni de permission de stockage.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            call.reject("L'enregistrement direct dans Téléchargements nécessite Android 10 ou supérieur.");
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/pdf");
+            intent.putExtra(Intent.EXTRA_TITLE, filename);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            JSObject savedData = new JSObject();
+            savedData.put("filename", filename);
+            savedData.put("data", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP));
+            call.setData(savedData);
+            startActivityForResult(call, intent, "handleLegacyPdfSave");
             return;
         }
 
         Uri uri = null;
         try {
-            byte[] bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
             ContentValues values = new ContentValues();
             values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
             values.put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf");
@@ -52,23 +76,13 @@ public class NativePdfPlugin extends Plugin {
                 throw new IllegalStateException("Android n'a pas pu créer le fichier.");
             }
 
-            try (OutputStream output = getContext().getContentResolver().openOutputStream(uri)) {
-                if (output == null) {
-                    throw new IllegalStateException("Impossible d'écrire le fichier PDF.");
-                }
-                output.write(bytes);
-                output.flush();
-            }
+            writePdf(uri, bytes);
 
             ContentValues ready = new ContentValues();
             ready.put(MediaStore.MediaColumns.IS_PENDING, 0);
             getContext().getContentResolver().update(uri, ready, null, null);
 
-            JSObject result = new JSObject();
-            result.put("saved", true);
-            result.put("filename", filename);
-            result.put("location", "Téléchargements/Graal");
-            call.resolve(result);
+            resolveSaved(call, filename, "Téléchargements/Graal");
         } catch (Exception error) {
             if (uri != null) {
                 try {
@@ -77,5 +91,47 @@ public class NativePdfPlugin extends Plugin {
             }
             call.reject("Impossible d'enregistrer le PDF sur cet appareil : " + error.getMessage(), error);
         }
+    }
+
+    @ActivityCallback
+    private void handleLegacyPdfSave(PluginCall call, ActivityResult activityResult) {
+        if (call == null) return;
+
+        if (activityResult.getResultCode() != Activity.RESULT_OK
+            || activityResult.getData() == null
+            || activityResult.getData().getData() == null) {
+            call.reject("Enregistrement du PDF annulé.");
+            return;
+        }
+
+        Uri uri = activityResult.getData().getData();
+        String filename = call.getData().getString("filename");
+        String base64 = call.getData().getString("data");
+
+        try {
+            byte[] bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
+            writePdf(uri, bytes);
+            resolveSaved(call, filename, "Emplacement choisi sur l'appareil");
+        } catch (Exception error) {
+            call.reject("Impossible d'enregistrer le PDF : " + error.getMessage(), error);
+        }
+    }
+
+    private void writePdf(Uri uri, byte[] bytes) throws Exception {
+        try (OutputStream output = getContext().getContentResolver().openOutputStream(uri, "w")) {
+            if (output == null) {
+                throw new IllegalStateException("Impossible d'ouvrir le fichier PDF en écriture.");
+            }
+            output.write(bytes);
+            output.flush();
+        }
+    }
+
+    private void resolveSaved(PluginCall call, String filename, String location) {
+        JSObject result = new JSObject();
+        result.put("saved", true);
+        result.put("filename", filename);
+        result.put("location", location);
+        call.resolve(result);
     }
 }
