@@ -876,7 +876,7 @@ async function inspectModule(env, auth, args) {
   const module = String(args.module || "");
   const allowed = {
     portefeuilles: ["clients", "portefeuille", "portefeuille_superviseurs"],
-    programmes: ["programmes_hebdomadaires", "programmes_visites_superviseurs", "programme_jours_validation"],
+    programmes: ["programmes_hebdomadaires", "programme_lignes", "programmes_visites_superviseurs", "programme_jours_validation"],
     visites: ["visites", "rapports_journaliers_vm"],
     tournees: ["tournees", "tournee_jours", "tournee_rapports", "tournee_programmations"],
     equipes: ["equipes", "profiles", "superviseur_equipes"],
