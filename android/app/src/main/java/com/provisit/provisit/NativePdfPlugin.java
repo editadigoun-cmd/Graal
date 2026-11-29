@@ -53,10 +53,14 @@ public class NativePdfPlugin extends Plugin {
             intent.putExtra(Intent.EXTRA_TITLE, filename);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            JSObject savedData = new JSObject();
-            savedData.put("filename", filename);
-            savedData.put("data", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP));
-            call.setData(savedData);
+            try {
+                call.getData().put("filename", filename);
+                call.getData().put("legacyPdfBase64",
+                    android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP));
+            } catch (org.json.JSONException error) {
+                call.reject("Impossible de préparer le fichier PDF.", error);
+                return;
+            }
             startActivityForResult(call, intent, "handleLegacyPdfSave");
             return;
         }
@@ -106,7 +110,7 @@ public class NativePdfPlugin extends Plugin {
 
         Uri uri = activityResult.getData().getData();
         String filename = call.getData().getString("filename");
-        String base64 = call.getData().getString("data");
+        String base64 = call.getString("legacyPdfBase64");
 
         try {
             byte[] bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
