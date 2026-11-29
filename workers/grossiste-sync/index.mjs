@@ -285,12 +285,25 @@ async function storePromoPreview(request,env){
    const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
    const retour=lines.findIndex(x=>/^Retour$/i.test(x));
    const stockRaw=retour>=0?lines.slice(retour+1).find(x=>/^\d[\d ]*$/.test(x))||null:null;
-   const ordersSection=lines.slice(0,Math.max(0,lines.findIndex(x=>/Commande\(s\) en cours/i.test(x))));
-   const openOrderCodes=[...new Set(ordersSection.join(" ").match(/\b\d{2}(?:\.\d+){3}\s+CO\b/g)?.map(x=>x.split(/\s+/)[0])||[])];
+   const orderTables=d.detail?.tables||[];
+   const normalizeHeader=value=>String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+   let orderedQuantity=0,orderedQuantityFound=false,orderQuantityRows=0;
+   for(const table of orderTables){
+    const headers=(table.headers||[]).map(normalizeHeader);
+    const quantityIndex=headers.findIndex(h=>h==="commande quantite"||h==="commandee quantite"||h==="quantite commandee"||h==="qte commandee"||h==="commande qte"||h.includes("commande")&&h.includes("quantite"));
+    if(quantityIndex<0)continue;
+    for(const row of table.rows||[]){const raw=String(row[quantityIndex]??"").replace(/\s/g,"").replace(",",".");const value=Number(raw);if(raw!==""&&Number.isFinite(value)){orderedQuantity+=value;orderQuantityRows++;orderedQuantityFound=true;}}
+   }
+   if(!orderedQuantityFound){
+    const textLines=lines.map(x=>normalizeHeader(x));
+    const headingIndex=textLines.findIndex(x=>x.includes("commande")&&x.includes("en cours"));
+    const quantityHeaderIndex=textLines.findIndex(x=>x==="commande quantite"||x==="quantite commandee"||x==="qte commandee");
+    if(headingIndex>=0&&quantityHeaderIndex>=0){const after=lines.slice(quantityHeaderIndex+1);for(const rawValue of after){const raw=rawValue.replace(/\s/g,"").replace(",",".");if(!raw)continue;const value=Number(raw);if(Number.isFinite(value)){orderedQuantity+=value;orderQuantityRows++;orderedQuantityFound=true;}}}
+   }
    const monthEc=lines.findIndex(x=>/^Mois\s*EC$/i.test(x));
    const monthEcValues=monthEc>=0?lines.slice(monthEc+1).filter(x=>/^\d[\d ]*$/.test(x)).slice(0,12):[];
    const listingProduct=products.find(p=>String(p.code)===String(d.gtin||""));
-   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,stock_total:listingProduct?.stock_total??(stockRaw?Number(stockRaw.replace(/\s/g,"")):null),current_month_sales:listingProduct?.current_month_sales??null,current_month_sales_status:listingProduct?.current_month_sales_status||"missing_listing_column",open_orders_count:openOrderCodes.length,open_order_references:openOrderCodes,month_ec_values_raw:monthEcValues};
+   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,stock_total:listingProduct?.stock_total??(stockRaw?Number(stockRaw.replace(/\s/g,"")):null),current_month_sales:listingProduct?.current_month_sales??null,current_month_sales_status:listingProduct?.current_month_sales_status||"missing_listing_column",open_orders_quantity:orderedQuantityFound?orderedQuantity:null,open_orders_quantity_status:orderedQuantityFound?"summed_commanded_quantity":"commanded_quantity_column_not_found",open_order_quantity_rows:orderQuantityRows,month_ec_values_raw:monthEcValues};
   });
   productCount+=products.length;detailCount+=details.length;
   pages.push({url:PROMO_PORTAL,title:supplier.supplierName||("PROMO fournisseur "+supplier.line),page_kind:"promo_supplier_products",provider:"promo",raw_text:products.map(p=>[p.index,p.code,p.designation,...p.values].join(" ")).join("\n"),supplier_line:supplier.line,supplier_name:supplier.supplierName||null,supplier_page_text:supplier.supplierPage?.text||"",listing_page_text:supplier.productPages?.map(p=>p.content?.text||"").join("\n--- PAGE ---\n")||"",listing_fields:supplier.productPages?.flatMap(p=>p.content?.formFields||[])||[],products,product_details:details,product_page_count:(supplier.productPages||[]).length,detail_count:details.length});
