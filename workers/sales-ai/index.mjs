@@ -31,6 +31,20 @@ export const TOOLS = [
   {
     type: "function",
     function: {
+      name: "inspect_module",
+      description: "Consulte les données du module Provisit actuellement ouvert. Lecture seule, les permissions Supabase de l'utilisateur restent appliquées.",
+      parameters: {
+        type: "object",
+        properties: {
+          module: { type: "string", enum: ["portefeuilles", "programmes", "visites", "tournees", "equipes", "reporting"] }
+        },
+        required: ["module"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
       name: "sales_summary",
       description: "Résumé des ventes et objectifs sur une période. Utilise cet outil pour CA, quantités, taux de réalisation et synthèse.",
       parameters: {
@@ -790,12 +804,42 @@ async function recordWeeklySale(env,auth,args){
   await supabaseUpsert(env,auth.apikey,auth.token,"ventes_hebdomadaires",{produit_id:product.id,grossiste_id:wholesaler.id,semaine_debut:args.week_start,quantite:qty},"produit_id,grossiste_id,semaine_debut");
   return {success:true,action:"upsert",product:product.nom,wholesaler:wholesaler.nom,week:args.week_start,quantity:qty,source_tables:["ventes_hebdomadaires"]};
 }
+async function inspectModule(env, auth, args) {
+  const module = String(args.module || "");
+  const allowed = {
+    portefeuilles: ["clients", "portefeuille", "portefeuille_superviseurs"],
+    programmes: ["programmes_hebdomadaires", "programmes_visites_superviseurs", "programme_jours_validation"],
+    visites: ["visites", "rapports_journaliers_vm"],
+    tournees: ["tournees", "tournee_jours", "tournee_rapports", "tournee_programmations"],
+    equipes: ["equipes", "profiles", "superviseur_equipes"],
+    reporting: ["rapports_activite_hebdomadaires", "rapports_hebdomadaires_superviseurs", "rapports_journaliers_vm"]
+  };
+  const tables = allowed[module];
+  if (!tables) throw new Error("Module non autorisé pour la consultation.");
+  const results = [];
+  for (const table of tables) {
+    try {
+      const rows = await supabaseGet(env, auth.apikey, auth.token, table, { select: "*", limit: "25" });
+      const safeRows = Array.isArray(rows) ? rows.map(row => {
+        const safe = { ...row };
+        for (const key of ["email", "phone", "telephone", "contacts", "avatar_url", "latitude", "longitude"]) delete safe[key];
+        return safe;
+      }) : [];
+      results.push({ table, count: safeRows.length, rows: safeRows });
+    } catch (error) {
+      results.push({ table, unavailable: true, reason: String(error?.message || "Accès indisponible").slice(0, 180) });
+    }
+  }
+  return { module, mode: "read_only", results, note: "Les résultats respectent les permissions de la session Supabase.", source_tables: tables };
+}
+
 export async function executeTool(env, auth, name, args) {
   const writeTools = new Set(["manage_product", "set_weekly_objective", "record_weekly_sale"]);
   if (writeTools.has(name) && auth.profile?.role !== "admin") {
     throw new Error("Cette modification commerciale est réservée à un administrateur.");
   }
   switch (name) {
+    case "inspect_module": return inspectModule(env, auth, args);
     case "sales_summary": return getSalesSummary(env, auth, args);
     case "sales_by_product": return getSalesByProduct(env, auth, args);
     case "sales_by_wholesaler": return getSalesByWholesaler(env, auth, args);
