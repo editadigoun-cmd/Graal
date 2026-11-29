@@ -112,6 +112,17 @@ jobs:
             -H "Authorization: Bearer $SYNC_TOKEN" | jq '{provider,status,httpStatus,finalUrl,redirectLocation,contentType,title,forms,scripts,setCookieNames,htmlExcerpt,elapsedMs}'
         env:
           SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
+      - name: Inspect PROMO JavaScript login implementation (read-only)
+        if: github.event_name == 'push'
+        run: |
+          curl --fail-with-body --silent --show-error --max-time 60 \
+            "https://provisit-grossiste-sync.ccds22431.workers.dev/inspect/promo/scripts" \
+            -H "Authorization: Bearer $SYNC_TOKEN" -o promo-scripts.json
+          jq -r '.assets[] | "===== " + .path + " (HTTP " + (.status|tostring) + ", " + (.length|tostring) + " chars) =====\n" + .body' promo-scripts.json > promo-scripts.txt
+          echo "PROMO login JavaScript inspection completed; script content saved as workflow artifact."
+          grep -Ein 'name1|name2|password|login|valid|submit|form|fetch\(|XMLHttpRequest|\.pgm|PGMA|parm\.' promo-scripts.txt | head -n 160 || true
+        env:
+          SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
       - name: Upload supplier portal previews for review
         if: always() && github.event_name == 'push'
         uses: actions/upload-artifact@v4
