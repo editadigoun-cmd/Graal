@@ -1,0 +1,27 @@
+name: Deploy Provisit Sales AI Worker
+on:
+  push:
+    branches: [main]
+    paths:
+      - "workers/sales-ai/**"
+      - ".github/workflows/sales-ai.yml"
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: workers/sales-ai
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - name: Test Sales AI Worker
+        run: npm test
+      - name: Deploy Provisit AI
+        run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
