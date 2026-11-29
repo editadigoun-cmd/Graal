@@ -286,13 +286,13 @@ async function storePromoPreview(request,env){
    const retour=lines.findIndex(x=>/^Retour$/i.test(x));
    const stockRaw=retour>=0?lines.slice(retour+1).find(x=>/^\d[\d ]*$/.test(x))||null:null;
    const ordersSection=lines.slice(0,Math.max(0,lines.findIndex(x=>/Commande\(s\) en cours/i.test(x))));
-   const openOrderCodes=[...new Set(ordersSection.flatMap(x=>[...x.matchAll(/\b\d{2}\.\d+\.\d+\s+CO\b/g)].map(m=>m[0].split(/\s+/)[0])))];
+   const openOrderCodes=[...new Set(ordersSection.join(" ").match(/\b\d{2}\.\d+\.\d+\s+CO\b/g)?.map(x=>x.split(/\s+/)[0])||[])];
    const monthEc=lines.findIndex(x=>/^Mois\s*EC$/i.test(x));
    const monthEcValues=monthEc>=0?lines.slice(monthEc+1).filter(x=>/^\d[\d ]*$/.test(x)).slice(0,12):[];
    return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,stock_total:stockRaw?Number(stockRaw.replace(/\s/g,"")):null,open_orders_count:openOrderCodes.length,open_order_references:openOrderCodes,current_month_sales:null,current_month_sales_status:"needs_exact_column_mapping",month_ec_values_raw:monthEcValues};
   });
   productCount+=products.length;detailCount+=details.length;
-  pages.push({url:PROMO_PORTAL,title:supplier.supplierName||("PROMO fournisseur "+supplier.line),page_kind:"promo_supplier_products",provider:"promo",raw_text:products.map(p=>[p.index,p.code,p.designation,...p.values].join(" ")).join("\n"),supplier_line:supplier.line,supplier_name:supplier.supplierName||null,supplier_page_text:supplier.supplierPage?.text||"",products,product_details:details,product_page_count:(supplier.productPages||[]).length,detail_count:details.length});
+  pages.push({url:PROMO_PORTAL,title:supplier.supplierName||("PROMO fournisseur "+supplier.line),page_kind:"promo_supplier_products",provider:"promo",raw_text:products.map(p=>[p.index,p.code,p.designation,...p.values].join(" ")).join("\n"),supplier_line:supplier.line,supplier_name:supplier.supplierName||null,supplier_page_text:supplier.supplierPage?.text||"",listing_page_text:supplier.productPages?.map(p=>p.content?.text||"").join("\n--- PAGE ---\n")||"",products,product_details:details,product_page_count:(supplier.productPages||[]).length,detail_count:details.length});
  }
  const run=await insertRun(env,{grossiste_id:"e3841ec1-ceaa-4745-bd54-339fa3e196be",source:"browser",status:"needs_human",started_at:new Date().toISOString(),finished_at:new Date().toISOString(),rows_found:productCount,rows_matched:0,rows_unmatched:productCount,summary:"PROMO : "+suppliers.length+" fournisseurs parcourus, "+productCount+" produits et "+detailCount+" fiches détaillées capturés. Données en staging, validation humaine requise; aucun stock ni vente publié.",metadata:{provider:"promo",imported:false,review_required:true,supplier_count:suppliers.length,product_count:productCount,product_detail_count:detailCount,numeric_mapping_validated:false,extraction_method:"authenticated_supplier_product_detail_navigation"}});
  await savePreviewPages(env,run.id,pages);
