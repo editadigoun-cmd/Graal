@@ -134,5 +134,7 @@ jobs:
             workers/grossiste-sync/promo-all.json
             workers/grossiste-sync/promo-store-result.json
             workers/grossiste-sync/promo-response.json
+            workers/grossiste-sync/promo-scripts.json
+            workers/grossiste-sync/promo-scripts.txt
           if-no-files-found: ignore
           retention-days: 3
