@@ -255,7 +255,7 @@ export default function Planning() {
   const grosMoyenRestant = portefeuille.some((client) => !clientIdsUtilises.has(client.id) && !selection.has(client.id) && client.actif && (client.potentiel === 'GROS' || client.potentiel === 'MOYEN'))
   function quotaPotentielBloque(candidatId: string, potentiel: string) {
     if (selection.has(candidatId)) return false
-    if (estTilNord) return ['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif) && totalJourProjete >= 5
+    if (estTilNord) return ['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif) ? totalJourProjete >= 5 : totalJourProjete >= seuils.maxVisitesJour
     if (estOdypharm2 && picking === 'PHARMACIE') {
       const pharmaciesSelectionnees = selectionArray.filter((id) => portefeuille.find((client) => client.id === id)?.specialite === 'PHARMACIE').length
       return pharmaciesDuJour.length + pharmaciesSelectionnees >= 18
