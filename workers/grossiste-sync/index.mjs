@@ -313,10 +313,17 @@ async function storePromoPreview(request,env){
     for(const row of table.rows||[]){const raw=String(row[quantityIndex]??"").replace(/\s/g,"").replace(",",".");const value=Number(raw);if(raw!==""&&Number.isFinite(value)){orderedQuantity+=value;orderQuantityRows++;orderedQuantityFound=true;}}
    }
    if(!orderedQuantityFound){
-    const textLines=lines.map(x=>normalizeHeader(x));
-    const headingIndex=textLines.findIndex(x=>x.includes("commande")&&x.includes("en cours"));
-    const quantityHeaderIndex=textLines.findIndex(x=>x==="commande quantite"||x==="quantite commandee"||x==="qte commandee");
-    if(headingIndex>=0&&quantityHeaderIndex>=0){const after=lines.slice(quantityHeaderIndex+1);for(const rawValue of after){const raw=rawValue.replace(/\s/g,"").replace(",",".");if(!raw)continue;const value=Number(raw);if(Number.isFinite(value)){orderedQuantity+=value;orderQuantityRows++;orderedQuantityFound=true;}}}
+    const segments=text.split("!").map(x=>x.trim());
+    for(let i=0;i<segments.length-2;i++){
+     if(!/\bM\s*$/i.test(segments[i]))continue;
+     if(!/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(segments[i+1]))continue;
+     const raw=segments[i+2].replace(/\s/g,"").replace(/,/g,"");
+     if(!/^\d+(?:\.\d{3})*$|^\d+$/.test(raw))continue;
+     const value=Number(raw.replace(/\./g,""));
+     if(Number.isFinite(value)){orderedQuantity+=value;orderQuantityRows++;orderedQuantityFound=true;}
+    }
+    const hasOrdersHeader=/Commande\(s\)\s*en cours/i.test(text)||/Commande\(s\) en cours/i.test(text);
+    if(!orderedQuantityFound&&hasOrdersHeader){orderedQuantity=0;orderedQuantityFound=true;}
    }
    const monthEc=lines.findIndex(x=>/^Mois\s*EC$/i.test(x));
    const monthEcValues=monthEc>=0?lines.slice(monthEc+1).filter(x=>/^\d[\d ]*$/.test(x)).slice(0,12):[];
