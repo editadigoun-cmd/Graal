@@ -34,7 +34,7 @@ export function AgentProvisitLauncher() {
               role="dialog"
               aria-modal="true"
               aria-label="Agent Provisit"
-              className="flex h-[min(88vh,820px)] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl border border-white/60 bg-white shadow-2xl sm:rounded-3xl"
+              className="flex h-[92dvh] max-h-[900px] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl border border-white/60 bg-white shadow-2xl sm:rounded-3xl"
               initial={{ y: 32, opacity: 0, scale: 0.98 }}
               animate={{ y: 0, opacity: 1, scale: 1 }}
               exit={{ y: 24, opacity: 0, scale: 0.98 }}
