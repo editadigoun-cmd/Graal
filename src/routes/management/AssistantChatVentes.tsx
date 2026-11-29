@@ -318,33 +318,33 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
   
 
   return (
-    <div className="flex h-[68vh] min-h-[430px] max-h-[700px] flex-col overflow-hidden rounded-2xl border border-ink-100 bg-white">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink-100 bg-ink-50/60 px-3 py-2.5">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-royal-100 text-royal-700"><IconSparkles className="h-5 w-5" /></div>
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-ink-100 bg-white">
+      <div className="shrink-0 border-b border-ink-100 bg-white px-3 py-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-royal-50 text-royal-700"><IconSparkles className="h-5 w-5" /></div>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-bold text-ink-800">Agent Provisit</p>
-            <p className="text-[11px] text-ink-400">Contexte de page · accès selon votre rôle</p>
+            <p className="truncate text-sm font-bold text-ink-800">Votre assistant</p>
+            <p className="truncate text-[11px] text-ink-400">Page active · accès sécurisé selon votre rôle</p>
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
-          <select value={conversationId} onChange={e => selectConversation(e.target.value)} disabled={sending || loadingConversations} className="max-w-[170px] rounded-xl border border-ink-200 bg-white px-2 py-1.5 text-xs font-semibold text-ink-600">
+        <div className="mt-2.5 flex min-w-0 items-center gap-2">
+          <select value={conversationId} onChange={e => selectConversation(e.target.value)} disabled={sending || loadingConversations} aria-label="Choisir une conversation" className="h-10 min-w-0 flex-1 rounded-xl border border-ink-200 bg-ink-50/60 px-3 text-xs font-semibold text-ink-600">
             {conversations.map(c => <option key={c.id} value={c.id}>{c.title || 'Conversation'}</option>)}
           </select>
-          <button type="button" onClick={createConversation} disabled={sending} title="Nouvelle conversation" className="rounded-lg border border-ink-200 bg-white p-2 text-ink-500 hover:bg-royal-50 hover:text-royal-700 disabled:opacity-40"><IconPlus className="h-4 w-4" /></button>
-          <button type="button" onClick={deleteConversation} disabled={sending || !conversationId} title="Supprimer la conversation" className="rounded-lg border border-ink-200 bg-white p-2 text-ink-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-40"><IconX className="h-4 w-4" /></button>
+          <button type="button" onClick={createConversation} disabled={sending} title="Nouvelle conversation" aria-label="Nouvelle conversation" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-200 bg-white text-ink-500 hover:bg-royal-50 hover:text-royal-700 disabled:opacity-40"><IconPlus className="h-4 w-4" /></button>
+          <button type="button" onClick={deleteConversation} disabled={sending || !conversationId} title="Supprimer la conversation" aria-label="Supprimer la conversation" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-200 bg-white text-ink-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-40"><IconX className="h-4 w-4" /></button>
         </div>
       </div>
 
-      <div ref={scrollRef} className="flex-1 overflow-y-auto bg-gradient-to-b from-white to-ink-50/30 p-3 sm:p-4">
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto bg-ink-50/30 p-3 sm:p-4">
         {loadingMessages && <div className="flex items-center justify-center py-8 text-sm text-ink-400"><IconSparkles className="mr-2 h-4 w-4 animate-spin" />Chargement de la conversation…</div>}
         {!loadingMessages && messages.length === 0 && (
-          <div className="mx-auto flex max-w-xl flex-col items-center py-6 text-center">
+          <div className="mx-auto flex max-w-xl flex-col items-center py-4 text-center">
             <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-royal-100 to-cyan-100 text-royal-700"><IconSparkles className="h-7 w-7" /></div>
             <h3 className="text-lg font-extrabold text-ink-800">Votre assistant Provisit</h3>
             <p className="mt-1 max-w-md text-sm leading-relaxed text-ink-500">Posez vos questions sur cette page ou demandez une opération. Agent Provisit utilise le contexte de votre écran et respecte les droits de votre compte.</p>
-            <div className="mt-5 grid w-full gap-2 sm:grid-cols-2">
-              {quickPrompts.map((prompt, i) => <button key={i} type="button" onClick={() => sendMessage(prompt)} disabled={sending} className="rounded-xl2 border border-ink-100 bg-white p-3 text-left text-xs font-semibold text-ink-600 shadow-sm transition hover:border-royal-200 hover:bg-royal-50 disabled:opacity-50">{prompt}</button>)}
+            <div className="mt-4 grid w-full gap-2 sm:grid-cols-2">
+              {quickPrompts.map((prompt, i) => <button key={i} type="button" onClick={() => sendMessage(prompt)} disabled={sending} className="rounded-xl border border-ink-100 bg-white p-3 text-left text-xs font-medium leading-relaxed text-ink-600 transition hover:border-royal-200 hover:bg-royal-50 disabled:opacity-50">{prompt}</button>)}
             </div>
           </div>
         )}
@@ -354,7 +354,7 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
               <div className={m.role === 'user' ? 'max-w-[88%] rounded-2xl rounded-br-md bg-royal-600 px-3.5 py-2.5 text-white shadow-sm' : 'max-w-[94%] rounded-2xl rounded-bl-md border border-ink-100 bg-white px-3.5 py-2.5 text-ink-700 shadow-sm'}>
                 {m.role === 'assistant' && <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-royal-600"><IconSparkles className="h-3 w-3" /> Assistant IA</div>}
                 {m.content ? <MarkdownContent content={m.content} /> : m.status && <div className="flex items-center gap-2 text-xs text-ink-400"><IconSparkles className="h-3.5 w-3.5 animate-spin" />{m.status}</div>}
-                {m.role === 'assistant' && Array.isArray(m.metadata?.sources) && m.metadata.sources.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{m.metadata.sources.map((s: string) => <span key={s} className="rounded-full bg-ink-50 px-2 py-0.5 text-[10px] text-ink-400">{sourceLabels[s] || s}</span>)}</div>}
+                {m.role === 'assistant' && Array.isArray(m.metadata?.sources) && m.metadata.sources.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{m.metadata.sources.map((s: string) => <span key={s} className="rounded-full bg-ink-50 px-2 py-0.5 text-[10px] leading-relaxed text-ink-400">{sourceLabels[s] || s}</span>)}</div>}
               </div>
             </div>
           ))}
@@ -362,10 +362,10 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
       </div>
 
       {error && <div className="mx-3 mb-2 rounded-xl border border-red-100 bg-red-50 px-3 py-2 text-xs font-medium text-red-600">{error}</div>}
-      <div className="border-t border-ink-100 bg-white p-3">
+      <div className="shrink-0 border-t border-ink-100 bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <form onSubmit={e => { e.preventDefault(); sendMessage() }} className="flex items-end gap-2">
-          <textarea ref={inputRef} value={message} onChange={e => setMessage(e.target.value)} onKeyDown={onKeyDown} disabled={sending} rows={2} placeholder="Ex. Résume les informations de cette page et signale les anomalies…" className="min-h-[44px] max-h-28 flex-1 resize-none rounded-xl2 border border-ink-200 bg-ink-50/50 px-3 py-2.5 text-sm text-ink-700 outline-none transition focus:border-royal-300 focus:bg-white focus:ring-2 focus:ring-royal-100 disabled:opacity-60" />
-          <button type="submit" disabled={sending || !message.trim()} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-royal-700 to-royal-500 text-white shadow-lg shadow-royal-900/20 transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Envoyer">
+          <textarea ref={inputRef} value={message} onChange={e => setMessage(e.target.value)} onKeyDown={onKeyDown} disabled={sending} rows={2} placeholder="Écrivez votre demande…" className="min-h-[46px] max-h-28 flex-1 resize-none rounded-xl border border-ink-200 bg-ink-50/50 px-3 py-3 text-sm text-ink-700 outline-none transition placeholder:text-ink-400 focus:border-royal-300 focus:bg-white focus:ring-2 focus:ring-royal-100 disabled:opacity-60" />
+          <button type="submit" disabled={sending || !message.trim()} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-royal-600 text-white shadow-sm transition hover:bg-royal-700 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Envoyer">
             {sending ? <IconSparkles className="h-5 w-5 animate-spin" /> : <IconSend className="h-5 w-5" />}
           </button>
         </form>
