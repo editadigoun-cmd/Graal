@@ -148,13 +148,14 @@ export function usePlanning() {
 
     const debutMois = dayjs(semaineDebut).startOf('month').format('YYYY-MM-DD')
     const finMois = dayjs(semaineDebut).add(4, 'day').startOf('month').add(1, 'month').format('YYYY-MM-DD')
-    const [{ data: lignesData, error: lignesError }, { data: portefeuilleData, error: portefeuilleError }, { data: visitesData, error: visitesError }] = await Promise.all([
+    const [{ data: lignesData, error: lignesError }, { data: portefeuilleData, error: portefeuilleError }, { data: visitesData, error: visitesError }, { data: vmSecteursData, error: vmSecteursError }] = await Promise.all([
       supabase.from('programme_lignes').select('*, clients(id, nom, potentiel, specialite, centre)').eq('programme_id', prog!.id).order('ordre'),
       supabase.from('portefeuille').select('client_id').eq('vm_id', vmId),
-      supabase.from('visites').select('client_id, jour').eq('vm_id', vmId).in('statut', ['REALISEE', 'HORS_PROGRAMME']).gte('jour', debutMois).lt('jour', finMois)
+      supabase.from('visites').select('client_id, jour').eq('vm_id', vmId).in('statut', ['REALISEE', 'HORS_PROGRAMME']).gte('jour', debutMois).lt('jour', finMois),
+      supabase.from('vm_secteurs').select('secteur').eq('vm_id', vmId)
     ])
-    if (lignesError || portefeuilleError || visitesError) {
-      setError(lignesError?.message ?? portefeuilleError?.message ?? visitesError?.message ?? 'Impossible de charger les clients.')
+    if (lignesError || portefeuilleError || visitesError || vmSecteursError) {
+      setError(lignesError?.message ?? portefeuilleError?.message ?? visitesError?.message ?? vmSecteursError?.message ?? 'Impossible de charger les clients.')
       setLoading(false)
       return
     }
@@ -179,6 +180,10 @@ export function usePlanning() {
 
     // Charger le portefeuille du VM ; une dérogation de zone peut aussi ouvrir les fiches externes.
     const idsPortefeuille = new Set((portefeuilleData ?? []).map((item) => item.client_id))
+    const secteursAutorises = new Set<string>(
+      [prog!.secteur ?? profile?.secteur, ...(vmSecteursData ?? []).map((item) => item.secteur)]
+        .filter((secteur): secteur is string => typeof secteur === 'string' && secteur.length > 0)
+    )
     let clientsData: ClientRow[] = []
     if (zoneLibre && !prog!.mode_pharmacie_uniquement) {
       const { data, error: clientsError } = await supabase
@@ -223,7 +228,7 @@ export function usePlanning() {
       }
       // TIL Nord programme par fréquence, sans restriction sectorielle.
       // Les autres équipes restent sur leur secteur actif, sauf dérogation ou exception connue.
-      if (!estTilNord && !estFagbede && !estFawaz && !zoneLibre && profile?.secteur && client.secteur !== profile.secteur) return false
+      if (!estTilNord && !estFagbede && !estFawaz && !zoneLibre && secteursAutorises.size > 0 && !secteursAutorises.has(client.secteur ?? '')) return false
       // Hors dérogation de zone, les clients restent limités au portefeuille du VM.
       if (!idsPortefeuille.has(client.id) && !zoneLibre) return false
       return true
