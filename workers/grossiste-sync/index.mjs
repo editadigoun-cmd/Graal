@@ -279,7 +279,7 @@ async function storePromoPreview(request,env){
  const pages=[];let productCount=0,detailCount=0;
  for(const supplier of suppliers){
   const listing=supplier.productPages?.[0]?.content?.text||"";
-  const products=parsePromoProductRows(listing).map(p=>({...p,stock_total:p.values.length>=1?Number(p.values[0]):null,current_month_sales:p.values.length>=9?Number(p.values[8]):null,current_month_sales_status:p.values.length>=9?"mapped_from_listing_headers":"missing_listing_column"}));
+  const products=parsePromoProductRows(listing).map(p=>({...p,stock_total:p.values.length>=1?Number(p.values[0]):null,current_month_sales:p.values.length>=10?Number(p.values[9]):null,current_month_sales_status:p.values.length>=10?"mapped_from_listing_headers":"missing_listing_column",monthly_values:{m7:p.values[2]??null,m6:p.values[3]??null,m5:p.values[4]??null,m4:p.values[5]??null,m3:p.values[6]??null,m2:p.values[7]??null,m1:p.values[8]??null,current_month:p.values[9]??null,average_3_months:p.values[10]??null,total_12_months:p.values[11]??null}}));
   const details=(supplier.productDetails||[]).map(d=>{
    const text=String(d.detail?.text||"").replace(/\u00a0/g," ");
    const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
