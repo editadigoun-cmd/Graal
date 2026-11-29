@@ -394,8 +394,8 @@ async function verifyActiveUser(request, env) {
     limit: "1"
   });
   const profile = Array.isArray(profiles) ? profiles[0] : null;
-  if (!profile || profile.role !== "admin" || profile.actif === false) {
-    throw new Error("Assistant IA réservé à un administrateur actif.");
+  if (!profile || !["admin", "superviseur", "vm"].includes(profile.role) || profile.actif === false) {
+    throw new Error("Agent Provisit réservé aux comptes actifs.");
   }
   return { userId: user.id, token, apikey, profile };
 }
@@ -791,6 +791,10 @@ async function recordWeeklySale(env,auth,args){
   return {success:true,action:"upsert",product:product.nom,wholesaler:wholesaler.nom,week:args.week_start,quantity:qty,source_tables:["ventes_hebdomadaires"]};
 }
 export async function executeTool(env, auth, name, args) {
+  const writeTools = new Set(["manage_product", "set_weekly_objective", "record_weekly_sale"]);
+  if (writeTools.has(name) && auth.profile?.role !== "admin") {
+    throw new Error("Cette modification commerciale est réservée à un administrateur.");
+  }
   switch (name) {
     case "sales_summary": return getSalesSummary(env, auth, args);
     case "sales_by_product": return getSalesByProduct(env, auth, args);
@@ -1157,8 +1161,11 @@ export default {
     } catch (error) {
       return jsonResponse({ error: error?.message || "Authentification refusée." }, 401, cors);
     }
-    if (url.pathname === "/api/match-products") return matchProducts(request, env, auth, cors);
-    if (url.pathname === "/api/analyze-import") return analyzeImport(request, env, auth, cors);
+    if (url.pathname === "/api/match-products" || url.pathname === "/api/analyze-import") {
+      if (auth.profile.role !== "admin") return jsonResponse({ error: "Fonction réservée à un administrateur." }, 403, cors);
+      if (url.pathname === "/api/match-products") return matchProducts(request, env, auth, cors);
+      return analyzeImport(request, env, auth, cors);
+    }
     let body;
     try {
       body = await request.json();
