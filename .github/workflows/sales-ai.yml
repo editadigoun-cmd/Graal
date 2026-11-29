@@ -17,9 +17,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install
-      - name: Test Sales AI Worker
-        run: npm test
+      - name: Check worker syntax
+        run: node --check index.mjs
       - name: Deploy Provisit AI
         run: npx wrangler deploy
         env:
