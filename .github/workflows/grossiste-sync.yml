@@ -50,7 +50,7 @@ jobs:
         env:
           SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
       - name: Inspect authenticated PROMO portal (read-only)
-        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        if: github.event_name == 'workflow_dispatch'
         run: |
           echo "PROMO extraction: one authenticated browser session for all suppliers"
           curl --silent --show-error --output promo-auth-response.json --write-out "PROMO HTTP %{http_code}\n" --max-time 240 --connect-timeout 20 \
@@ -71,7 +71,7 @@ jobs:
         env:
           SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
       - name: Recover last successful PROMO capture and stage it in Provisit
-        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        if: github.event_name == 'workflow_dispatch'
         run: |
           mkdir -p recovered-promo
           curl --fail-with-body --silent --show-error --location --max-time 60 \
@@ -90,7 +90,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
       - name: Read-only UBIPHARM extraction preview
-        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        if: github.event_name == 'workflow_dispatch'
         run: |
           http_code=$(curl --silent --show-error --output response.json --write-out "%{http_code}" --max-time 95 --connect-timeout 15 \
             -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/extract/ubipharm" \
@@ -102,6 +102,14 @@ jobs:
           fi
           if [ "${curl_status:-0}" -ne 0 ]; then echo "Portal preview failed or timed out; deployment/test results remain separate."; exit 0; fi
           if [ "${http_code:-0}" -ge 500 ]; then echo "Portal preview server error; deployment/test results remain separate."; fi
+        env:
+          SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
+      - name: Probe PROMO login over direct HTTP (read-only)
+        if: github.event_name == 'push'
+        run: |
+          curl --fail-with-body --silent --show-error --max-time 30 \
+            "https://provisit-grossiste-sync.ccds22431.workers.dev/inspect/promo/http" \
+            -H "Authorization: Bearer $SYNC_TOKEN" | jq '{provider,status,httpStatus,finalUrl,redirectLocation,contentType,title,forms,scripts,setCookieNames,htmlExcerpt,elapsedMs}'
         env:
           SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
       - name: Upload supplier portal previews for review
