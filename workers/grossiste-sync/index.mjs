@@ -106,7 +106,7 @@ if(d.verificationRequired)return{ok:false,reason:"verification_required",diagnos
 if(d.loginVisible)return{ok:false,reason:"login_failed_or_rejected",diagnostics:d};
 return{ok:true,diagnostics:d}}
 export default{async scheduled(controller,env,ctx){ctx.waitUntil(dailyCollection(env).catch(e=>console.error(JSON.stringify({event:"grossiste_daily_sync_failed",message:String(e)}))))},async fetch(request,env){const url=new URL(request.url);if(request.method==="OPTIONS")return new Response(null,{status:204,headers:CORS});if(request.method==="GET"&&url.pathname==="/health")return json({service:"provisit-grossiste-sync",status:"ok",mode:"read-only-portal-extraction",provider:"ubipharm"});
-const route=url.pathname.replace(/\/+$/,"")||"/";if(route==="/sync/ubipharm")return manualUbipharmSync(request,env);if(request.method!=="POST"||!["/inspect/ubipharm","/inspect/ubipharm/authenticated","/extract/ubipharm","/inspect/promo","/inspect/promo/authenticated"].includes(route))return json({error:"Not found"},404);
+const route=url.pathname.replace(/\/+$/,"")||"/";if(route==="/store/promo/preview"){if(request.method!=="POST"||!authorized(request,env))return json({error:"Unauthorized"},401);return storePromoPreview(request,env)}if(route==="/sync/ubipharm")return manualUbipharmSync(request,env);if(request.method!=="POST"||!["/inspect/ubipharm","/inspect/ubipharm/authenticated","/extract/ubipharm","/inspect/promo","/inspect/promo/authenticated"].includes(route))return json({error:"Not found"},404);
 if(!authorized(request,env))return json({error:"Unauthorized"},401);if(route==="/inspect/promo/authenticated"&&(!env.PROMO_USERNAME||!env.PROMO_PASSWORD))return json({provider:"promo",status:"credentials_missing"},503);if(route!=="/inspect/promo"&&route!=="/inspect/promo/authenticated"&&route!=="/inspect/ubipharm"&&(!env.UBIPHARM_USERNAME||!env.UBIPHARM_PASSWORD))return json({status:"credentials_missing"},503);if(!env.BROWSER)return json({status:"browser_binding_missing"},503);
 let browser,stage="browser_launch",started=Date.now();try{const{launch}=await import("@cloudflare/playwright");browser=await launchBrowserWithRetry(launch,env.BROWSER,stage);stage="new_page";const page=await timed(browser.newPage(),10000,stage);page.setDefaultNavigationTimeout(LIMIT.navigation);const getPromoNetworkResponses=route.includes("/promo")?attachPromoNetworkCapture(page):null;stage="navigation";await timed(page.goto(route.includes("/promo")?PROMO_PORTAL:PORTAL,{waitUntil:"domcontentloaded",timeout:LIMIT.navigation}),LIMIT.navigation+3000,stage);stage="initial_wait";await timed(page.waitForTimeout(1200),3000,stage);
 if(route==="/inspect/promo"){const d=await timed(diagnostics(page),LIMIT.diagnostics,"promo_initial_diagnostics");return json({provider:"promo",status:"portal_inspected",mode:"read-only",source:PROMO_PORTAL,diagnostics:d,elapsedMs:Date.now()-started});}
@@ -255,9 +255,37 @@ async function patchRun(env,id,values) {
 }
 async function savePreviewPages(env,runId,pages) {
  if(!pages.length)return;
- const rows=pages.map((p,i)=>({sync_run_id:runId,page_order:i,page_url:p.url||PORTAL,page_title:p.title||"UBIPHARM",page_kind:"portal",extracted_payload:p,review_status:"pending"}));
+ const rows=pages.map((p,i)=>({sync_run_id:runId,page_order:i,page_url:p.url||PORTAL,page_title:p.title||"UBIPHARM",page_kind:p.page_kind||"portal",extracted_payload:p,review_status:"pending"}));
  const res=await sbRequest(env,"/rest/v1/grossiste_sync_preview_pages",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify(rows)});
  if(!res.ok)throw new Error("preview_save_failed_"+res.status+"_"+(await res.text()).slice(0,180));
+}
+function parsePromoProductRows(text){
+ const lines=String(text||"").split(/\r?\n/).map(x=>x.replace(/\u00a0/g," ").trim());
+ const rows=[];
+ for(let i=0;i<lines.length-3;i++){
+  if(!/^\d{1,3}$/.test(lines[i])||!/^\d{13}$/.test(lines[i+1]))continue;
+  const index=Number(lines[i]),code=lines[i+1],designation=lines[i+2];const values=[];let j=i+3;
+  while(j<lines.length&&/^\d+$/.test(lines[j])){values.push(lines[j]);j++;}
+  if(designation&&values.length)rows.push({index,code,designation,values});
+ }
+ return rows;
+}
+async function storePromoPreview(request,env){
+ if(!env.SUPABASE_URL||!env.SUPABASE_SERVICE_ROLE_KEY)return json({status:"storage_not_configured",error:"Supabase service credentials are missing."},503);
+ let payload;try{payload=await request.json()}catch{return json({status:"invalid_json"},400)}
+ const suppliers=Array.isArray(payload?.supplierResults)?payload.supplierResults:[];
+ if(!suppliers.length)return json({status:"empty_preview",error:"No supplier results supplied."},400);
+ const pages=[];let productCount=0,detailCount=0;
+ for(const supplier of suppliers){
+  const listing=supplier.productPages?.[0]?.content?.text||"";
+  const products=parsePromoProductRows(listing);
+  const details=(supplier.productDetails||[]).map(d=>({gtin:d.gtin||null,page:d.page,row:d.row,text:d.detail?.text||""}));
+  productCount+=products.length;detailCount+=details.length;
+  pages.push({url:PROMO_PORTAL,title:supplier.supplierName||("PROMO fournisseur "+supplier.line),page_kind:"promo_supplier_products",provider:"promo",raw_text:products.map(p=>[p.index,p.code,p.designation,...p.values].join(" ")).join("\n"),supplier_line:supplier.line,supplier_name:supplier.supplierName||null,supplier_page_text:supplier.supplierPage?.text||"",products,product_details:details,product_page_count:(supplier.productPages||[]).length,detail_count:details.length});
+ }
+ const run=await insertRun(env,{grossiste_id:"e3841ec1-ceaa-4745-bd54-339fa3e196be",source:"browser",status:"needs_human",started_at:new Date().toISOString(),finished_at:new Date().toISOString(),rows_found:productCount,rows_matched:0,rows_unmatched:productCount,summary:"PROMO : "+suppliers.length+" fournisseurs parcourus, "+productCount+" produits et "+detailCount+" fiches détaillées capturés. Données en staging, validation humaine requise; aucun stock ni vente publié.",metadata:{provider:"promo",imported:false,review_required:true,supplier_count:suppliers.length,product_count:productCount,product_detail_count:detailCount,numeric_mapping_validated:false,extraction_method:"authenticated_supplier_product_detail_navigation"}});
+ await savePreviewPages(env,run.id,pages);
+ return json({status:"preview_staged",run_id:run.id,supplier_count:suppliers.length,product_count:productCount,product_detail_count:detailCount,pages_saved:pages.length,imported:false,review_required:true});
 }
 export function parseUbipharmStockRows(payload) {
  const out=[];
