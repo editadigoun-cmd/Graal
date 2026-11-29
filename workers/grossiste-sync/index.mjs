@@ -110,7 +110,67 @@ const route=url.pathname.replace(/\/+$/,"")||"/";if(route==="/sync/ubipharm")ret
 if(!authorized(request,env))return json({error:"Unauthorized"},401);if(route==="/inspect/promo/authenticated"&&(!env.PROMO_USERNAME||!env.PROMO_PASSWORD))return json({provider:"promo",status:"credentials_missing"},503);if(route!=="/inspect/promo"&&route!=="/inspect/promo/authenticated"&&route!=="/inspect/ubipharm"&&(!env.UBIPHARM_USERNAME||!env.UBIPHARM_PASSWORD))return json({status:"credentials_missing"},503);if(!env.BROWSER)return json({status:"browser_binding_missing"},503);
 let browser,stage="browser_launch",started=Date.now();try{const{launch}=await import("@cloudflare/playwright");browser=await launchBrowserWithRetry(launch,env.BROWSER,stage);stage="new_page";const page=await timed(browser.newPage(),10000,stage);page.setDefaultNavigationTimeout(LIMIT.navigation);const getPromoNetworkResponses=route.includes("/promo")?attachPromoNetworkCapture(page):null;stage="navigation";await timed(page.goto(route.includes("/promo")?PROMO_PORTAL:PORTAL,{waitUntil:"domcontentloaded",timeout:LIMIT.navigation}),LIMIT.navigation+3000,stage);stage="initial_wait";await timed(page.waitForTimeout(1200),3000,stage);
 if(route==="/inspect/promo"){const d=await timed(diagnostics(page),LIMIT.diagnostics,"promo_initial_diagnostics");return json({provider:"promo",status:"portal_inspected",mode:"read-only",source:PROMO_PORTAL,diagnostics:d,elapsedMs:Date.now()-started});}
-if(route==="/inspect/promo/authenticated"){stage="promo_login";const auth=await promoLogin(page,env);if(!auth.ok)return json({provider:"promo",status:auth.reason,mode:"read-only",source:PROMO_PORTAL,diagnostics:auth.diagnostics,secondPasswordConfigured:Boolean(env.PROMO_SECOND_PASSWORD),elapsedMs:Date.now()-started},auth.reason==="verification_required"?409:502);const pages=[];pages.push(await timed(extractPage(page),LIMIT.diagnostics,"promo_supplier_stats_preview"));stage="promo_select_supplier";const supplierButton=page.locator('[id="4_btn"]').first();if(await timed(supplierButton.count(),8000,"promo_supplier_button")){await timed(supplierButton.click({timeout:10000}),12000,"promo_supplier_button_click");try{await timed(page.waitForLoadState("domcontentloaded",{timeout:15000}),16000,"promo_supplier_navigation")}catch{}await timed(page.waitForTimeout(1200),3000,"promo_supplier_wait");pages.push(await timed(extractPage(page),LIMIT.diagnostics,"promo_supplier_list_preview"));}const supplierLines=[];const listDiagnostics=await timed(diagnostics(page),LIMIT.diagnostics,"promo_supplier_list_diagnostics");const listText=(listDiagnostics.bodyTextExcerpt||"");const detectedLines=[...listText.matchAll(/^([1-6])\s*$/gm)].map(m=>Number(m[1]));for(const line of [...new Set(detectedLines)]){const lineInput=page.locator("#f3_46_phl").first();if(!(await timed(lineInput.count(),8000,"promo_supplier_line_input")))break;await timed(lineInput.evaluate((e,value)=>{e.value=value;e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));},String(line)),8000,"promo_supplier_line_fill");const beforeEnterDiagnostics=await timed(diagnostics(page),LIMIT.diagnostics,"promo_supplier_before_enter_diagnostics");const enterButtonId=beforeEnterDiagnostics.buttons.find(b=>((b.text||"")+" "+(b.value||"")).toLowerCase().includes("entree"))?.id;if(!enterButtonId)break;const enterButton=page.locator(`[id="${enterButtonId}"]`).first();if(!(await timed(enterButton.count(),8000,"promo_supplier_enter_button")))break;await timed(enterButton.evaluate(e=>e.click()),12000,"promo_supplier_enter_click");try{await timed(page.waitForLoadState("domcontentloaded",{timeout:12000}),13000,"promo_supplier_enter_navigation")}catch{}await timed(page.waitForTimeout(900),2500,"promo_supplier_screen_wait");const supplierPage=await timed(extractPage(page),LIMIT.diagnostics,"promo_supplier_page_extract");const supplierDiagnostics=await timed(diagnostics(page),LIMIT.diagnostics,"promo_supplier_page_diagnostics");let productPage=null,productDiagnostics=null;const productAdditionalPages=[];const directButtonId=supplierDiagnostics.buttons.find(b=>(b.text||"").includes("Visualisation"))?.id;if(directButtonId){const directButton=page.locator(`[id="${directButtonId}"]`).first();await timed(directButton.evaluate(e=>e.click()),12000,"promo_supplier_direct_view_click");try{await timed(page.waitForLoadState("domcontentloaded",{timeout:12000}),13000,"promo_supplier_direct_view_navigation")}catch{}await timed(page.waitForTimeout(900),2500,"promo_supplier_direct_view_wait");productPage=await timed(extractPage(page),LIMIT.diagnostics,"promo_supplier_product_page_extract");productDiagnostics=await timed(diagnostics(page),LIMIT.diagnostics,"promo_supplier_product_page_diagnostics");}supplierLines.push({line,page:supplierPage,diagnostics:supplierDiagnostics,productPage,productDiagnostics,productAdditionalPages});if(productPage){const productBackId=productDiagnostics?.buttons?.find(b=>(b.text||"").includes("Retour"))?.id;if(productBackId){await timed(page.locator(`[id="${productBackId}"]`).evaluate(e=>e.click()),12000,"promo_product_back_click");try{await timed(page.waitForLoadState("domcontentloaded",{timeout:12000}),13000,"promo_product_back_navigation")}catch{}await timed(page.waitForTimeout(700),2000,"promo_product_back_wait");}}const supplierAfterProduct=await timed(diagnostics(page),LIMIT.diagnostics,"promo_supplier_after_product_diagnostics");const backId=supplierAfterProduct.buttons.find(b=>(b.text||"").includes("Retour"))?.id;if(backId){await timed(page.locator(`[id="${backId}"]`).evaluate(e=>e.click()),12000,"promo_supplier_back_click");try{await timed(page.waitForLoadState("domcontentloaded",{timeout:12000}),13000,"promo_supplier_back_navigation")}catch{}await timed(page.waitForTimeout(700),2000,"promo_supplier_back_wait");}}const currentDiagnostics=await timed(diagnostics(page),LIMIT.diagnostics,"promo_post_navigation_diagnostics");const networkResponses=await getPromoNetworkResponses();return json({provider:"promo",status:"authenticated_page_inspected",mode:"read-only-network-discovery",source:PROMO_PORTAL,authenticated:true,diagnostics:currentDiagnostics,pages,supplierLines,networkResponses,networkResponseCount:networkResponses.length,secondPasswordConfigured:Boolean(env.PROMO_SECOND_PASSWORD),reviewRequired:true,imported:false,elapsedMs:Date.now()-started});}
+if(route==="/inspect/promo/authenticated"){
+ stage="promo_login";
+ const auth=await promoLogin(page,env);
+ if(!auth.ok)return json({provider:"promo",status:auth.reason,mode:"read-only",source:PROMO_PORTAL,diagnostics:auth.diagnostics,secondPasswordConfigured:Boolean(env.PROMO_SECOND_PASSWORD),elapsedMs:Date.now()-started},auth.reason==="verification_required"?409:502);
+ const waitScreen=async(label)=>{try{await timed(page.waitForLoadState("domcontentloaded",{timeout:10000}),11000,label+"_navigation")}catch{}await timed(page.waitForTimeout(650),1800,label+"_wait")};
+ const snapshot=async(label)=>({label,page:await timed(extractPage(page),LIMIT.diagnostics,label+"_extract"),diagnostics:await timed(diagnostics(page),LIMIT.diagnostics,label+"_diagnostics")});
+ const button=async(re,label)=>{const d=await timed(diagnostics(page),LIMIT.diagnostics,label+"_find");const b=d.buttons.find(x=>re.test((x.text||"")+" "+(x.value||"")));if(!b?.id)return false;const el=page.locator('[id="'+b.id+'"]').first();if(!(await el.count()))return false;await timed(el.evaluate(e=>e.click()),12000,label+"_click");await waitScreen(label);return true};
+ const setField=async(selector,value,label)=>{const el=page.locator(selector).first();if(!(await timed(el.count(),8000,label+"_count")))return false;await timed(el.evaluate((e,v)=>{e.value=String(v);e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));},String(value)),8000,label+"_fill");return true};
+ const pressEnter=async(label)=>await button(/entree|entrée/i,label);
+ const pages=[await timed(extractPage(page),LIMIT.diagnostics,"promo_home_extract")];
+ if(!(await button(/sélection.*autre fournisseur|autre fournisseur/i,"promo_open_supplier_list")))await button(/selection.*autre fournisseur/i,"promo_open_supplier_list_alt");
+ const supplierList=await snapshot("promo_supplier_list");
+ pages.push(supplierList.page);
+ const supplierText=supplierList.page.text||"";
+ const supplierRows=supplierText.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+ const supplierNumbers=[];
+ for(let i=0;i<supplierRows.length-2;i++){if(/^\d{1,2}$/.test(supplierRows[i])&&supplierRows[i+1]&&!/^\d+$/.test(supplierRows[i+1])&&/^\d{3,5}$/.test(supplierRows[i+2]))supplierNumbers.push(Number(supplierRows[i]));}
+ const uniqueSupplierLines=[...new Set(supplierNumbers)].sort((a,b)=>a-b);
+ const supplierResults=[];
+ for(const line of uniqueSupplierLines){
+  stage="promo_supplier_"+line;
+  if(!(await setField("#f3_46_phl",line,"promo_supplier_select_"+line)))break;
+  if(!(await pressEnter("promo_supplier_enter_"+line)))break;
+  const supplierScreen=await snapshot("promo_supplier_"+line);
+  const supplierName=(supplierScreen.page.text||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean).slice(0,8).join(" ").slice(0,180);
+  const direct=supplierScreen.diagnostics.buttons.find(b=>/visualisation/i.test(b.text||""));
+  if(!direct?.id){supplierResults.push({line,supplierName,supplierPage:supplierScreen.page,error:"direct_product_view_button_missing"});await button(/exit/i,"promo_supplier_exit_"+line);continue;}
+  await timed(page.locator('[id="'+direct.id+'"]').first().evaluate(e=>e.click()),12000,"promo_supplier_view_"+line);
+  await waitScreen("promo_product_list_"+line);
+  const productPages=[];
+  const productDetails=[];
+  const seenPages=new Set();
+  for(let pageNo=1;pageNo<=100;pageNo++){
+   stage="promo_supplier_"+line+"_product_page_"+pageNo;
+   if(pageNo>1){if(!(await setField("#page5",pageNo,"promo_page_number_"+line+"_"+pageNo)))break;if(!(await pressEnter("promo_page_enter_"+line+"_"+pageNo)))break;}
+   const listing=await snapshot("promo_supplier_"+line+"_products_"+pageNo);
+   const listingText=listing.page.text||"";
+   const gtins=[...listingText.matchAll(/(?:^|\n)\s*(\d{13})\s*(?:\n|$)/g)].map(m=>m[1]);
+   const pageKey=gtins.join(",");
+   if(!gtins.length||seenPages.has(pageKey))break;
+   seenPages.add(pageKey);
+   productPages.push({page:pageNo,content:listing.page,diagnostics:listing.diagnostics,gtins});
+   const rowCount=Math.min(5,gtins.length);
+   for(let row=1;row<=rowCount;row++){
+    stage="promo_supplier_"+line+"_product_"+pageNo+"_"+row;
+    if(!(await setField("#f5_223_phl",row,"promo_product_select_"+line+"_"+pageNo+"_"+row)))break;
+    if(!(await pressEnter("promo_product_enter_"+line+"_"+pageNo+"_"+row)))break;
+    const detail=await snapshot("promo_product_detail_"+line+"_"+pageNo+"_"+row);
+    productDetails.push({page:pageNo,row,gtin:gtins[row-1],detail:detail.page,diagnostics:detail.diagnostics});
+    if(!(await button(/exit/i,"promo_product_exit_"+line+"_"+pageNo+"_"+row)))break;
+   }
+   if(productDetails.length>=500)break;
+   if(pageNo===100)break;
+  }
+  supplierResults.push({line,supplierName,supplierPage:supplierScreen.page,productPages,productDetails,productCount:productDetails.length});
+  await button(/exit/i,"promo_product_list_exit_"+line);
+ }
+ const networkResponses=await getPromoNetworkResponses();
+ const summary={supplierCount:supplierResults.length,productListPages:supplierResults.reduce((n,s)=>n+(s.productPages?.length||0),0),productDetails:supplierResults.reduce((n,s)=>n+(s.productDetails?.length||0),0),supplierLinesDetected:uniqueSupplierLines};
+ return json({provider:"promo",status:"authenticated_full_navigation_preview",mode:"read-only",source:PROMO_PORTAL,authenticated:true,pages,supplierResults,summary,networkResponses,networkResponseCount:networkResponses.length,secondPasswordConfigured:Boolean(env.PROMO_SECOND_PASSWORD),reviewRequired:true,imported:false,elapsedMs:Date.now()-started});
+ }
 if(route!=="/inspect/ubipharm"){stage="login";const auth=await login(page,env);if(!auth.ok)return json({provider:"ubipharm",status:auth.reason,diagnostics:auth.diagnostics||await timed(diagnostics(page),LIMIT.diagnostics,"diagnostics"),elapsedMs:Date.now()-started},auth.reason==="verification_required"?409:502);
 if(route==="/inspect/ubipharm/authenticated")return json({provider:"ubipharm",status:"authenticated_page_inspected",diagnostics:auth.diagnostics,elapsedMs:Date.now()-started});
 stage="extract_current_page";const current=await timed(extractPage(page),LIMIT.diagnostics,stage);
