@@ -89,6 +89,7 @@ jobs:
           path: |
             workers/grossiste-sync/response.json
             workers/grossiste-sync/promo-auth-response.json
+            workers/grossiste-sync/promo-supplier-*.json
             workers/grossiste-sync/promo-response.json
           if-no-files-found: ignore
           retention-days: 3
