@@ -8,7 +8,7 @@ const MAX_ROWS = 1000;
 const MODEL_MAX_TOKENS = 256;
 const FINAL_MAX_TOKENS = 384;
 
-const SYSTEM_PROMPT = `Tu es l'assistant intelligent du module Pilotage des ventes de Provisit (GRAAL).
+const SYSTEM_PROMPT = `Tu es Agent Provisit, l'assistant intelligent transversal de Provisit (GRAAL). Tu aides l'utilisateur sur la page et le module actuellement ouverts.
 Tu réponds en français, de façon professionnelle, claire et concise.
 
 RÈGLES ABSOLUES :
@@ -379,7 +379,7 @@ async function supabaseUpsert(env, apikey, token, table, row, conflict) {
   });
 }
 
-async function verifyAdmin(request, env) {
+async function verifyActiveUser(request, env) {
   const token = request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "").trim();
   const apikey = request.headers.get("apikey")?.trim();
   if (!token || !apikey) throw new Error("Session Supabase manquante. Reconnectez-vous.");
@@ -389,7 +389,7 @@ async function verifyAdmin(request, env) {
   if (!authResponse.ok) throw new Error("Session invalide ou expirée. Reconnectez-vous.");
   const user = await authResponse.json();
   const profiles = await supabaseGet(env, apikey, token, "profiles", {
-    select: "id,role,actif",
+    select: "id,role,actif,full_name,equipe_id,secteur",
     id: "eq." + user.id,
     limit: "1"
   });
@@ -1153,7 +1153,7 @@ export default {
     }
     let auth;
     try {
-      auth = await verifyAdmin(request, env);
+      auth = await verifyActiveUser(request, env);
     } catch (error) {
       return jsonResponse({ error: error?.message || "Authentification refusée." }, 401, cors);
     }
@@ -1188,6 +1188,6 @@ export default {
         neurons_limit: reservation?.neurons_limit ?? 6000
       }, 429, cors);
     }
-    return processChat(request, env, auth, { conversation_id: conversationId, message }, reservation, cors);
+    const pageContext = body?.page_context && typeof body.page_context === "object" ? body.page_context : {};\n    return processChat(request, env, auth, { conversation_id: conversationId, message, page_context: pageContext }, reservation, cors);
   }
 };
