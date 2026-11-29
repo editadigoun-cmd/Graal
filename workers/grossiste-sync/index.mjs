@@ -120,7 +120,7 @@ if(route==="/inspect/promo/authenticated"){
  const setField=async(selector,value,label)=>{const el=page.locator(selector).first();if(!(await timed(el.count(),8000,label+"_count")))return false;await timed(el.evaluate((e,v)=>{e.value=String(v);e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));},String(value)),8000,label+"_fill");return true};
  const pressEnter=async(label)=>await button(/entree|entrée/i,label);
  const pages=[await timed(extractPage(page),LIMIT.diagnostics,"promo_home_extract")];
- if(!(await button(/sélection.*autre fournisseur|autre fournisseur/i,"promo_open_supplier_list")))await button(/selection.*autre fournisseur/i,"promo_open_supplier_list_alt");
+ const supplierOpen=page.locator('[id="4_btn"]').first();if(await timed(supplierOpen.count(),8000,"promo_open_supplier_list_count")){await timed(supplierOpen.evaluate(e=>e.click()),12000,"promo_open_supplier_list_click");await waitScreen("promo_open_supplier_list");}else if(!(await button(/sélection.*autre fournisseur|autre fournisseur/i,"promo_open_supplier_list")))await button(/selection.*autre fournisseur/i,"promo_open_supplier_list_alt");
  const supplierList=await snapshot("promo_supplier_list");
  pages.push(supplierList.page);
  const supplierText=supplierList.page.text||"";
