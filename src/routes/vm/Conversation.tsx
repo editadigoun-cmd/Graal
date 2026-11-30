@@ -184,6 +184,7 @@ export default function Conversation() {
   const [equipeId, setEquipeId] = useState<string | null>(null)
   const [supervisedIds, setSupervisedIds] = useState<string[]>([])
   const [nomsParId, setNomsParId] = useState<Record<string, string>>({})
+  const [avatarsParId, setAvatarsParId] = useState<Record<string, string | null>>({})
   const [signedUrls, setSignedUrls] = useState<Record<string, string>>({})
   const [envoiEnCours, setEnvoiEnCours] = useState(false)
   const [enregistrement, setEnregistrement] = useState(false)
@@ -226,16 +227,17 @@ export default function Conversation() {
     supabase.from('messages').select('*').eq('conversation_id', conversationId).order('created_at')
       .then(({ data }) => { setMessages(data ?? []); marquerLu(data ?? []) })
 
-    supabase.from('conversations').select('*, conversation_participants(profile_id, profiles(full_name))').eq('id', conversationId).single()
+    supabase.from('conversations').select('*, conversation_participants(profile_id)').eq('id', conversationId).single()
       .then(({ data }: any) => {
+        const participantIds = (data?.conversation_participants ?? []).map((p: any) => p.profile_id)
+        const { data: people } = participantIds.length ? await supabase.from('profiles').select('id, full_name, avatar_url').in('id', participantIds) : { data: [] }
+        const peopleById = Object.fromEntries((people ?? []).map((p: any) => [p.id, p]))
         const autres = (data?.conversation_participants ?? []).filter((p: any) => p.profile_id !== session?.user.id)
-        setTitre(data?.type === 'FORUM_MANAGER' ? 'Superviseurs & Administration' : (data?.nom || autres.map((p: any) => p.profiles?.full_name).join(', ') || 'Conversation'))
+        setTitre(data?.type === 'FORUM_MANAGER' ? 'Superviseurs & Administration' : (data?.nom || autres.map((p: any) => peopleById[p.profile_id]?.full_name).join(', ') || 'Conversation'))
         setEstGroupe(data?.type !== 'DIRECT')
         setConvType(data?.type ?? 'DIRECT')
         setEquipeId(data?.equipe_id ?? null)
-        setNomsParId(Object.fromEntries(
-          (data?.conversation_participants ?? []).map((p: any) => [p.profile_id, p.profiles?.full_name ?? 'Utilisateur'])
-        ))
+        setNomsParId(Object.fromEntries((data?.conversation_participants ?? []).map((p: any) => [p.profile_id, peopleById[p.profile_id]?.full_name ?? 'Membre']))); setAvatarsParId(Object.fromEntries((data?.conversation_participants ?? []).map((p: any) => [p.profile_id, peopleById[p.profile_id]?.avatar_url ?? null])))
       })
 
     loadAppels()
@@ -495,7 +497,10 @@ export default function Conversation() {
             <motion.div key={m.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
               <div className={`max-w-[75%] rounded-2xl px-4 py-2.5 text-sm shadow-softer ${mine ? 'bg-royal-600 text-white rounded-br-md' : 'bg-white text-ink-800 rounded-bl-md'}`}>
                 {estGroupe && !mine && (
-                  <p className="mb-1 text-[11px] font-bold text-royal-500">{nomsParId[m.sender_id] ?? 'Utilisateur'}</p>
+                  <div className="mb-1 flex items-center gap-2">
+                    {avatarsParId[m.sender_id] ? <img src={avatarsParId[m.sender_id]!} alt="" className="h-6 w-6 rounded-full object-cover" /> : <span className="flex h-6 w-6 items-center justify-center rounded-full bg-royal-100 text-[10px] font-bold text-royal-700">{(nomsParId[m.sender_id] ?? 'M').slice(0,1).toUpperCase()}</span>}
+                    <p className="text-[11px] font-bold text-royal-500">{nomsParId[m.sender_id] ?? 'Membre'}</p>
+                  </div>
                 )}
                 {m.type === 'image' && url ? (
                   <a href={url} target="_blank" rel="noopener noreferrer">
