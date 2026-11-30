@@ -251,10 +251,14 @@ if(route==="/inspect/promo/authenticated"){
  const setField=async(selector,value,label)=>{const el=page.locator(selector+":visible").first();if(!(await timed(el.count(),8000,label+"_count")))return false;await timed(el.evaluate((e,v)=>{e.value=String(v);e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));},String(value)),8000,label+"_fill");return true};
  const pressEnter=async(label)=>await button(/entree|entrée/i,label);
  const ensureSupplierList=async(label)=>{
-  const existing=page.locator("#f3_46_phl:visible").first();
-  if(await timed(existing.count(),8000,label+"_existing_list"))return true;
-  if(!(await button(/sélection.*autre fournisseur|autre fournisseur/i,label+"_open_list")))return false;
-  return Boolean(await timed(page.locator("#f3_46_phl:visible").first().count(),8000,label+"_list_check"));
+  const ready=async()=>{const d=await timed(diagnostics(page),LIMIT.diagnostics,label+"_check");return /Choix\\s*N°\\s*de\\s*ligne/i.test(d.bodyTextExcerpt||"")&&d.buttons.some(b=>/entree|entrée/i.test((b.text||"")+" "+(b.value||"")));};
+  if(await ready())return true;
+  const d=await timed(diagnostics(page),LIMIT.diagnostics,label+"_find_open");
+  const open=d.buttons.find(b=>/autre[\\s\\S]*fournisseur/i.test((b.text||"")+" "+(b.value||"")));
+  if(!open?.id)return false;
+  await timed(page.locator('[id="'+open.id+'"]').first().evaluate(e=>e.click()),12000,label+"_open_click");
+  await timed(page.waitForTimeout(1600),3000,label+"_open_wait");
+  return await ready();
  };
  const pages=[await timed(extractPage(page),LIMIT.diagnostics,"promo_home_extract")];
  const supplierOpen=page.locator('[id="4_btn"]').first();if(await timed(supplierOpen.count(),8000,"promo_open_supplier_list_count")){await timed(supplierOpen.evaluate(e=>e.click()),12000,"promo_open_supplier_list_click");await waitScreen("promo_open_supplier_list");}else if(!(await button(/sélection.*autre fournisseur|autre fournisseur/i,"promo_open_supplier_list")))await button(/selection.*autre fournisseur/i,"promo_open_supplier_list_alt");
