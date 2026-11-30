@@ -70,17 +70,21 @@ async function inspectPromoDirectLogin(env){
  };
  const phlcgi=readParm("phlcgi")||"pw_login";
  const apkode=readParm("apkode");
- const loginUrl=new URL("/cgiphl/"+phlcgi+".pgm",PROMO_PORTAL);
- loginUrl.searchParams.set("function","1");
- loginUrl.searchParams.set("name1",decodeURIComponent(promoEncode(env.PROMO_USERNAME)));
- loginUrl.searchParams.set("name2",decodeURIComponent(promoEncode(env.PROMO_PASSWORD)));
- loginUrl.searchParams.set("apkode",apkode);
- const response=await fetch(loginUrl,{method:"GET",headers:{
+ const endpoint=new URL("/cgiphl/"+phlcgi+".pgm",PROMO_PORTAL);
+ const body=new URLSearchParams({
+  function:"1",
+  name1:promoEncode(env.PROMO_USERNAME),
+  name2:promoEncode(env.PROMO_PASSWORD),
+  apkode:encodeURIComponent(apkode)
+ }).toString();
+ const response=await fetch(endpoint,{method:"POST",headers:{
   "accept":"*/*",
+  "content-type":"application/x-www-form-urlencoded;charset=utf-8",
+  "origin":new URL(PROMO_PORTAL).origin,
   "referer":PROMO_PORTAL,
   "user-agent":userAgent,
   ...(cookie?{cookie}:{})
- }});
+ },body});
  const reply=await response.text();
  const readAssignment=(name)=>{
   const pattern=new RegExp("(?:^|[;\\r\\n])\\s*"+name+"\\s*=\\s*(?:'([^']*)'|\"([^\"]*)\"|([^;\\r\\n]+))","i");
@@ -97,11 +101,14 @@ async function inspectPromoDirectLogin(env){
   initialHttpStatus:initial.status,loginHttpStatus:response.status,
   contentType:response.headers.get("content-type"),
   responseLength:reply.length,
-  requestMethod:"GET",loginEndpoint:loginUrl.pathname,
-  portalParametersDetected:{phlcgi:Boolean(phlcgi),apkode:Boolean(apkode)},
+  requestMethod:"POST",loginEndpoint:endpoint.pathname,
+  requestEncoding:"application/x-www-form-urlencoded;charset=utf-8",
+  portalParametersDetected:{phlcgi:Boolean(phlcgi),apkode:Boolean(apkode),parmweb:Boolean(readParm("parmweb"))},
   responseAssignments:[...new Set(assigned)],
   authenticationResult:!response.ok?"http_error":val==="1"?"rejected":credentialsAccepted?(passwordChangeRequired?"password_change_required":"accepted"): "undetermined",
   dayValue:day,expiryLimit:limit,
+  sessionIdReturned:Boolean(readAssignment("pw_id")),
+  applicationCodeReturned:Boolean(readAssignment("pw_apkode")),
   sessionCookieNames:[...new Set([...cookieHeaders,...responseCookies].map(v=>v.split("=")[0]).filter(Boolean))],
   responseLooksLikeHtml:/<html|<!doctype/i.test(reply),
   responseLooksLikeError:/invalid|incorrect|error|erreur|password|mot de passe/i.test(reply.slice(0,1200))
