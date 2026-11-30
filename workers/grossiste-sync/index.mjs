@@ -351,7 +351,7 @@ export function parseUbipharmRows(payload){
  const out=[];
  for(const pg of payload?.pages||[]){
   for(const table of pg.tables||[]){
-   const normalizeHeader=value=>String(value||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+   const normalizeHeader=value=>String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
    const h=(table.headers||[]).map(normalizeHeader);
    const productIdx=h.findIndex(x=>x==="produit");
    const saleIdx=h.findIndex(x=>x==="vente mois"||x==="ventes mois");
@@ -359,9 +359,9 @@ export function parseUbipharmRows(payload){
    if(productIdx<0||saleIdx<0)continue;
    for(const row of table.rows||[]){
     const cell=String(row[productIdx]||"");
-    const code=(cell.match(/(?:^|\\n)([0-9]{5,14})\\s*$/)||cell.match(/([0-9]{5,14})\\s*$/))?.[1];
-    const name=cell.replace(/\\n[0-9]{5,14}\\s*$/,"").trim();
-    const number=i=>{if(i<0)return null;const raw=String(row[i]??"").replace(/[\\s\\u00a0]/g,"").replace(",",".");if(!raw)return null;const value=Number(raw);return Number.isFinite(value)&&value>=0?value:null;};
+    const code=(cell.match(/(?:^|\n)([0-9]{5,14})\s*$/)||cell.match(/([0-9]{5,14})\s*$/))?.[1];
+    const name=cell.replace(/\n[0-9]{5,14}\s*$/,"").trim();
+    const number=i=>{if(i<0)return null;const raw=String(row[i]??"").replace(/[\s\u00a0]/g,"").replace(",",".");if(!raw)return null;const value=Number(raw);return Number.isFinite(value)&&value>=0?value:null;};
     const qty=number(saleIdx);
     if(code&&name&&qty!==null)out.push({code_externe:code,produit_source:name,cumul_mois:qty,cumul_m1:number(m1Idx),raw_row:row});
    }
@@ -389,7 +389,7 @@ export function buildUbipharmSnapshotRows(rows,capturedDate,month){
 async function persistSnapshots(env,rows,capturedDate,month){
  if(!env.SUPABASE_URL||!env.SUPABASE_SERVICE_ROLE_KEY)throw new Error("supabase_secrets_missing");
  if(!rows.length)throw new Error("no_sales_rows_parsed");
- const url=env.SUPABASE_URL.replace(/\\/$/,"")+"/rest/v1/grossiste_ventes_snapshots?on_conflict=grossiste_id,code_externe,mois_reference,date_capture";
+ const url=env.SUPABASE_URL.replace(/\/$/,"")+"/rest/v1/grossiste_ventes_snapshots?on_conflict=grossiste_id,code_externe,mois_reference,date_capture";
  const body=buildUbipharmSnapshotRows(rows,capturedDate,month);
  const res=await fetch(url,{method:"POST",headers:{apikey:env.SUPABASE_SERVICE_ROLE_KEY,authorization:"Bearer "+env.SUPABASE_SERVICE_ROLE_KEY,"content-type":"application/json",Prefer:"resolution=merge-duplicates,return=minimal"},body:JSON.stringify(body)});
  if(!res.ok)throw new Error("supabase_write_failed_"+res.status+"_"+(await res.text()).slice(0,250));
