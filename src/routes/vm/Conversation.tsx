@@ -228,7 +228,7 @@ export default function Conversation() {
       .then(({ data }) => { setMessages(data ?? []); marquerLu(data ?? []) })
 
     supabase.from('conversations').select('*, conversation_participants(profile_id)').eq('id', conversationId).single()
-      .then(({ data }: any) => {
+      .then(async ({ data }: any) => {
         const participantIds = (data?.conversation_participants ?? []).map((p: any) => p.profile_id)
         const { data: people } = participantIds.length ? await supabase.from('profiles').select('id, full_name, avatar_url').in('id', participantIds) : { data: [] }
         const peopleById = Object.fromEntries((people ?? []).map((p: any) => [p.id, p]))
