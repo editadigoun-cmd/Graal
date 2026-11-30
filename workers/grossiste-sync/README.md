@@ -31,3 +31,8 @@ Unknown/ambiguous product matches must remain flagged for review. No final impor
 
 ## Deployment
 GitHub Actions workflow `.github/workflows/grossiste-sync.yml` deploys on main changes and manual dispatch. Required repository secrets: `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `PROVISIT_SYNC_TOKEN`, `UBIPHARM_USERNAME`, `UBIPHARM_PASSWORD`.
+
+
+### PROMO multi-supplier recovery
+
+The GitHub Actions recovery first discovers all supplier line numbers from the supplier selector, then opens one authenticated Worker session per line to keep browser memory bounded. Results are staged as a read-only preview and are not imported into inventory until reviewed.
