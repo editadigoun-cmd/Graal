@@ -57,7 +57,7 @@ jobs:
           echo "PROMO extraction: separate authenticated session per supplier to control Worker memory"
           # Discover the full supplier list first; supplier=1 here would hide all other lines.
           curl --silent --show-error --output promo-discovery.json --write-out "PROMO discovery HTTP %{http_code}\n" --max-time 100 --connect-timeout 20 \
-            -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/inspect/promo/authenticated" \
+            -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/inspect/promo/authenticated?discover=1" \
             -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" || true
           if jq -e '(.summary.supplierLinesDetected // []) | length > 0' promo-discovery.json >/dev/null 2>&1; then
             supplier_lines=$(jq -r '.summary.supplierLinesDetected[]?' promo-discovery.json | sort -nu)
