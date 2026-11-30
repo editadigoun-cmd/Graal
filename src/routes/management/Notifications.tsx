@@ -22,6 +22,8 @@ export default function ManagementNotifications() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [testSending, setTestSending] = useState(false)
+  const [testResult, setTestResult] = useState('')
 
   const load = useCallback(async () => {
     if (!profile?.id) return
@@ -76,6 +78,23 @@ export default function ManagementNotifications() {
 
   const unread = rows.filter(row => !row.lue).length
 
+  async function sendTestNotification() {
+    if (!profile?.id || profile.role !== 'admin') return
+    setTestSending(true)
+    setTestResult('')
+    const { data, error } = await supabase.functions.invoke('send-fcm', {
+      body: {
+        profile_id: profile.id,
+        title: 'Provisit — notification de test',
+        body: 'Félicitations ! Les notifications push de Provisit sont en cours de test.'
+      }
+    })
+    if (error) setTestResult(`Échec de l’envoi : ${error.message}`)
+    else if (data?.sent > 0) setTestResult(`Notification envoyée à ${data.sent} appareil(s). Vérifie ton téléphone.`)
+    else setTestResult(data?.message ?? 'Aucun appareil enregistré sur ce compte administrateur. Rouvre Provisit avec ce compte et réessaie.')
+    setTestSending(false)
+  }
+
   return <div className="space-y-5">
     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <div>
@@ -87,6 +106,14 @@ export default function ManagementNotifications() {
         <Button size="sm" variant="secondary" onClick={markAllRead} disabled={!unread || busy}>Tout marquer comme lu</Button>
       </div>
     </div>
+    {profile?.role === 'admin' && <Card className="space-y-3 border border-royal-100 bg-royal-50/40">
+      <div>
+        <p className="text-sm font-semibold text-ink-800">Tester les notifications sur cet appareil</p>
+        <p className="mt-1 text-xs text-ink-500">Envoie une notification push à l’appareil enregistré sur ton compte administrateur.</p>
+      </div>
+      <Button size="sm" onClick={sendTestNotification} disabled={testSending}>{testSending ? 'Envoi en cours…' : 'Envoyer une notification de test'}</Button>
+      {testResult && <p role="status" className="text-sm text-ink-700">{testResult}</p>}
+    </Card>}
     {error && <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
     {loading ? <Card><p className="text-sm text-ink-400">Chargement des notifications…</p></Card>
       : rows.length === 0 ? <Card className="flex flex-col items-center py-12 text-center"><IconBell className="h-8 w-8 text-ink-300"/><p className="mt-3 text-sm font-semibold text-ink-600">Aucune notification</p><p className="mt-1 text-xs text-ink-400">Les alertes importantes apparaîtront ici.</p></Card>
