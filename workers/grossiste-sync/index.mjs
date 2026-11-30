@@ -314,7 +314,8 @@ if(route==="/inspect/promo/authenticated"){
    if(!gtins.length||seenPages.has(pageKey))break;
    seenPages.add(pageKey);
    productPages.push({page:pageNo,content:listing.page,diagnostics:listing.diagnostics,gtins});
-   const rowCount=Math.min(25,gtins.length);
+   const dailyCapture=requestUrl.searchParams.get("daily")==="1";
+   const rowCount=dailyCapture?0:Math.min(25,gtins.length);
    for(let row=1;row<=rowCount;row++){
     stage="promo_supplier_"+line+"_product_"+pageNo+"_"+row;
     if(!(await setField("#f5_223_phl",row,"promo_product_select_"+line+"_"+pageNo+"_"+row)))break;
@@ -398,7 +399,7 @@ async function persistSnapshots(env,rows,capturedDate,month){
 async function dailyPromoCollection(env,capturedDate){
  const base=env.WORKER_URL||"https://provisit-grossiste-sync.ccds22431.workers.dev";
  const headers={authorization:"Bearer "+env.SYNC_TOKEN,"content-type":"application/json"};
- const extraction=await fetch(base+"/inspect/promo/authenticated",{method:"POST",headers,body:"{}"});
+ const extraction=await fetch(base+"/inspect/promo/authenticated?daily=1",{method:"POST",headers,body:"{}"});
  if(!extraction.ok)throw new Error("promo_extract_http_"+extraction.status);
  const payload=await extraction.json();
  if(!payload.authenticated||!Array.isArray(payload.supplierResults)||!payload.supplierResults.length)throw new Error("promo_authentication_or_supplier_data_missing");
