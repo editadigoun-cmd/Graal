@@ -84,13 +84,13 @@ export default function ManagementNotifications() {
     setTestResult('')
     const { data, error } = await supabase.functions.invoke('send-fcm', {
       body: {
-        title: 'Provisit — notification de test',
-        body: 'Félicitations ! Les notifications push de Provisit sont en cours de test.'
+        title: 'Provisit — notification pour Chadrac',
+        body: 'Tu as reçu une notification push de Provisit.'
       }
     })
     if (error) setTestResult(`Échec de l’envoi : ${error.message}`)
-    else if (data?.sent > 0) setTestResult(`Firebase a accepté l’envoi vers ${data.sent} appareil(s). Vérifie la réception sur le téléphone.`)
-    else setTestResult(data?.message ?? 'Aucun appareil enregistré sur ce compte administrateur. Rouvre Provisit avec ce compte et réessaie.')
+    else if (data?.sent > 0) setTestResult(`Firebase a accepté la notification pour Chadrac. Vérifie sa réception sur le téléphone.`)
+    else setTestResult(data?.message ?? '${data?.message ?? 'Aucun appareil Android enregistré pour Chadrac.'}')
     setTestSending(false)
   }
 
@@ -107,10 +107,10 @@ export default function ManagementNotifications() {
     </div>
     {profile?.role === 'admin' && <Card className="space-y-3 border border-royal-100 bg-royal-50/40">
       <div>
-        <p className="text-sm font-semibold text-ink-800">Tester les notifications sur cet appareil</p>
-        <p className="mt-1 text-xs text-ink-500">Envoie un test au dernier appareil Android enregistré dans Provisit.</p>
+        <p className="text-sm font-semibold text-ink-800">Envoyer une notification à Chadrac</p>
+        <p className="mt-1 text-xs text-ink-500">La notification push est envoyée directement sur le téléphone Android enregistré de Chadrac.</p>
       </div>
-      <Button size="sm" onClick={sendTestNotification} disabled={testSending}>{testSending ? 'Envoi en cours…' : 'Envoyer une notification de test'}</Button>
+      <Button size="sm" onClick={sendTestNotification} disabled={testSending}>{testSending ? 'Envoi en cours…' : 'Envoyer à Chadrac'}</Button>
       {testResult && <p role="status" className="text-sm text-ink-700">{testResult}</p>}
     </Card>}
     {error && <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
