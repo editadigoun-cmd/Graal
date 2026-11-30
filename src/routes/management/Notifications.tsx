@@ -89,7 +89,7 @@ export default function ManagementNotifications() {
       }
     })
     if (error) setTestResult(`Échec de l’envoi : ${error.message}`)
-    else if (data?.sent > 0) setTestResult(`Notification envoyée à ${data.sent} appareil(s). Vérifie ton téléphone.`)
+    else if (data?.sent > 0) setTestResult(`Firebase a accepté l’envoi vers ${data.sent} appareil(s). Vérifie la réception sur le téléphone.`)
     else setTestResult(data?.message ?? 'Aucun appareil enregistré sur ce compte administrateur. Rouvre Provisit avec ce compte et réessaie.')
     setTestSending(false)
   }
@@ -108,7 +108,7 @@ export default function ManagementNotifications() {
     {profile?.role === 'admin' && <Card className="space-y-3 border border-royal-100 bg-royal-50/40">
       <div>
         <p className="text-sm font-semibold text-ink-800">Tester les notifications sur cet appareil</p>
-        <p className="mt-1 text-xs text-ink-500">Envoie une notification push à l’appareil enregistré sur ton compte administrateur.</p>
+        <p className="mt-1 text-xs text-ink-500">Envoie un test au dernier appareil Android enregistré dans Provisit.</p>
       </div>
       <Button size="sm" onClick={sendTestNotification} disabled={testSending}>{testSending ? 'Envoi en cours…' : 'Envoyer une notification de test'}</Button>
       {testResult && <p role="status" className="text-sm text-ink-700">{testResult}</p>}
