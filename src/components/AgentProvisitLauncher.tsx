@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useLocation } from 'react-router-dom'
-import { IconSparkles, IconX } from '@/components/ui/icons'
+import { IconSparkles } from '@/components/ui/icons'
 import AssistantChatVentes from '@/routes/management/AssistantChatVentes'
 
 export function AgentProvisitLauncher() {
@@ -48,7 +48,7 @@ export function AgentProvisitLauncher() {
                     <p className="text-xs text-slate-500">Votre copilote intelligent · sécurisé par vos droits Provisit</p>
                   </div>
                 </div>
-                <button type="button" onClick={() => setOpen(false)} className="rounded-xl p-2 text-ink-400 transition hover:bg-ink-50 hover:text-ink-700" aria-label="Fermer Agent Provisit"><IconX className="h-5 w-5" /></button>
+                <button type="button" onClick={() => setOpen(false)} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800" aria-label="Retour à Provisit"><span aria-hidden="true" className="text-lg leading-none">←</span><span>Retour</span></button>
               </div>
               <div className="min-h-0 flex-1 overflow-hidden p-2 sm:p-5">
                 <AssistantChatVentes pagePath={location.pathname} />
