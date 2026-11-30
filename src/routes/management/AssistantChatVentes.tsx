@@ -194,6 +194,8 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
   const [importId, setImportId] = useState('')
   const [importPreview, setImportPreview] = useState<any>(null)
   const [importNotice, setImportNotice] = useState('')
+  const [attachedFile, setAttachedFile] = useState<File | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -291,7 +293,8 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
 
   async function sendMessage(text = message) {
     const content = text.trim()
-    if (!content || sending || !conversationId || !session?.user?.id) return
+    if ((!content && !attachedFile) || sending || !session?.user?.id) return
+    if (!conversationId) { await createConversation(); return }
     const accessToken = session?.access_token
     if (!accessToken || !SUPABASE_KEY) {
       setError('Session ou clé Supabase indisponible. Reconnectez-vous.')
@@ -301,10 +304,13 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
     const assistantId = crypto.randomUUID()
     setError('')
     setMessage('')
+    const fileToProcess = attachedFile
+    setAttachedFile(null)
     setSending(true)
     setStatus('Connexion à l’agent…')
-    setMessages(prev => [...prev, { id: userId, role: 'user', content }, { id: assistantId, role: 'assistant', content: '', status: 'Connexion à l’agent…' }])
+    setMessages(prev => [...prev, { id: userId, role: 'user', content: (content || 'Analyse ce fichier') + (fileToProcess ? '\n\n📎 ' + fileToProcess.name : '') }, { id: assistantId, role: 'assistant', content: '', status: fileToProcess ? 'Lecture du fichier…' : 'Connexion à l’agent…' }])
     try {
+      if (fileToProcess) { await handlePortfolioFile(fileToProcess, content, assistantId); return }
       const response = await fetch(AI_URL + '/api/chat', {
         method: 'POST',
         headers: {
@@ -373,14 +379,16 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
   }
 
 
-  async function handlePortfolioFile(file?: File) {
+  async function handlePortfolioFile(file?: File, instruction = '', assistantId?: string) {
     if (!file || !session?.user?.id) return
+    const updateAssistant = (value: string, statusText = '') => { if (assistantId) setMessages(prev => prev.map(m => m.id === assistantId ? { ...m, content: value, status: statusText } : m)) }
     setImportBusy(true); setImportNotice('Lecture du classeur…'); setImportPreview(null); setImportId('')
     try {
       if (!/\.xlsx$/i.test(file.name)) throw new Error('Pour le moment, sélectionne un classeur Excel .xlsx.')
       const workbook = await parseExcelWorkbook(file)
       const sample = workbook.rows.slice(0, 25).map(row => row.slice(0, 50).map(value => String(value ?? '').slice(0, 180)))
-      setImportNotice('L’IA analyse la structure du classeur…')
+      setImportNotice('')
+      updateAssistant('', 'L’IA lit le fichier et comprend son organisation…')
       const analysisResponse = await fetch(AI_URL + '/api/analyze-portfolio', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + session.access_token, apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
@@ -403,7 +411,7 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
         return item
       }).filter(item => item.nom)
       if (!rows.length) throw new Error('L’IA a identifié les colonnes, mais aucune ligne client exploitable n’a été trouvée.')
-      setImportNotice('Analyse IA terminée : ' + analysis.explanation + ' Préparation de ' + rows.length + ' lignes…')
+      updateAssistant('J’ai analysé « ' + file.name + ' ». ' + (instruction ? 'Ta demande : ' + instruction + '. ' : '') + analysis.explanation, 'Comparaison avec le portefeuille Provisit…')
       const { data: staged, error: stageError } = await db.rpc('agent_portfolio_stage_import', { p_file_name: file.name, p_rows: rows })
       if (stageError) throw stageError
       const id = staged?.import_id
@@ -411,8 +419,9 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
       setImportId(id); setImportNotice('Génération de l’aperçu…')
       const { data: preview, error: previewError } = await db.rpc('agent_portfolio_preview', { p_import_id: id })
       if (previewError) throw previewError
-      setImportPreview(preview); setImportNotice('Analyse IA terminée · ' + rows.length + ' lignes lues · confiance ' + Math.round(Number(analysis.confidence || 0) * 100) + '% · aperçu prêt, aucune donnée modifiée.')
-    } catch (e: any) { setImportNotice(e?.message || 'Impossible de lire ce fichier.') }
+      setImportPreview(preview); setImportNotice('')
+      updateAssistant('Analyse terminée : ' + rows.length + ' lignes lues. Correspondances : ' + (preview.updates ?? 0) + '. À vérifier : ' + ((preview.not_found ?? 0) + (preview.ambiguous ?? 0)) + '. Aucune donnée n’a encore été modifiée. Vérifie le récapitulatif puis confirme si tu souhaites appliquer les changements.')
+    } catch (e: any) { const msg = e?.message || 'Impossible d’analyser ce fichier.'; setImportNotice(''); updateAssistant(msg); setError(msg) }
     finally { setImportBusy(false) }
   }
   async function applyPortfolioImport() {
@@ -421,7 +430,8 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
     try {
       const { data, error: applyError } = await db.rpc('agent_portfolio_apply_import', { p_import_id: importId, p_confirm: true })
       if (applyError) throw applyError
-      setImportNotice(data?.message || 'Modifications appliquées.')
+      setImportNotice('')
+      setMessages(prev => [...prev, { id: crypto.randomUUID(), role: 'assistant', content: data?.message || 'Les modifications ont été appliquées.' }])
       setImportPreview(null); setImportId('')
     } catch (e: any) { setImportNotice(e?.message || 'Échec de l’application.') }
     finally { setImportBusy(false) }
@@ -434,64 +444,21 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
     }
   }
 
-  const quickPrompts = [
-    'Fais la synthèse des ventes de la dernière semaine disponible.',
-    'Classe les produits par chiffre d’affaires sur le dernier mois disponible.',
-    'Compare les deux dernières semaines de ventes disponibles.',
-    'Vérifie la fraîcheur des données commerciales.'
-  ]
-
-  
-
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-ink-100 bg-white">
-      <div className="shrink-0 border-b border-ink-100 bg-white px-3 py-3">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-royal-50 text-royal-700"><IconSparkles className="h-5 w-5" /></div>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-bold text-ink-800">Espace de conversation</p>
-            <p className="truncate text-[11px] text-ink-400">Agent Provisit · accès sécurisé selon votre rôle</p>
-          </div>
-        </div>
-        <div className="mt-2.5 flex min-w-0 items-center gap-2">
-          <select value={conversationId} onChange={e => selectConversation(e.target.value)} disabled={sending || loadingConversations} aria-label="Choisir une conversation" className="h-10 min-w-0 flex-1 rounded-xl border border-ink-200 bg-ink-50/60 px-3 text-xs font-semibold text-ink-600">
-            {conversations.map(c => <option key={c.id} value={c.id}>{c.title || 'Conversation'}</option>)}
-          </select>
-          <button type="button" onClick={createConversation} disabled={sending} title="Nouvelle conversation" aria-label="Nouvelle conversation" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-200 bg-white text-ink-500 hover:bg-royal-50 hover:text-royal-700 disabled:opacity-40"><IconPlus className="h-4 w-4" /></button>
-          <button type="button" onClick={deleteConversation} disabled={sending || !conversationId} title="Supprimer la conversation" aria-label="Supprimer la conversation" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-200 bg-white text-ink-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-40"><IconX className="h-4 w-4" /></button>
+      <div className="shrink-0 border-b border-slate-200 bg-white px-4 py-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-royal-600 to-cyan-500 text-white"><IconSparkles className="h-5 w-5" /></div>
+          <div><p className="text-sm font-semibold text-slate-900">Agent Provisit</p><p className="text-xs text-slate-500">Assistant intelligent</p></div>
         </div>
       </div>
-
-
-      <div className="shrink-0 border-b border-slate-200 bg-white px-3 py-3 sm:px-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div><p className="text-xs font-bold text-slate-800">Gestion du portefeuille</p><p className="text-[11px] text-slate-400">Importer un classeur et vérifier les changements avant application</p></div>
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:border-blue-200 hover:bg-blue-50">
-            <IconPlus className="h-4 w-4 text-royal-600" /> {importBusy ? 'Traitement…' : 'Importer Excel'}
-            <input type="file" accept=".xlsx" className="hidden" disabled={importBusy} onChange={e => { void handlePortfolioFile(e.target.files?.[0]); e.currentTarget.value = '' }} />
-          </label>
-        </div>
-        {importNotice && <p className="mt-2 text-[11px] text-slate-500">{importNotice}</p>}
-        {importPreview && <div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/60 p-3">
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div><p className="text-lg font-extrabold text-slate-900">{importPreview.total ?? 0}</p><p className="text-[10px] text-slate-500">Lignes</p></div>
-            <div><p className="text-lg font-extrabold text-emerald-700">{importPreview.updates ?? 0}</p><p className="text-[10px] text-slate-500">Correspondances</p></div>
-            <div><p className="text-lg font-extrabold text-amber-600">{(importPreview.not_found ?? 0)+(importPreview.ambiguous ?? 0)}</p><p className="text-[10px] text-slate-500">À vérifier</p></div>
-          </div>
-          <p className="mt-2 text-[11px] text-slate-600">Seuls les clients identifiés sans ambiguïté seront modifiés. Les lignes sans correspondance seront ignorées ; aucune suppression ni création automatique.</p>
-          <button type="button" onClick={applyPortfolioImport} disabled={importBusy || !(importPreview.updates > 0) || importPreview.ambiguous > 0} className="mt-3 w-full rounded-xl bg-royal-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-royal-700 disabled:cursor-not-allowed disabled:opacity-40">{importBusy ? 'Veuillez patienter…' : 'Confirmer et appliquer les modifications'}</button>
-        </div>}
-      </div>
-\n      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto bg-ink-50/30 p-3 sm:p-4">
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto bg-ink-50/30 p-3 sm:p-4">
         {loadingMessages && <div className="flex items-center justify-center py-8 text-sm text-ink-400"><IconSparkles className="mr-2 h-4 w-4 animate-spin" />Chargement de la conversation…</div>}
         {!loadingMessages && messages.length === 0 && (
-          <div className="mx-auto flex max-w-xl flex-col items-center py-4 text-center">
-            <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-royal-100 to-cyan-100 text-royal-700"><IconSparkles className="h-7 w-7" /></div>
-            <h3 className="text-lg font-extrabold text-ink-800">Votre assistant Provisit</h3>
-            <p className="mt-1 max-w-md text-sm leading-relaxed text-ink-500">Posez vos questions sur cette page ou demandez une opération. Agent Provisit utilise le contexte de votre écran et respecte les droits de votre compte.</p>
-            <div className="mt-4 grid w-full gap-2 sm:grid-cols-2">
-              {quickPrompts.map((prompt, i) => <button key={i} type="button" onClick={() => sendMessage(prompt)} disabled={sending} className="rounded-xl border border-ink-100 bg-white p-3 text-left text-xs font-medium leading-relaxed text-ink-600 transition hover:border-royal-200 hover:bg-royal-50 disabled:opacity-50">{prompt}</button>)}
-            </div>
+          <div className="flex min-h-full items-center justify-center px-5 text-center">
+            <div className="max-w-md"><div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-royal-600 to-cyan-500 text-white"><IconSparkles className="h-7 w-7" /></div>
+              <h3 className="text-xl font-semibold tracking-tight text-slate-900">Comment puis-je t’aider ?</h3>
+              <p className="mt-2 text-sm leading-6 text-slate-500">Écris ta demande ou joins un fichier. Je l’analyse et je t’accompagne dans les actions à effectuer.</p></div>
           </div>
         )}
         <div className="space-y-3">
@@ -507,18 +474,26 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
         </div>
       </div>
 
-      {error && <div className="mx-3 mb-2 rounded-xl border border-red-100 bg-red-50 px-3 py-2 text-xs font-medium text-red-600">{error}</div>}
-      <div className="shrink-0 border-t border-ink-100 bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        <form onSubmit={e => { e.preventDefault(); sendMessage() }} className="flex items-end gap-2">
-          <textarea ref={inputRef} value={message} onChange={e => setMessage(e.target.value)} onKeyDown={onKeyDown} disabled={sending} rows={2} placeholder="Écrivez votre demande…" className="min-h-[46px] max-h-28 flex-1 resize-none rounded-xl border border-ink-200 bg-ink-50/50 px-3 py-3 text-sm text-ink-700 outline-none transition placeholder:text-ink-400 focus:border-royal-300 focus:bg-white focus:ring-2 focus:ring-royal-100 disabled:opacity-60" />
-          <button type="submit" disabled={sending || !message.trim()} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-royal-600 text-white shadow-sm transition hover:bg-royal-700 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Envoyer">
-            {sending ? <IconSparkles className="h-5 w-5 animate-spin" /> : <IconSend className="h-5 w-5" />}
-          </button>
-        </form>
-        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-ink-400">
-          <span>Entrée pour envoyer · Maj+Entrée pour une nouvelle ligne</span>
-          <span>{usageLoading ? 'Quota…' : usage ? `Aujourd’hui : ${usage.requests}/10 requêtes · ${Math.round(usage.reserved)} Neurons réservés` : 'Quota quotidien limité'}</span>
+      {importPreview && <div className="mx-3 mb-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <p className="text-sm font-semibold text-slate-900">Résultat de l’analyse</p>
+        <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+          <div className="rounded-xl bg-slate-50 p-2"><p className="text-lg font-bold">{importPreview.total ?? 0}</p><p className="text-[10px] text-slate-500">Lues</p></div>
+          <div className="rounded-xl bg-emerald-50 p-2"><p className="text-lg font-bold text-emerald-700">{importPreview.updates ?? 0}</p><p className="text-[10px] text-slate-500">À mettre à jour</p></div>
+          <div className="rounded-xl bg-amber-50 p-2"><p className="text-lg font-bold text-amber-700">{(importPreview.not_found ?? 0)+(importPreview.ambiguous ?? 0)}</p><p className="text-[10px] text-slate-500">À vérifier</p></div>
         </div>
+        <p className="mt-3 text-xs leading-5 text-slate-500">Aucune création ni suppression automatique. Seuls les clients identifiés sans ambiguïté seront modifiés.</p>
+        <button type="button" onClick={applyPortfolioImport} disabled={importBusy || !(importPreview.updates > 0) || importPreview.ambiguous > 0} className="mt-3 w-full rounded-xl bg-royal-600 px-4 py-3 text-sm font-semibold text-white disabled:opacity-40">{importBusy ? "Traitement…" : "Confirmer les modifications"}</button>
+      </div>}
+      {error && <div className="mx-3 mb-2 rounded-xl border border-red-100 bg-red-50 px-3 py-2 text-xs font-medium text-red-600">{error}</div>}
+      <div className="shrink-0 border-t border-slate-200 bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        {attachedFile && <div className="mb-2 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"><span className="min-w-0 flex-1 truncate">📎 {attachedFile.name}</span><button type="button" onClick={() => setAttachedFile(null)} aria-label="Retirer le fichier">×</button></div>}
+        <form onSubmit={e => { e.preventDefault(); sendMessage() }} className="flex items-end gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm focus-within:border-royal-300 focus-within:ring-2 focus-within:ring-royal-100">
+          <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv,.pdf,.doc,.docx" className="hidden" onChange={e => { setAttachedFile(e.target.files?.[0] || null); e.currentTarget.value = "" }} />
+          <button type="button" onClick={() => fileInputRef.current?.click()} disabled={sending || importBusy} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100" aria-label="Joindre un fichier"><IconPlus className="h-5 w-5" /></button>
+          <textarea ref={inputRef} value={message} onChange={e => setMessage(e.target.value)} onKeyDown={onKeyDown} disabled={sending} rows={1} placeholder="Écris un message…" className="max-h-32 min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2.5 text-sm text-slate-800 outline-none placeholder:text-slate-400" />
+          <button type="submit" disabled={sending || (!message.trim() && !attachedFile)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-royal-600 text-white disabled:opacity-40" aria-label="Envoyer">{sending ? <IconSparkles className="h-5 w-5 animate-spin" /> : <IconSend className="h-4 w-4" />}</button>
+        </form>
+        {importNotice && <p className="mt-2 px-2 text-xs text-slate-500">{importNotice}</p>}
       </div>
     </div>
   )
