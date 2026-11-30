@@ -129,7 +129,8 @@ jobs:
         run: |
           curl --fail-with-body --silent --show-error --max-time 60 \
             -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/inspect/promo/direct-auth" \
-            -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" | jq .
+            -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" -o promo-direct-auth.json
+          jq . promo-direct-auth.json
         env:
           SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
       - name: Upload supplier portal previews for review
@@ -145,5 +146,6 @@ jobs:
             workers/grossiste-sync/promo-response.json
             workers/grossiste-sync/promo-scripts.json
             workers/grossiste-sync/promo-scripts.txt
+            workers/grossiste-sync/promo-direct-auth.json
           if-no-files-found: ignore
           retention-days: 3
