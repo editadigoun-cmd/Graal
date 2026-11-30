@@ -24,6 +24,7 @@ export function usePlanning() {
   const estFagbede = profile?.id === '96388406-e88e-4146-a372-1df07481c8e4'
   const estOdypharm2 = profile?.equipe_id === 'd8e7f5d2-0d77-4c0b-8a01-000000000002'
   const estTilNord = profile?.equipe_id === '1674d861-cd10-428e-a430-cfb6790faf62'
+  const estTilSud = profile?.equipe_id === '2aed270e-2542-4efc-a069-08644a23a74c'
   const [programme, setProgramme] = useState<Programme | null>(null)
   const [lignes, setLignes] = useState<Ligne[]>([])
   const [portefeuille, setPortefeuille] = useState<ClientRow[]>([])
@@ -105,7 +106,7 @@ export function usePlanning() {
 
     if (!prog) {
       const { data: created, error: createError } = await supabase
-        .from('programmes_hebdomadaires').insert({ vm_id: vmId, semaine_debut: semaineDebut, secteur: estTilNord || estOdypharm2 || estFawaz || estFagbede ? null : profile?.secteur ?? null }).select('*').maybeSingle()
+        .from('programmes_hebdomadaires').insert({ vm_id: vmId, semaine_debut: semaineDebut, secteur: estTilNord || estTilSud || estOdypharm2 || estFawaz || estFagbede ? null : profile?.secteur ?? null }).select('*').maybeSingle()
       if (createError) {
         if (createError.code === '23505') {
           const { data: existing, error: refetchError } = await supabase
@@ -226,9 +227,9 @@ export function usePlanning() {
       if (prog!.mode_pharmacie_uniquement) {
         return idsPortefeuille.has(client.id) && client.specialite === 'PHARMACIE'
       }
-      // TIL Nord programme par fréquence, sans restriction sectorielle.
+      // TIL Nord et TIL Sud programment par fréquence, sans restriction sectorielle.
       // Les autres équipes restent sur leur secteur actif, sauf dérogation ou exception connue.
-      if (!estTilNord && !estOdypharm2 && !estFagbede && !estFawaz && !zoneLibre && secteursAutorises.size > 0 && !secteursAutorises.has(client.secteur ?? '')) return false
+      if (!estTilNord && !estTilSud && !estOdypharm2 && !estFagbede && !estFawaz && !zoneLibre && secteursAutorises.size > 0 && !secteursAutorises.has(client.secteur ?? '')) return false
       // Hors dérogation de zone, les clients restent limités au portefeuille du VM.
       if (!idsPortefeuille.has(client.id) && !zoneLibre) return false
       return true
@@ -253,5 +254,5 @@ export function usePlanning() {
     return () => window.removeEventListener('online', load)
   }, [load])
 
-  return { programme, lignes, portefeuille, visitesMois, loading, error, setError, reload: load, retirerLigne, estFawaz, estFagbede, estOdypharm2, estTilNord, derogationZoneActive, derogationPotentielActive, derogationGeneralisteActive }
+  return { programme, lignes, portefeuille, visitesMois, loading, error, setError, reload: load, retirerLigne, estFawaz, estFagbede, estOdypharm2, estTilNord, estTilSud, derogationZoneActive, derogationPotentielActive, derogationGeneralisteActive }
 }
