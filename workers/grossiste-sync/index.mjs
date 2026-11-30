@@ -71,12 +71,12 @@ async function inspectPromoDirectLogin(env){
  const phlcgi=readParm("phlcgi")||"pw_login";
  const apkode=readParm("apkode");
  const endpoint=new URL("/cgiphl/"+phlcgi+".pgm",PROMO_PORTAL);
- const body=new URLSearchParams({
-  function:"1",
-  name1:promoEncode(env.PROMO_USERNAME),
-  name2:promoEncode(env.PROMO_PASSWORD),
-  apkode:encodeURIComponent(apkode)
- }).toString();
+ const body=[
+  "function=1",
+  "name1="+promoEncode(env.PROMO_USERNAME),
+  "name2="+promoEncode(env.PROMO_PASSWORD),
+  "apkode="+encodeURIComponent(apkode)
+ ].join("&");
  const response=await fetch(endpoint,{method:"POST",headers:{
   "accept":"*/*",
   "content-type":"application/x-www-form-urlencoded;charset=utf-8",
