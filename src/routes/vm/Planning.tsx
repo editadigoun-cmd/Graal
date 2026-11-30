@@ -86,7 +86,7 @@ function selectionGrosCountSafe(selection: Set<string>, portefeuille: Database['
 }
 
 export default function Planning() {
-  const { programme, lignes, portefeuille, visitesMois, loading, error, setError, reload, estOdypharm2, estTilNord, estFawaz, estFagbede, derogationPotentielActive, retirerLigne } = usePlanning()
+  const { programme, lignes, portefeuille, visitesMois, loading, error, setError, reload, estOdypharm2, estTilNord, estTilSud, estFawaz, estFagbede, derogationPotentielActive, retirerLigne } = usePlanning()
   const [jourActif, setJourActif] = useState<Jour>('LUNDI')
   const [picking, setPicking] = useState<TypeVisite | null>(null)
   const [recherche, setRecherche] = useState('')
@@ -223,8 +223,8 @@ export default function Planning() {
     // ne doit pas mélanger les catégories de clients.
     if (picking === 'PHARMACIE' && c.specialite !== 'PHARMACIE') return false
     if (picking === 'MEDICAL' && c.specialite === 'PHARMACIE') return false
-    // La fréquence mensuelle ne limite que les clients de TIL Nord.
-    if (estTilNord) {
+    // La fréquence mensuelle limite les clients de TIL Nord et TIL Sud.
+    if (estTilNord || estTilSud) {
       const dateVisitePrevue = dayjs(programme?.semaine_debut ?? semaineDebut).add(JOURS.indexOf(jourActif), 'day')
       const moisPrevu = dateVisitePrevue.format('YYYY-MM')
       const frequence = c.frequence_visite_mensuelle
