@@ -150,7 +150,8 @@ async function parseExcelWorkbook(file: File): Promise<Record<string, string>[]>
     return item
   })
 }
-\nfunction todayUTC() {
+
+function todayUTC() {
   return new Date().toISOString().slice(0, 10)
 }
 
@@ -177,7 +178,11 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [usage, setUsage] = useState<{requests: number; reserved: number; actual: number} | null>(null)
-  const [usageLoading, setUsageLoading] = useState(false)\n  const [importBusy, setImportBusy] = useState(false)\n  const [importId, setImportId] = useState('')\n  const [importPreview, setImportPreview] = useState<any>(null)\n  const [importNotice, setImportNotice] = useState('')
+  const [usageLoading, setUsageLoading] = useState(false)
+  const [importBusy, setImportBusy] = useState(false)
+  const [importId, setImportId] = useState('')
+  const [importPreview, setImportPreview] = useState<any>(null)
+  const [importNotice, setImportNotice] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -385,7 +390,8 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
     } catch (e: any) { setImportNotice(e?.message || 'Échec de l’application.') }
     finally { setImportBusy(false) }
   }
-\n  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+
+  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       sendMessage()
