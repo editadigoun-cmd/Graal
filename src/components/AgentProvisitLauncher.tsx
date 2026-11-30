@@ -24,7 +24,7 @@ export function AgentProvisitLauncher() {
       <AnimatePresence>
         {open && (
           <motion.div
-            className="fixed inset-0 z-[70] flex items-end justify-center bg-ink-950/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            className="fixed inset-0 z-[70] flex items-stretch justify-center bg-[#07152d]/70 p-0 backdrop-blur-md"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -34,23 +34,23 @@ export function AgentProvisitLauncher() {
               role="dialog"
               aria-modal="true"
               aria-label="Agent Provisit"
-              className="flex h-[92dvh] max-h-[900px] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl border border-white/60 bg-white shadow-2xl sm:rounded-3xl"
-              initial={{ y: 32, opacity: 0, scale: 0.98 }}
+              className="flex h-[100dvh] w-full max-w-[1440px] flex-col overflow-hidden border-0 bg-[#f6f8fc] shadow-2xl sm:h-[96dvh] sm:rounded-[28px] sm:border sm:border-white/30"
+              initial={{ y: 18, opacity: 0, scale: 0.99 }}
               animate={{ y: 0, opacity: 1, scale: 1 }}
               exit={{ y: 24, opacity: 0, scale: 0.98 }}
               transition={{ duration: 0.2 }}
             >
-              <div className="flex items-center justify-between border-b border-ink-100 bg-white px-4 py-3">
+              <div className="relative flex items-center justify-between border-b border-slate-200/80 bg-white px-5 py-4 sm:px-7">
                 <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-royal-50 text-royal-700"><IconSparkles className="h-5 w-5" /></div>
+                  <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-[#173e91] to-[#3977dc] text-white shadow-lg shadow-blue-900/20"><IconSparkles className="h-5 w-5" /></div>
                   <div>
-                    <p className="text-sm font-extrabold text-ink-800">Agent Provisit</p>
-                    <p className="text-[11px] text-ink-400">Assistant intelligent de votre espace</p>
+                    <p className="text-base font-extrabold tracking-tight text-slate-900">Agent Provisit</p>
+                    <p className="text-xs text-slate-500">Votre copilote intelligent · sécurisé par vos droits Provisit</p>
                   </div>
                 </div>
                 <button type="button" onClick={() => setOpen(false)} className="rounded-xl p-2 text-ink-400 transition hover:bg-ink-50 hover:text-ink-700" aria-label="Fermer Agent Provisit"><IconX className="h-5 w-5" /></button>
               </div>
-              <div className="min-h-0 flex-1 overflow-hidden p-2 sm:p-3">
+              <div className="min-h-0 flex-1 overflow-hidden p-2 sm:p-5">
                 <AssistantChatVentes pagePath={location.pathname} />
               </div>
             </motion.section>
