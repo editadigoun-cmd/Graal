@@ -61,9 +61,10 @@ jobs:
           if jq -e '.authenticated == true and (.supplierResults | length > 0)' promo-all.json >/dev/null 2>&1; then
             jq '{supplier_count:(.supplierResults|length),suppliers:(.supplierResults|map({line,supplierName,productCount,productPages:(.productPages|length),productDetails:(.productDetails|length),error}))}' promo-all.json
             cp promo-all.json promo-auth-response.json
+            jq --arg run "$(jq -r '.checkpoint_run_id // empty' promo-all.json)" --arg count "$(jq -r '.checkpoint_count // 0' promo-all.json)" '. + {checkpoint_run_id:$run,checkpoint_count:($count|tonumber)}' promo-all.json > promo-all-staged.json
             store_code=$(curl --silent --show-error --output promo-store-result.json --write-out "%{http_code}" --max-time 60 --connect-timeout 15 \
               -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/store/promo/preview" \
-              -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" --data-binary @promo-all.json) || true
+              -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" --data-binary @promo-all-staged.json) || true
             echo "PROMO staging HTTP status: ${store_code:-no-response}"
             cat promo-store-result.json 2>/dev/null || true
           else
@@ -144,6 +145,7 @@ jobs:
             workers/grossiste-sync/response.json
             workers/grossiste-sync/promo-auth-response.json
             workers/grossiste-sync/promo-all.json
+            workers/grossiste-sync/promo-all-staged.json
             workers/grossiste-sync/promo-store-result.json
             workers/grossiste-sync/promo-response.json
             workers/grossiste-sync/promo-scripts.json
