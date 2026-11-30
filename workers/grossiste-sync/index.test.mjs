@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, { parseUbipharmRows, parseUbipharmStockRows } from "./index.mjs";
+import worker, { parseUbipharmRows, parseUbipharmStockRows, buildUbipharmSnapshotRows } from "./index.mjs";
 const env = { SYNC_TOKEN: "test-token" };
 const req = (path, method="GET", token=null) => new Request("https://sync.example"+path, { method, headers: token ? {authorization:"Bearer "+token} : {} });
 test("health endpoint reports UBIPHARM read-only extraction mode", async () => { const res=await worker.fetch(req("/health"),env); const data=await res.json(); assert.equal(res.status,200); assert.equal(data.mode,"read-only-portal-extraction"); assert.equal(data.provider,"ubipharm"); });
@@ -20,6 +20,27 @@ test("parses cumulative monthly sales rows from UBIPHARM stats table",()=>{
  const rows=parseUbipharmRows(payload);
  assert.equal(rows.length,2);
  assert.deepEqual(rows.map(r=>[r.code_externe,r.cumul_mois]),[["8036782",25],["8003191",31]]);
+});
+test("parses the M-1 column separately from current-month sales",()=>{
+ const payload={pages:[{tables:[{headers:["Produit","M-1","Vente mois"],rows:[["PROTON 20MG GEL B/14\\n8036782","125","3"]]}]}]};
+ const rows=parseUbipharmRows(payload);
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].cumul_mois,3);
+ assert.equal(rows[0].cumul_m1,125);
+});
+test("first-of-month capture stores M-1 as a previous-month cumulative checkpoint",()=>{
+ const rows=[{code_externe:"8036782",produit_source:"PROTON",cumul_mois:2,cumul_m1:125,raw_row:["PROTON","125","2"]}];
+ const records=buildUbipharmSnapshotRows(rows,"2026-12-01","2026-12-01");
+ assert.equal(records.length,2);
+ assert.equal(records[0].mois_reference,"2026-12-01");
+ assert.equal(records[1].mois_reference,"2026-11-01");
+ assert.equal(records[1].date_capture,"2026-12-01");
+ assert.equal(records[1].cumul_mois,125);
+ assert.equal(records[1].raw_row.rollover_column,"M-1");
+});
+test("non-first-day capture does not create a previous-month rollover row",()=>{
+ const rows=[{code_externe:"8036782",produit_source:"PROTON",cumul_mois:7,cumul_m1:125,raw_row:[]}];
+ assert.equal(buildUbipharmSnapshotRows(rows,"2026-12-02","2026-12-01").length,1);
 });
 test("ignores rows without product code or numeric cumulative value",()=>{
  const payload={pages:[{tables:[{headers:["Produit","Vente mois"],rows:[["A","4"],["B",""],["No code","2"]]}]}]};
