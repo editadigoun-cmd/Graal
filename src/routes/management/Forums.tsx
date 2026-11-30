@@ -21,7 +21,7 @@ export default function ManagementForums() {
   async function load() {
     setLoading(true)
     const [{ data: fs, error: fe }, { data: ps }] = await Promise.all([
-      supabase.from('conversations').select('id, nom, type, created_at, conversation_participants(profile_id)').in('type', ['GROUPE', 'FORUM']).order('created_at', { ascending: false }),
+      supabase.from('conversations').select('id, nom, type, created_at, conversation_participants(profile_id)').in('type', ['GROUPE', 'FORUM', 'EQUIPE', 'FORUM_MANAGER']).order('created_at', { ascending: false }),
       supabase.from('profiles').select('id, full_name, role, avatar_url, actif').eq('actif', true).order('full_name')
     ])
     if (fe) setError(fe.message)
@@ -80,7 +80,7 @@ export default function ManagementForums() {
   if (profile?.role !== 'admin') return <p className="text-sm text-ink-500">Accès réservé à l'administration.</p>
 
   return <div className="space-y-5">
-    <div><h1 className="text-xl font-bold text-ink-900">Gestion des forums</h1><p className="mt-1 text-sm text-ink-500">Créer des espaces de discussion et gérer leurs membres.</p></div>
+    <div><h1 className="text-xl font-bold text-ink-900">Gestion des forums</h1><p className="mt-1 text-sm text-ink-500">Retrouver tous les forums et groupes de discussion, puis gérer leurs membres.</p></div>
     {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     <Card className="p-4">
       <form onSubmit={createForum} className="flex flex-col gap-3 sm:flex-row">
@@ -90,7 +90,7 @@ export default function ManagementForums() {
     </Card>
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
       <Card className="p-3">
-        <h2 className="px-2 pb-3 text-sm font-bold text-ink-800">Forums existants</h2>
+        <h2 className="px-2 pb-3 text-sm font-bold text-ink-800">Forums et groupes existants</h2>
         {loading ? <p className="p-3 text-sm text-ink-400">Chargement…</p> : forums.length === 0 ? <p className="p-3 text-sm text-ink-400">Aucun forum créé.</p> : forums.map(f => <button key={f.id} onClick={() => { setSelected(f.id); setNom(f.nom ?? '') }} className={`mb-1 flex w-full items-center justify-between rounded-xl p-3 text-left ${selected === f.id ? 'bg-royal-50 text-royal-700' : 'hover:bg-ink-50'}`}><span className="text-sm font-semibold">{f.nom || 'Forum sans nom'}</span><span className="text-xs text-ink-400">{f.conversation_participants?.length ?? 0} membres</span></button>)}
       </Card>
       <Card className="p-4">
