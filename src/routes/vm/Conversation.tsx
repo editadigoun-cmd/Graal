@@ -262,7 +262,7 @@ export default function Conversation() {
         (payload) => {
           const appel = payload.new as Appel
           setAppels((current) => current.map((a) => a.id === appel.id ? appel : a))
-          if (appel.statut === 'TERMINE' || appel.statut === 'ANNULE') setIncomingCall((current) => current?.id === appel.id ? null : current)
+          if (appel.statut === 'TERMINE' || appel.statut === 'ANNULE') setIncomingCall((current: Appel | null) => current?.id === appel.id ? null : current)
         })
       .subscribe()
 
