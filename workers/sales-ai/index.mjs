@@ -1406,7 +1406,7 @@ export default {
     if (url.pathname === "/health" && request.method === "GET") {
       return jsonResponse({ ok: true, model: MODEL, version: "v2-write-enabled" }, 200, cors);
     }
-    if (!["/api/chat", "/api/match-products", "/api/analyze-import"].includes(url.pathname) || request.method !== "POST") {
+    if (!["/api/chat", "/api/match-products", "/api/analyze-import", "/api/analyze-portfolio"].includes(url.pathname) || request.method !== "POST") {
       return jsonResponse({ error: "Route non trouvée." }, 404, cors);
     }
     let auth;
