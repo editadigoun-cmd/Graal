@@ -250,6 +250,16 @@ if(route==="/inspect/promo/authenticated"){
  const button=async(re,label)=>{const d=await timed(diagnostics(page),LIMIT.diagnostics,label+"_find");const b=d.buttons.find(x=>re.test((x.text||"")+" "+(x.value||"")));if(!b?.id)return false;const el=page.locator('[id="'+b.id+'"]').first();if(!(await el.count()))return false;await timed(el.evaluate(e=>e.click()),12000,label+"_click");await waitScreen(label);return true};
  const setField=async(selector,value,label)=>{const el=page.locator(selector).first();if(!(await timed(el.count(),8000,label+"_count")))return false;await timed(el.evaluate((e,v)=>{e.value=String(v);e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));},String(value)),8000,label+"_fill");return true};
  const pressEnter=async(label)=>await button(/entree|entrée/i,label);
+ const ensureSupplierList=async(label)=>{
+  const existing=page.locator("#f3_46_phl").first();
+  if(await timed(existing.count(),8000,label+"_existing_list"))return true;
+  const homeButton=page.locator('[id="4_btn"]').first();
+  if(await timed(homeButton.count(),8000,label+"_home_button")){
+   await timed(homeButton.evaluate(e=>e.click()),12000,label+"_open_list");
+   await waitScreen(label+"_open_list");
+  }else if(!(await button(/sélection.*autre fournisseur|autre fournisseur/i,label+"_open_list_fallback")))return false;
+  return Boolean(await timed(page.locator("#f3_46_phl").first().count(),8000,label+"_list_check"));
+ };
  const pages=[await timed(extractPage(page),LIMIT.diagnostics,"promo_home_extract")];
  const supplierOpen=page.locator('[id="4_btn"]').first();if(await timed(supplierOpen.count(),8000,"promo_open_supplier_list_count")){await timed(supplierOpen.evaluate(e=>e.click()),12000,"promo_open_supplier_list_click");await waitScreen("promo_open_supplier_list");}else if(!(await button(/sélection.*autre fournisseur|autre fournisseur/i,"promo_open_supplier_list")))await button(/selection.*autre fournisseur/i,"promo_open_supplier_list_alt");
  const supplierList=await snapshot("promo_supplier_list");
@@ -262,6 +272,7 @@ if(route==="/inspect/promo/authenticated"){
  const supplierResults=[];
  for(const line of uniqueSupplierLines){
   stage="promo_supplier_"+line;
+  if(!(await ensureSupplierList("promo_supplier_list_before_"+line))){const failure=await snapshot("promo_supplier_list_unavailable_"+line);supplierResults.push({line,error:"supplier_list_unavailable",diagnostics:failure.diagnostics,screenText:(failure.page.text||"").slice(0,1200)});break;}
   if(!(await setField("#f3_46_phl",line,"promo_supplier_select_"+line))){const failure=await snapshot("promo_supplier_select_failed_"+line);supplierResults.push({line,error:"supplier_selector_missing",diagnostics:failure.diagnostics,screenText:(failure.page.text||"").slice(0,1200)});break;}
   if(!(await pressEnter("promo_supplier_enter_"+line))){const failure=await snapshot("promo_supplier_enter_failed_"+line);supplierResults.push({line,error:"supplier_enter_button_missing",diagnostics:failure.diagnostics,screenText:(failure.page.text||"").slice(0,1200)});break;}
   const supplierScreen=await snapshot("promo_supplier_"+line);
