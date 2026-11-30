@@ -95,7 +95,62 @@ function MarkdownContent({ content }: { content: string }) {
   return <div className="text-sm text-ink-700">{blocks}</div>
 }
 
-function todayUTC() {
+
+async function readZipEntry(buffer: ArrayBuffer, wanted: string): Promise<string> {
+  const view = new DataView(buffer)
+  let end = -1
+  for (let i = view.byteLength - 22; i >= Math.max(0, view.byteLength - 65558); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { end = i; break }
+  }
+  if (end < 0) throw new Error('Fichier Excel invalide.')
+  const count = view.getUint16(end + 10, true)
+  const centralOffset = view.getUint32(end + 16, true)
+  let cursor = centralOffset
+  for (let i = 0; i < count; i++) {
+    if (view.getUint32(cursor, true) !== 0x02014b50) break
+    const method = view.getUint16(cursor + 10, true)
+    const compressedSize = view.getUint32(cursor + 20, true)
+    const nameLength = view.getUint16(cursor + 28, true)
+    const extraLength = view.getUint16(cursor + 30, true)
+    const commentLength = view.getUint16(cursor + 32, true)
+    const localOffset = view.getUint32(cursor + 42, true)
+    const name = new TextDecoder().decode(new Uint8Array(buffer, cursor + 46, nameLength))
+    if (name === wanted) {
+      const localName = view.getUint16(localOffset + 26, true)
+      const localExtra = view.getUint16(localOffset + 28, true)
+      const start = localOffset + 30 + localName + localExtra
+      const bytes = new Uint8Array(buffer, start, compressedSize)
+      if (method === 0) return new TextDecoder().decode(bytes)
+      if (method !== 8 || typeof DecompressionStream === 'undefined') throw new Error('Compression Excel non prise en charge par ce navigateur.')
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw' as CompressionFormat))
+      return await new Response(stream).text()
+    }
+    cursor += 46 + nameLength + extraLength + commentLength
+  }
+  throw new Error('Feuille Excel introuvable : ' + wanted)
+}
+async function parseExcelWorkbook(file: File): Promise<Record<string, string>[]> {
+  const buffer = await file.arrayBuffer()
+  const stringsXml = await readZipEntry(buffer, 'xl/sharedStrings.xml').catch(() => '')
+  const shared = stringsXml ? Array.from(new DOMParser().parseFromString(stringsXml, 'application/xml').getElementsByTagName('si')).map(si => Array.from(si.getElementsByTagName('t')).map(t => t.textContent || '').join('')) : []
+  const sheetXml = await readZipEntry(buffer, 'xl/worksheets/sheet1.xml')
+  const doc = new DOMParser().parseFromString(sheetXml, 'application/xml')
+  const rows = Array.from(doc.getElementsByTagName('row')).map(row => Array.from(row.getElementsByTagName('c')).map(cell => {
+    const value = cell.getElementsByTagName('v')[0]?.textContent || ''
+    return cell.getAttribute('t') === 's' ? (shared[Number(value)] || '') : value
+  }))
+  if (rows.length < 2) throw new Error('La première feuille doit contenir une ligne d’en-têtes et au moins une ligne de données.')
+  const headers = rows[0].map(h => h.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''))
+  const aliases: Record<string,string> = { nom:'nom', name:'nom', client:'nom', centre:'centre', etablissement:'centre', établissement:'centre', specialite:'specialite', specialite_medicale:'specialite', potentiel:'potentiel', secteur:'secteur', contacts:'contacts', telephone:'contacts', observations:'observations', remarque:'observations', jour_heure_habituel:'jour_heure_habituel', frequence:'frequence_visite_mensuelle', frequence_visite_mensuelle:'frequence_visite_mensuelle', actif:'actif' }
+  const mapped = headers.map(h => aliases[h] || h)
+  if (!mapped.includes('nom')) throw new Error('Colonne « nom » introuvable. Ajoute une colonne Nom ou Client.')
+  return rows.slice(1).filter(row => row.some(v => String(v).trim())).map(row => {
+    const item: Record<string,string> = {}
+    mapped.forEach((key, index) => { if (['nom','centre','specialite','potentiel','secteur','contacts','observations','jour_heure_habituel','frequence_visite_mensuelle','actif'].includes(key) && row[index] !== undefined && String(row[index]).trim() !== '') item[key] = String(row[index]).trim() })
+    return item
+  })
+}
+\nfunction todayUTC() {
   return new Date().toISOString().slice(0, 10)
 }
 
@@ -122,7 +177,7 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [usage, setUsage] = useState<{requests: number; reserved: number; actual: number} | null>(null)
-  const [usageLoading, setUsageLoading] = useState(false)
+  const [usageLoading, setUsageLoading] = useState(false)\n  const [importBusy, setImportBusy] = useState(false)\n  const [importId, setImportId] = useState('')\n  const [importPreview, setImportPreview] = useState<any>(null)\n  const [importNotice, setImportNotice] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -301,7 +356,36 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
     }
   }
 
-  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+
+  async function handlePortfolioFile(file?: File) {
+    if (!file || !session?.user?.id) return
+    setImportBusy(true); setImportNotice('Lecture du classeur…'); setImportPreview(null); setImportId('')
+    try {
+      if (!/\.xlsx$/i.test(file.name)) throw new Error('Pour le moment, sélectionne un classeur Excel .xlsx.')
+      const rows = await parseExcelWorkbook(file)
+      const { data: staged, error: stageError } = await db.rpc('agent_portfolio_stage_import', { p_file_name: file.name, p_rows: rows })
+      if (stageError) throw stageError
+      const id = staged?.import_id
+      if (!id) throw new Error('Import temporaire non créé.')
+      setImportId(id); setImportNotice('Génération de l’aperçu…')
+      const { data: preview, error: previewError } = await db.rpc('agent_portfolio_preview', { p_import_id: id })
+      if (previewError) throw previewError
+      setImportPreview(preview); setImportNotice('Aperçu prêt · aucune donnée n’a encore été modifiée.')
+    } catch (e: any) { setImportNotice(e?.message || 'Impossible de lire ce fichier.') }
+    finally { setImportBusy(false) }
+  }
+  async function applyPortfolioImport() {
+    if (!importId || importBusy) return
+    setImportBusy(true); setImportNotice('Application des modifications…')
+    try {
+      const { data, error: applyError } = await db.rpc('agent_portfolio_apply_import', { p_import_id: importId, p_confirm: true })
+      if (applyError) throw applyError
+      setImportNotice(data?.message || 'Modifications appliquées.')
+      setImportPreview(null); setImportId('')
+    } catch (e: any) { setImportNotice(e?.message || 'Échec de l’application.') }
+    finally { setImportBusy(false) }
+  }
+\n  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       sendMessage()
@@ -336,7 +420,27 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
         </div>
       </div>
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto bg-ink-50/30 p-3 sm:p-4">
+
+      <div className="shrink-0 border-b border-slate-200 bg-white px-3 py-3 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div><p className="text-xs font-bold text-slate-800">Gestion du portefeuille</p><p className="text-[11px] text-slate-400">Importer un classeur et vérifier les changements avant application</p></div>
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:border-blue-200 hover:bg-blue-50">
+            <IconPlus className="h-4 w-4 text-royal-600" /> {importBusy ? 'Traitement…' : 'Importer Excel'}
+            <input type="file" accept=".xlsx" className="hidden" disabled={importBusy} onChange={e => { void handlePortfolioFile(e.target.files?.[0]); e.currentTarget.value = '' }} />
+          </label>
+        </div>
+        {importNotice && <p className="mt-2 text-[11px] text-slate-500">{importNotice}</p>}
+        {importPreview && <div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/60 p-3">
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div><p className="text-lg font-extrabold text-slate-900">{importPreview.total ?? 0}</p><p className="text-[10px] text-slate-500">Lignes</p></div>
+            <div><p className="text-lg font-extrabold text-emerald-700">{importPreview.updates ?? 0}</p><p className="text-[10px] text-slate-500">Correspondances</p></div>
+            <div><p className="text-lg font-extrabold text-amber-600">{(importPreview.not_found ?? 0)+(importPreview.ambiguous ?? 0)}</p><p className="text-[10px] text-slate-500">À vérifier</p></div>
+          </div>
+          <p className="mt-2 text-[11px] text-slate-600">Seuls les clients identifiés sans ambiguïté seront modifiés. Les lignes sans correspondance seront ignorées ; aucune suppression ni création automatique.</p>
+          <button type="button" onClick={applyPortfolioImport} disabled={importBusy || !(importPreview.updates > 0) || importPreview.ambiguous > 0} className="mt-3 w-full rounded-xl bg-royal-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-royal-700 disabled:cursor-not-allowed disabled:opacity-40">{importBusy ? 'Veuillez patienter…' : 'Confirmer et appliquer les modifications'}</button>
+        </div>}
+      </div>
+\n      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto bg-ink-50/30 p-3 sm:p-4">
         {loadingMessages && <div className="flex items-center justify-center py-8 text-sm text-ink-400"><IconSparkles className="mr-2 h-4 w-4 animate-spin" />Chargement de la conversation…</div>}
         {!loadingMessages && messages.length === 0 && (
           <div className="mx-auto flex max-w-xl flex-col items-center py-4 text-center">
