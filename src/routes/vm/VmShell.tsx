@@ -1,4 +1,3 @@
-import { AgentProvisitLauncher } from '@/components/AgentProvisitLauncher'
 import { useEffect } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -76,7 +75,6 @@ export function VmShell() {
         </AnimatePresence>
       </div>
       <BottomNav />
-      <AgentProvisitLauncher />
     </div>
   )
 }
