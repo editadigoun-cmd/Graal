@@ -507,11 +507,11 @@ async function storePromoPreview(request,env){
  if(!suppliers.length)return json({status:"empty_preview",error:"No supplier results supplied."},400);
  const pages=[];let productCount=0,detailCount=0;const captureDate=String(payload.captureDate||payload.capturedAt||new Date().toISOString()).slice(0,10);
  for(const supplier of suppliers){
-  const listing=supplier.productPages?.[0]?.content?.text||"";
+  const listing=supplier.productPages?.map(p=>p.content?.text||"").join("\n")||"";
   const listingTables=supplier.productPages?.flatMap(p=>p.content?.tables||[])||[];
   const normalizePromoHeader=value=>String(value||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
   const parsePromoNumber=value=>{const raw=String(value??"").replace(/[\\s\\u00a0]/g,"").replace(",",".");if(!raw)return null;const n=Number(raw);return Number.isFinite(n)?n:null;};
-  const products=parsePromoProductRows(listing).map(p=>{
+  const products=[...new Map(parsePromoProductRows(listing).map(p=>[p.code,p])).values()].map(p=>{
    let stock=parsePromoNumber(p.values?.[0]),currentSales=null,currentSalesStatus="missing_listing_column",monthly={};
    for(const table of listingTables){
     const headers=(table.headers||[]).map(normalizePromoHeader);
