@@ -59,7 +59,6 @@ async function inspectPromoDirectLogin(env){
  const html=await initial.text();
  const cookieHeaders=initial.headers.getSetCookie?.()||[];
  const cookies=cookieHeaders.map(v=>v.split(";")[0]).filter(Boolean);
- const cookie=cookies.join("; ");
  const readParm=(name)=>{
   const patterns=[
    new RegExp("\\bparm\\s*\\.\\s*"+name+"\\s*=\\s*(?:'([^']*)'|\"([^\"]*)\"|([^;\\s]+))","i"),
@@ -83,7 +82,7 @@ async function inspectPromoDirectLogin(env){
   "origin":new URL(PROMO_PORTAL).origin,
   "referer":PROMO_PORTAL,
   "user-agent":userAgent,
-  ...(cookie?{cookie}:{})
+  ...(cookies.length?{cookie:cookies.join("; ")}:{})
  },body});
  const reply=await response.text();
  const readAssignment=(name)=>{
@@ -95,9 +94,41 @@ async function inspectPromoDirectLogin(env){
  const numericDay=day===null?null:Number(day),numericLimit=limit===null?null:Number(limit);
  const credentialsAccepted=val==="0";
  const passwordChangeRequired=credentialsAccepted&&numericDay!==null&&numericLimit!==null&&numericDay<=numericLimit;
+ const pwId=readAssignment("pw_id"),pwApkode=readAssignment("pw_apkode");
  const responseCookies=response.headers.getSetCookie?.()||[];
+ const cookieJar=[...cookies,...responseCookies.map(v=>v.split(";")[0]).filter(Boolean)];
+ const cookieMap=new Map(cookieJar.map(v=>{const p=v.indexOf("=");return p<0?[v,""]:[v.slice(0,p),v.slice(p+1)]}));
+ const sessionCookie=[...cookieMap].map(([k,v])=>k+"="+v).join("; ");
+ let landing=null;
+ if(response.ok&&credentialsAccepted&&!passwordChangeRequired&&pwId){
+  let parmweb=readParm("parmweb").replace(/[&]id[=]\\S+[&]/g,"&").replace(/[&]id[=]\\S+$/g,"");
+  if(parmweb==="&&")parmweb="";
+  const form=new URLSearchParams();
+  for(const item of parmweb.split("&").filter(Boolean)){
+   const p=item.indexOf("="),key=p<0?item:item.slice(0,p),raw=p<0?"":item.slice(p+1);
+   let value=raw;try{value=decodeURIComponent(raw)}catch{try{value=unescape(raw)}catch{}}
+   form.append(key,value);
+  }
+  if(![...form.keys()].includes("id"))form.append("id",pwId);
+  if(![...form.keys()].includes("appli"))form.append("appli",pwApkode||"");
+  const landingResponse=await fetch(PROMO_PORTAL,{method:"POST",redirect:"follow",headers:{
+   "accept":"text/html,application/xhtml+xml,*/*;q=0.8",
+   "content-type":"application/x-www-form-urlencoded;charset=utf-8",
+   "origin":new URL(PROMO_PORTAL).origin,
+   "referer":PROMO_PORTAL,
+   "user-agent":userAgent,
+   ...(sessionCookie?{cookie:sessionCookie}:{})
+  },body:form.toString()});
+  const landingHtml=await landingResponse.text();
+  const title=(landingHtml.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i)||[])[1]?.replace(/<[^>]+>/g," ").trim()||"";
+  const visibleText=landingHtml.replace(/<script\\b[\\s\\S]*?<\\/script>/gi," ").replace(/<style\\b[\\s\\S]*?<\\/style>/gi," ").replace(/<[^>]+>/g," ").replace(/&nbsp;|&#160;/gi," ").replace(/&amp;/gi,"&").replace(/&lt;/gi,"<").replace(/&gt;/gi,">").replace(/\\s+/g," ").trim();
+  const tableCount=(landingHtml.match(/<table\\b/gi)||[]).length;
+  const formCount=(landingHtml.match(/<form\\b/gi)||[]).length;
+  const linkCount=(landingHtml.match(/<a\\b/gi)||[]).length;
+  landing={httpStatus:landingResponse.status,finalUrl:landingResponse.url||PROMO_PORTAL,title,tableCount,formCount,linkCount,textLength:visibleText.length,textExcerpt:visibleText.slice(0,1800),looksLikeLogin:/name1|name2|password|mot de passe/i.test(visibleText.slice(0,900))};
+ }
  return{
-  provider:"promo",status:"direct_login_probe",
+  provider:"promo",status:"direct_http_authentication",
   initialHttpStatus:initial.status,loginHttpStatus:response.status,
   contentType:response.headers.get("content-type"),
   responseLength:reply.length,
@@ -105,11 +136,11 @@ async function inspectPromoDirectLogin(env){
   requestEncoding:"application/x-www-form-urlencoded;charset=utf-8",
   portalParametersDetected:{phlcgi:Boolean(phlcgi),apkode:Boolean(apkode),parmweb:Boolean(readParm("parmweb"))},
   responseAssignments:[...new Set(assigned)],
-  authenticationResult:!response.ok?"http_error":val==="1"?"rejected":credentialsAccepted?(passwordChangeRequired?"password_change_required":"accepted"): "undetermined",
+  authenticationResult:!response.ok?"http_error":val==="1"?"rejected":credentialsAccepted?(passwordChangeRequired?"password_change_required":"accepted"):"undetermined",
   dayValue:day,expiryLimit:limit,
-  sessionIdReturned:Boolean(readAssignment("pw_id")),
-  applicationCodeReturned:Boolean(readAssignment("pw_apkode")),
-  sessionCookieNames:[...new Set([...cookieHeaders,...responseCookies].map(v=>v.split("=")[0]).filter(Boolean))],
+  sessionIdReturned:Boolean(pwId),applicationCodeReturned:Boolean(pwApkode),
+  sessionCookieNames:[...cookieMap.keys()],
+  landing,
   responseLooksLikeHtml:/<html|<!doctype/i.test(reply),
   responseLooksLikeError:/invalid|incorrect|error|erreur|password|mot de passe/i.test(reply.slice(0,1200))
  };
