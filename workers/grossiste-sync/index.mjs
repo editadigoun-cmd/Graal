@@ -120,11 +120,11 @@ async function inspectPromoDirectLogin(env){
    ...(sessionCookie?{cookie:sessionCookie}:{})
   },body:form.toString()});
   const landingHtml=await landingResponse.text();
-  const title=(landingHtml.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i)||[])[1]?.replace(/<[^>]+>/g," ").trim()||"";
-  const visibleText=landingHtml.replace(/<script\\b[\\s\\S]*?<\\/script>/gi," ").replace(/<style\\b[\\s\\S]*?<\\/style>/gi," ").replace(/<[^>]+>/g," ").replace(/&nbsp;|&#160;/gi," ").replace(/&amp;/gi,"&").replace(/&lt;/gi,"<").replace(/&gt;/gi,">").replace(/\\s+/g," ").trim();
-  const tableCount=(landingHtml.match(/<table\\b/gi)||[]).length;
-  const formCount=(landingHtml.match(/<form\\b/gi)||[]).length;
-  const linkCount=(landingHtml.match(/<a\\b/gi)||[]).length;
+  const title=(landingHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i)||[])[1]?.replace(/<[^>]+>/g," ").trim()||"";
+  const visibleText=landingHtml.replace(/<script\b[\s\S]*?<\/script>/gi," ").replace(/<style\b[\s\S]*?<\/style>/gi," ").replace(/<[^>]+>/g," ").replace(/&nbsp;|&#160;/gi," ").replace(/&amp;/gi,"&").replace(/&lt;/gi,"<").replace(/&gt;/gi,">").replace(/\s+/g," ").trim();
+  const tableCount=(landingHtml.match(/<table\b/gi)||[]).length;
+  const formCount=(landingHtml.match(/<form\b/gi)||[]).length;
+  const linkCount=(landingHtml.match(/<a\b/gi)||[]).length;
   landing={httpStatus:landingResponse.status,finalUrl:landingResponse.url||PROMO_PORTAL,title,tableCount,formCount,linkCount,textLength:visibleText.length,textExcerpt:visibleText.slice(0,1800),looksLikeLogin:/name1|name2|password|mot de passe/i.test(visibleText.slice(0,900))};
  }
  return{
