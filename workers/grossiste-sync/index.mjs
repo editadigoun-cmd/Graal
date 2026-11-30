@@ -262,10 +262,10 @@ if(route==="/inspect/promo/authenticated"){
  const supplierResults=[];
  for(const line of uniqueSupplierLines){
   stage="promo_supplier_"+line;
-  if(!(await setField("#f3_46_phl",line,"promo_supplier_select_"+line)))break;
-  if(!(await pressEnter("promo_supplier_enter_"+line)))break;
+  if(!(await setField("#f3_46_phl",line,"promo_supplier_select_"+line))){const failure=await snapshot("promo_supplier_select_failed_"+line);supplierResults.push({line,error:"supplier_selector_missing",diagnostics:failure.diagnostics,screenText:(failure.page.text||"").slice(0,1200)});break;}
+  if(!(await pressEnter("promo_supplier_enter_"+line))){const failure=await snapshot("promo_supplier_enter_failed_"+line);supplierResults.push({line,error:"supplier_enter_button_missing",diagnostics:failure.diagnostics,screenText:(failure.page.text||"").slice(0,1200)});break;}
   const supplierScreen=await snapshot("promo_supplier_"+line);
-  const supplierName=(supplierScreen.page.text||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean).slice(0,8).join(" ").slice(0,180);
+  const supplierTextLines=(supplierScreen.page.text||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);const supplierCodeIndex=supplierTextLines.findIndex(x=>/^\d{3,5}$/.test(x));const supplierName=(supplierCodeIndex>=0?supplierTextLines[supplierCodeIndex+1]:supplierTextLines.slice(0,8).join(" ")).slice(0,180);
   const direct=supplierScreen.diagnostics.buttons.find(b=>/visualisation/i.test(b.text||""));
   if(!direct?.id){supplierResults.push({line,supplierName,supplierPage:supplierScreen.page,error:"direct_product_view_button_missing"});await button(/exit/i,"promo_supplier_exit_"+line);continue;}
   await timed(page.locator('[id="'+direct.id+'"]').first().evaluate(e=>e.click()),12000,"promo_supplier_view_"+line);
@@ -296,7 +296,7 @@ if(route==="/inspect/promo/authenticated"){
    if(pageNo===100)break;
   }
   supplierResults.push({line,supplierName,supplierPage:supplierScreen.page,productPages,productDetails,productCount:productDetails.length});
-  await button(/exit/i,"promo_product_list_exit_"+line);await button(/retour/i,"promo_supplier_return_"+line);
+  await button(/retour/i,"promo_product_list_back_to_supplier_"+line);await button(/exit/i,"promo_supplier_back_to_list_"+line);
  }
  const networkResponses=await getPromoNetworkResponses();
  const summary={supplierCount:supplierResults.length,productListPages:supplierResults.reduce((n,s)=>n+(s.productPages?.length||0),0),productDetails:supplierResults.reduce((n,s)=>n+(s.productDetails?.length||0),0),supplierLinesDetected:uniqueSupplierLines};
@@ -421,7 +421,7 @@ function parsePromoProductRows(text){
  for(let i=0;i<lines.length-3;i++){
   if(!/^\d{1,3}$/.test(lines[i])||!/^\d{13}$/.test(lines[i+1]))continue;
   const index=Number(lines[i]),code=lines[i+1],designation=lines[i+2];const values=[];let j=i+3;
-  while(j<lines.length&&/^\d+$/.test(lines[j])){values.push(lines[j]);j++;}
+  while(j<lines.length&&!( /^\d{1,3}$/.test(lines[j])&&/^\d{13}$/.test(lines[j+1]||"") )&&/^\d+$/.test(lines[j])){values.push(lines[j]);j++;}
   if(designation&&values.length)rows.push({index,code,designation,values});
  }
  return rows;
@@ -438,7 +438,7 @@ async function storePromoPreview(request,env){
   const normalizePromoHeader=value=>String(value||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
   const parsePromoNumber=value=>{const raw=String(value??"").replace(/[\\s\\u00a0]/g,"").replace(",",".");if(!raw)return null;const n=Number(raw);return Number.isFinite(n)?n:null;};
   const products=parsePromoProductRows(listing).map(p=>{
-   let stock=null,currentSales=null,currentSalesStatus="missing_listing_column",monthly={};
+   let stock=parsePromoNumber(p.values?.[0]),currentSales=null,currentSalesStatus="missing_listing_column",monthly={};
    for(const table of listingTables){
     const headers=(table.headers||[]).map(normalizePromoHeader);
     const stockIndex=headers.findIndex(h=>h==="total stock"||h==="stock total");
@@ -484,10 +484,10 @@ async function storePromoPreview(request,env){
    const aiMap=aiColumnMaps.get(String(d.gtin||""));
    const listingProduct=products.find(p=>String(p.code)===String(d.gtin||""));
    const detailStock=stockRaw!==null?Number(stockRaw.replace(/\s/g,"")):null;
-   const trustedStock=aiMap?.stock_total?.value??listingProduct?.stock_total??detailStock;
+   const trustedStock=aiMap?.stock_total?.value??detailStock??listingProduct?.stock_total??null;
    const trustedMonth=aiMap?.current_month_sales?.value??listingProduct?.current_month_sales??null;
    const trustedOrders=aiMap?.open_orders_quantity?.value??(orderedQuantityFound?orderedQuantity:null);
-   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,detail_tables:d.detail?.tables||[],stock_total:trustedStock,current_month_sales:trustedMonth,current_month_sales_status:aiMap?.current_month_sales?"ai_verified_column_mapping":listingProduct?.current_month_sales_status||"needs_column_verification",stock_total_status:aiMap?.stock_total?"ai_verified_column_mapping":stockRaw!==null?"detail_stock_line":listingProduct?.stock_total!=null?"listing_stock_column":"needs_column_verification",open_orders_quantity:trustedOrders,open_orders_quantity_status:aiMap?.open_orders_quantity?"ai_verified_column_mapping":orderedQuantityFound?"summed_commanded_quantity":"commanded_quantity_column_not_found",open_order_quantity_rows:orderQuantityRows,ai_column_evidence:aiMap||null};
+   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,detail_tables:d.detail?.tables||[],stock_total:trustedStock,current_month_sales:trustedMonth,current_month_sales_status:aiMap?.current_month_sales?"ai_verified_column_mapping":listingProduct?.current_month_sales_status||"needs_column_verification",stock_total_status:aiMap?.stock_total?"ai_verified_column_mapping":stockRaw!==null?"detail_stock_line":listingProduct?.stock_total!=null?"listing_first_numeric_column":"needs_column_verification",open_orders_quantity:trustedOrders,open_orders_quantity_status:aiMap?.open_orders_quantity?"ai_verified_column_mapping":orderedQuantityFound?"summed_commanded_quantity":"commanded_quantity_column_not_found",open_order_quantity_rows:orderQuantityRows,ai_column_evidence:aiMap||null};
   });
   productCount+=products.length;detailCount+=details.length;
   pages.push({url:PROMO_PORTAL,title:supplier.supplierName||("PROMO fournisseur "+supplier.line),page_kind:"promo_supplier_products",provider:"promo",raw_text:products.map(p=>[p.index,p.code,p.designation,...p.values].join(" ")).join("\n"),supplier_line:supplier.line,supplier_name:supplier.supplierName||null,supplier_page_text:supplier.supplierPage?.text||"",listing_page_text:supplier.productPages?.map(p=>p.content?.text||"").join("\n--- PAGE ---\n")||"",listing_fields:supplier.productPages?.flatMap(p=>p.content?.formFields||[])||[],products,product_details:details,product_page_count:(supplier.productPages||[]).length,detail_count:details.length});
