@@ -39,7 +39,7 @@ export default function ManagementProfil() {
         .then(({ data }) => setEquipesSupervisees((data ?? []).map((d: any) => d.equipes?.nom).filter(Boolean)))
     }
     setPushSupported(isPushSupported())
-    isSubscribedToPush().then(setPushEnabled)
+    isSubscribedToPush(profile.id).then(setPushEnabled)
   }, [profile])
 
   async function togglePush() {
@@ -47,7 +47,7 @@ export default function ManagementProfil() {
     setPushBusy(true)
     setPushError('')
     if (pushEnabled) {
-      await unsubscribeFromPush()
+      await unsubscribeFromPush(profile.id)
       setPushEnabled(false)
     } else {
       const res = await subscribeToPush(profile.id)
