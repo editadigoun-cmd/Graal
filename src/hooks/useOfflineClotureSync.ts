@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
+import { compresserPhoto } from '@/lib/imageCompression'
 import { getPendingCloture, clearPendingCloture } from '@/lib/offlineCloture'
 import { useOnlineStatus } from './useOnlineStatus'
 
@@ -60,9 +61,9 @@ export function useOfflineClotureSync() {
         : [pending.photoType || blobs[0]?.type || 'image/jpeg']
       if (blobs.length === 0) return
       for (let i = 0; i < blobs.length; i++) {
-        const blob = blobs[i]
-        const type = types[i] || blob.type || 'image/jpeg'
-        const extension = type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : 'jpg'
+        const blob = await compresserPhoto(blobs[i])
+        const type = 'image/jpeg'
+        const extension = 'jpg'
         const batchId = pending.createdAt.replace(/[^0-9]/g, '').slice(0, 17) || 'pending'
         const path = `${uid}/${pending.jour}-${batchId}-${i + 1}.${extension}`
         const { error: uploadError } = await supabase.storage.from('fiches-papier')
