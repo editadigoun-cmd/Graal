@@ -206,10 +206,12 @@ export default function Conversation() {
   const [scheduleDate, setScheduleDate] = useState('')
   const [scheduleHeure, setScheduleHeure] = useState('')
   const [scheduleSaving, setScheduleSaving] = useState(false)
+  const [incomingCall, setIncomingCall] = useState<Appel | null>(null)
+  const [callingNow, setCallingNow] = useState(false)
   const [scheduleErreur, setScheduleErreur] = useState<string | null>(null)
 
   const peutProgrammer = profile?.role === 'admin'
-    || (profile?.role === 'superviseur' && convType === 'EQUIPE' && !!equipeId && supervisedIds.includes(equipeId))
+    || (profile?.role === 'superviseur' && (convType !== 'EQUIPE' || (!!equipeId && supervisedIds.includes(equipeId))))
   const peutVoirEnregistrements = profile?.role === 'admin' || profile?.role === 'superviseur'
 
   async function marquerLu(msgs: Message[]) {
@@ -249,6 +251,18 @@ export default function Conversation() {
           const message = payload.new as Message
           setMessages((m) => [...m, message])
           marquerLu([message])
+        })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'appels_programmes', filter: `conversation_id=eq.${conversationId}` },
+        (payload) => {
+          const appel = payload.new as Appel
+          setAppels((current) => current.some((a) => a.id === appel.id) ? current : [...current, appel])
+          if (appel.programme_par !== session?.user.id && dayjs(appel.date_heure).diff(dayjs(), 'minute') <= 2 && appel.statut !== 'ANNULE') setIncomingCall(appel)
+        })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'appels_programmes', filter: `conversation_id=eq.${conversationId}` },
+        (payload) => {
+          const appel = payload.new as Appel
+          setAppels((current) => current.map((a) => a.id === appel.id ? appel : a))
+          if (appel.statut === 'TERMINE' || appel.statut === 'ANNULE') setIncomingCall((current) => current?.id === appel.id ? null : current)
         })
       .subscribe()
 
@@ -296,6 +310,18 @@ export default function Conversation() {
     setShowSchedule(false)
     setScheduleTitre(''); setScheduleMotif(''); setScheduleDate(''); setScheduleHeure('')
     loadAppels()
+  }
+
+  async function appelerMaintenant() {
+    if (!conversationId || !session || !peutProgrammer || callingNow) return
+    setCallingNow(true); setErreur(null)
+    const { data, error } = await supabase.from('appels_programmes').insert({
+      conversation_id: conversationId, titre: 'Appel immédiat', motif: 'Appel lancé depuis le forum',
+      programme_par: session.user.id, date_heure: new Date().toISOString()
+    }).select('id').single()
+    setCallingNow(false)
+    if (error || !data?.id) { setErreur(error?.message ?? "Impossible de lancer l'appel."); return }
+    await rejoindre(data.id)
   }
 
   async function rejoindre(appelId: string) {
@@ -414,14 +440,14 @@ export default function Conversation() {
 
       {estGroupe && (
         <div className="border-b border-ink-100/60 bg-ink-50/60 px-4 py-3 space-y-2">
-          <div className="flex items-center justify-between">
-            <p className="flex items-center gap-1.5 text-xs font-bold text-ink-600"><IconPhone className="h-3.5 w-3.5" /> Appels programmés</p>
-            {peutProgrammer && (
-              <button onClick={() => setShowSchedule(true)} className="flex items-center gap-1 text-xs font-semibold text-royal-600">
-                <IconPlus className="h-3.5 w-3.5" /> Programmer
-              </button>
-            )}
+          <div className="flex items-center justify-between gap-2">
+            <p className="flex items-center gap-1.5 text-xs font-bold text-ink-600"><IconPhone className="h-3.5 w-3.5" /> Appels du forum</p>
+            {peutProgrammer && <div className="flex items-center gap-3">
+              <button onClick={appelerMaintenant} disabled={callingNow} className="flex items-center gap-1 text-xs font-bold text-emerald-600 disabled:opacity-50"><IconPhone className="h-3.5 w-3.5" /> {callingNow ? 'Lancement…' : 'Appeler maintenant'}</button>
+              <button onClick={() => setShowSchedule(true)} className="flex items-center gap-1 text-xs font-semibold text-royal-600"><IconPlus className="h-3.5 w-3.5" /> Programmer</button>
+            </div>}
           </div>
+          {incomingCall && <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2"><div className="min-w-0"><p className="text-xs font-bold text-emerald-800">Appel entrant</p><p className="text-[11px] text-emerald-700">{nomsParId[incomingCall.programme_par] ?? 'Un membre'} vous appelle</p></div><div className="flex gap-2"><button onClick={() => setIncomingCall(null)} className="rounded-lg px-2 py-1 text-xs text-ink-500">Ignorer</button><Button size="sm" onClick={() => { setIncomingCall(null); rejoindre(incomingCall.id) }}><IconPhone className="h-3 w-3" /> Répondre</Button></div></div>}
 
           {appels.filter((a) => a.statut === 'PROGRAMME' || a.statut === 'EN_COURS').length === 0 ? (
             <p className="text-[11px] text-ink-400">Aucun appel programmé.</p>
