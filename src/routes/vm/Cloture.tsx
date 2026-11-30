@@ -9,6 +9,7 @@ import { useVisitesDuJour } from '@/features/data/useVisitesDuJour'
 import { useOfflineClotureSync } from '@/hooks/useOfflineClotureSync'
 import { savePendingCloture, getPendingCloture, type MotifLocal } from '@/lib/offlineCloture'
 import { supabase } from '@/lib/supabase'
+import { compresserPhoto } from '@/lib/imageCompression'
 import { todayBenin, isoWeekMonday } from '@/lib/time'
 import type { Database } from '@/types/database'
 
@@ -141,10 +142,10 @@ export default function Cloture() {
 
     const paths: string[] = []
     for (let i = 0; i < photos.length; i++) {
-      const photo = photos[i]
-      const extension = photo.type.includes('png') ? 'png' : photo.type.includes('webp') ? 'webp' : 'jpg'
+      const photo = await compresserPhoto(photos[i])
+      const extension = 'jpg'
       const path = `${session.user.id}/${jour}-${Date.now()}-${i + 1}.${extension}`
-      const { error: uploadError } = await supabase.storage.from('fiches-papier').upload(path, photo, { contentType: photo.type })
+      const { error: uploadError } = await supabase.storage.from('fiches-papier').upload(path, photo, { contentType: photo.type || 'image/jpeg' })
       if (uploadError) {
         if (!navigator.onLine) {
           await savePendingCloture({ jour, photoBlobs: photos, photoTypes: photos.map((p) => p.type), latitude, longitude, motifsLocaux: Object.values(motifsLocaux), reports: reportsSelectionnes.map(([programme_ligne_id, jour_report]) => ({ programme_ligne_id, jour_report })), createdAt: new Date().toISOString() })
