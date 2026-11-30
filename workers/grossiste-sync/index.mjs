@@ -351,40 +351,82 @@ export function parseUbipharmRows(payload){
  const out=[];
  for(const pg of payload?.pages||[]){
   for(const table of pg.tables||[]){
-   const h=(table.headers||[]).map(x=>String(x).trim().toLowerCase());
+   const normalizeHeader=value=>String(value||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+   const h=(table.headers||[]).map(normalizeHeader);
    const productIdx=h.findIndex(x=>x==="produit");
-   const saleIdx=h.findIndex(x=>x==="vente mois");
+   const saleIdx=h.findIndex(x=>x==="vente mois"||x==="ventes mois");
+   const m1Idx=h.findIndex(x=>["m 1","m1","mois 1","m 1 mois"].includes(x));
    if(productIdx<0||saleIdx<0)continue;
    for(const row of table.rows||[]){
     const cell=String(row[productIdx]||"");
-    const code=(cell.match(/(?:^|\n)([0-9]{5,14})\s*$/)||cell.match(/([0-9]{5,14})\s*$/))?.[1];
-    const name=cell.replace(/\n[0-9]{5,14}\s*$/,"").trim();
-    const qty=Number(String(row[saleIdx]||"").replace(/\\s/g,"").replace(",","."));
-    if(code&&name&&Number.isFinite(qty)&&qty>=0)out.push({code_externe:code,produit_source:name,cumul_mois:qty,raw_row:row});
+    const code=(cell.match(/(?:^|\\n)([0-9]{5,14})\\s*$/)||cell.match(/([0-9]{5,14})\\s*$/))?.[1];
+    const name=cell.replace(/\\n[0-9]{5,14}\\s*$/,"").trim();
+    const number=i=>{if(i<0)return null;const raw=String(row[i]??"").replace(/[\\s\\u00a0]/g,"").replace(",",".");if(!raw)return null;const value=Number(raw);return Number.isFinite(value)&&value>=0?value:null;};
+    const qty=number(saleIdx);
+    if(code&&name&&qty!==null)out.push({code_externe:code,produit_source:name,cumul_mois:qty,cumul_m1:number(m1Idx),raw_row:row});
    }
   }
  }
  return out;
 }
+function previousMonthStart(date){
+ const value=new Date(date+"T12:00:00Z");
+ value.setUTCDate(1);
+ value.setUTCMonth(value.getUTCMonth()-1);
+ return value.toISOString().slice(0,10);
+}
+export function buildUbipharmSnapshotRows(rows,capturedDate,month){
+ const isFirstDay=capturedDate.slice(-2)==="01";
+ const previousMonth=isFirstDay?previousMonthStart(month):null;
+ return rows.flatMap(r=>{
+  const records=[{grossiste_id:UBIPHARM_ID,code_externe:r.code_externe,produit_source:r.produit_source,mois_reference:month,date_capture:capturedDate,cumul_mois:r.cumul_mois,raw_row:{row:r.raw_row}}];
+  if(isFirstDay&&r.cumul_m1!==null&&r.cumul_m1!==undefined&&Number.isFinite(Number(r.cumul_m1))){
+   records.push({grossiste_id:UBIPHARM_ID,code_externe:r.code_externe,produit_source:r.produit_source,mois_reference:previousMonth,date_capture:capturedDate,cumul_mois:Number(r.cumul_m1),raw_row:{row:r.raw_row,rollover_column:"M-1",rollover_capture:true}});
+  }
+  return records;
+ });
+}
 async function persistSnapshots(env,rows,capturedDate,month){
  if(!env.SUPABASE_URL||!env.SUPABASE_SERVICE_ROLE_KEY)throw new Error("supabase_secrets_missing");
  if(!rows.length)throw new Error("no_sales_rows_parsed");
- const url=env.SUPABASE_URL.replace(/\/$/,"")+"/rest/v1/grossiste_ventes_snapshots?on_conflict=grossiste_id,code_externe,mois_reference,date_capture";
- const body=rows.map(r=>({grossiste_id:UBIPHARM_ID,code_externe:r.code_externe,produit_source:r.produit_source,mois_reference:month,date_capture:capturedDate,cumul_mois:r.cumul_mois,raw_row:{row:r.raw_row}}));
+ const url=env.SUPABASE_URL.replace(/\\/$/,"")+"/rest/v1/grossiste_ventes_snapshots?on_conflict=grossiste_id,code_externe,mois_reference,date_capture";
+ const body=buildUbipharmSnapshotRows(rows,capturedDate,month);
  const res=await fetch(url,{method:"POST",headers:{apikey:env.SUPABASE_SERVICE_ROLE_KEY,authorization:"Bearer "+env.SUPABASE_SERVICE_ROLE_KEY,"content-type":"application/json",Prefer:"resolution=merge-duplicates,return=minimal"},body:JSON.stringify(body)});
  if(!res.ok)throw new Error("supabase_write_failed_"+res.status+"_"+(await res.text()).slice(0,250));
  return body.length;
 }
+async function dailyPromoCollection(env,capturedDate){
+ const base=env.WORKER_URL||"https://provisit-grossiste-sync.ccds22431.workers.dev";
+ const headers={authorization:"Bearer "+env.SYNC_TOKEN,"content-type":"application/json"};
+ const extraction=await fetch(base+"/inspect/promo/authenticated",{method:"POST",headers,body:"{}"});
+ if(!extraction.ok)throw new Error("promo_extract_http_"+extraction.status);
+ const payload=await extraction.json();
+ if(!payload.authenticated||!Array.isArray(payload.supplierResults)||!payload.supplierResults.length)throw new Error("promo_authentication_or_supplier_data_missing");
+ const staging=await fetch(base+"/store/promo/preview",{method:"POST",headers,body:JSON.stringify({...payload,captureDate:capturedDate,capturedAt:new Date().toISOString(),automatic_capture:true})});
+ if(!staging.ok)throw new Error("promo_staging_http_"+staging.status+"_"+(await staging.text()).slice(0,220));
+ const result=await staging.json();
+ console.log(JSON.stringify({event:"grossiste_daily_snapshot",provider:"promo",date_capture:capturedDate,suppliers:result.supplier_count,products:result.product_count,run_id:result.run_id,imported:false}));
+ return result;
+}
 async function dailyCollection(env){
  const date=beninDateParts();const month=monthStart(date);
  const base=env.WORKER_URL||"https://provisit-grossiste-sync.ccds22431.workers.dev";
- const res=await fetch(base+"/extract/ubipharm",{method:"POST",headers:{authorization:"Bearer "+env.SYNC_TOKEN,"content-type":"application/json"},body:"{}"});
- if(!res.ok)throw new Error("extract_http_"+res.status);
- const payload=await res.json();
- if(!payload.authenticated||payload.authenticationStatus!=="confirmed_by_session_check")throw new Error("authentication_not_confirmed");
- const rows=parseUbipharmRows(payload);
- const count=await persistSnapshots(env,rows,date,month);
- console.log(JSON.stringify({event:"grossiste_daily_snapshot",provider:"ubipharm",date_capture:date,month,rows_saved:count}));
+ const outcomes=[];
+ try{
+  const res=await fetch(base+"/extract/ubipharm",{method:"POST",headers:{authorization:"Bearer "+env.SYNC_TOKEN,"content-type":"application/json"},body:"{}"});
+  if(!res.ok)throw new Error("extract_http_"+res.status);
+  const payload=await res.json();
+  if(!payload.authenticated||payload.authenticationStatus!=="confirmed_by_session_check")throw new Error("authentication_not_confirmed");
+  const rows=parseUbipharmRows(payload);
+  const count=await persistSnapshots(env,rows,date,month);
+  outcomes.push({provider:"ubipharm",rows_saved:count});
+  console.log(JSON.stringify({event:"grossiste_daily_snapshot",provider:"ubipharm",date_capture:date,month,rows_saved:count}));
+ }catch(error){console.error(JSON.stringify({event:"grossiste_daily_sync_failed",provider:"ubipharm",date_capture:date,message:String(error)}));}
+ try{
+  const promo=await dailyPromoCollection(env,date);
+  outcomes.push({provider:"promo",run_id:promo.run_id,products:promo.product_count});
+ }catch(error){console.error(JSON.stringify({event:"grossiste_daily_sync_failed",provider:"promo",date_capture:date,message:String(error)}));}
+ if(!outcomes.length)throw new Error("all_grossiste_daily_collections_failed");
 }
 
 const MANUAL_GROSSISTE_ID="c7af99dc-93fd-4c93-a5d8-504ebcb4cba8";
@@ -518,7 +560,7 @@ async function storePromoPreview(request,env){
    const trustedStock=aiMap?.stock_total?.value??detailStock??listingProduct?.stock_total??null;
    const trustedMonth=aiMap?.current_month_sales?.value??listingProduct?.current_month_sales??null;
    const trustedOrders=aiMap?.open_orders_quantity?.value??(orderedQuantityFound?orderedQuantity:null);
-   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,detail_tables:d.detail?.tables||[],stock_total:trustedStock,current_month_sales:trustedMonth,current_month_sales_status:aiMap?.current_month_sales?"ai_verified_column_mapping":listingProduct?.current_month_sales_status||"needs_column_verification",stock_total_status:aiMap?.stock_total?"ai_verified_column_mapping":stockRaw!==null?"detail_stock_line":listingProduct?.stock_total!=null?"listing_first_numeric_column":"needs_column_verification",open_orders_quantity:trustedOrders,open_orders_quantity_status:aiMap?.open_orders_quantity?"ai_verified_column_mapping":orderedQuantityFound?"summed_commanded_quantity":"commanded_quantity_column_not_found",open_order_quantity_rows:orderQuantityRows,ai_column_evidence:aiMap||null};
+   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,detail_tables:d.detail?.tables||[],stock_total:trustedStock,current_month_sales:trustedMonth,current_month_sales_status:aiMap?.current_month_sales?"ai_verified_column_mapping":listingProduct?.current_month_sales_status||"needs_column_verification",m1_previous_month_sales:parsePromoNumber(listingProduct?.monthly_values?.["m 1"]??null),stock_total_status:aiMap?.stock_total?"ai_verified_column_mapping":stockRaw!==null?"detail_stock_line":listingProduct?.stock_total!=null?"listing_first_numeric_column":"needs_column_verification",open_orders_quantity:trustedOrders,open_orders_quantity_status:aiMap?.open_orders_quantity?"ai_verified_column_mapping":orderedQuantityFound?"summed_commanded_quantity":"commanded_quantity_column_not_found",open_order_quantity_rows:orderQuantityRows,ai_column_evidence:aiMap||null};
   });
   productCount+=products.length;detailCount+=details.length;
   pages.push({url:PROMO_PORTAL,title:supplier.supplierName||("PROMO fournisseur "+supplier.line),page_kind:"promo_supplier_products",provider:"promo",raw_text:products.map(p=>[p.index,p.code,p.designation,...p.values].join(" ")).join("\n"),supplier_line:supplier.line,supplier_name:supplier.supplierName||null,supplier_page_text:supplier.supplierPage?.text||"",listing_page_text:supplier.productPages?.map(p=>p.content?.text||"").join("\n--- PAGE ---\n")||"",listing_fields:supplier.productPages?.flatMap(p=>p.content?.formFields||[])||[],products,product_details:details,product_page_count:(supplier.productPages||[]).length,detail_count:details.length});
