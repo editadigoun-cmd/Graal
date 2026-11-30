@@ -7,6 +7,7 @@
 // tout en respectant le protocole Web Push standard (RFC 8030) et l'authentification VAPID
 // (RFC 8292, signée ici avec l'API WebCrypto native de Deno).
 import { createClient } from 'jsr:@supabase/supabase-js@2'
+import { importPKCS8, SignJWT } from 'npm:jose@5.9.6'
 
 function b64urlToBytes(b64url: string): Uint8Array {
   const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(b64url.length / 4) * 4, '=')
@@ -63,11 +64,47 @@ Deno.serve(async (req) => {
     const { data: configRows } = await admin.rpc('__get_push_config')
     const config = configRows?.[0]
     if (!config?.trigger_secret || config.trigger_secret !== secret) return new Response('unauthorized', { status: 401 })
-    if (!config.private_key_jwk) return new Response('vapid not configured', { status: 200 })
 
     const { notification_id } = await req.json()
-    const { data: notif } = await admin.from('notifications').select('profile_id').eq('id', notification_id).single()
+    const { data: notif } = await admin.from('notifications').select('profile_id, titre, corps, type, metadata').eq('id', notification_id).single()
     if (!notif) return new Response('ok', { status: 200 })
+
+    // Android natif : chaque notification en base est aussi transmise aux appareils FCM du destinataire.
+    const serviceAccountRaw = Deno.env.get('FIREBASE_SERVICE_ACCOUNT_JSON')
+    if (serviceAccountRaw) {
+      try {
+        const account = JSON.parse(serviceAccountRaw)
+        const privateKey = await importPKCS8(account.private_key, 'RS256')
+        const now = Math.floor(Date.now() / 1000)
+        const assertion = await new SignJWT({ scope: 'https://www.googleapis.com/auth/firebase.messaging' })
+          .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
+          .setIssuer(account.client_email).setSubject(account.client_email)
+          .setAudience('https://oauth2.googleapis.com/token').setIssuedAt(now).setExpirationTime(now + 3600).sign(privateKey)
+        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion })
+        })
+        const tokenData = await tokenRes.json()
+        if (tokenRes.ok && tokenData.access_token && account.project_id) {
+          const { data: devices } = await admin.from('push_devices').select('id, token').eq('profile_id', notif.profile_id)
+          for (const device of devices ?? []) {
+            const response = await fetch(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${tokenData.access_token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ message: {
+                token: device.token,
+                notification: { title: notif.titre || 'Provisit', body: notif.corps || 'Nouvelle notification' },
+                data: { type: String(notif.type || 'INFO'), notification_id: String(notification_id), ...(notif.metadata && typeof notif.metadata === 'object' ? Object.fromEntries(Object.entries(notif.metadata).filter(([k,v]) => typeof v === 'string')) : {}) },
+                android: { priority: 'high', notification: { channel_id: 'provisit-general' } }
+              } })
+            })
+            if (!response.ok) console.error('[send-push] FCM error', response.status, await response.text())
+          }
+        } else console.error('[send-push] Firebase OAuth failed', tokenData)
+      } catch (fcmError) { console.error('[send-push] FCM delivery failed', fcmError) }
+    }
+
+    if (!config.private_key_jwk) return new Response('FCM processed; VAPID not configured', { status: 200 })
 
     const { data: subs } = await admin.from('push_subscriptions').select('id, endpoint, p256dh, auth').eq('profile_id', notif.profile_id)
     if (!subs || subs.length === 0) return new Response('ok', { status: 200 })
