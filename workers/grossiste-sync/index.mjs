@@ -251,10 +251,10 @@ if(route==="/inspect/promo/authenticated"){
  const setField=async(selector,value,label)=>{const el=page.locator(selector+":visible").first();if(!(await timed(el.count(),8000,label+"_count")))return false;await timed(el.evaluate((e,v)=>{e.value=String(v);e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));},String(value)),8000,label+"_fill");return true};
  const pressEnter=async(label)=>await button(/entree|entrée/i,label);
  const ensureSupplierList=async(label)=>{
-  const ready=async()=>{const d=await timed(diagnostics(page),LIMIT.diagnostics,label+"_check");return /Choix\\s*N°\\s*de\\s*ligne/i.test(d.bodyTextExcerpt||"")&&d.buttons.some(b=>/entree|entrée/i.test((b.text||"")+" "+(b.value||"")));};
+  const ready=async()=>{const d=await timed(diagnostics(page),LIMIT.diagnostics,label+"_check");return /Choix\s*N°\s*de\s*ligne/i.test(d.bodyTextExcerpt||"")&&d.buttons.some(b=>/entree|entrée/i.test((b.text||"")+" "+(b.value||"")));};
   if(await ready())return true;
   const d=await timed(diagnostics(page),LIMIT.diagnostics,label+"_find_open");
-  const open=d.buttons.find(b=>/autre[\\s\\S]*fournisseur/i.test((b.text||"")+" "+(b.value||"")));
+  const open=d.buttons.find(b=>/autre[\s\S]*fournisseur/i.test((b.text||"")+" "+(b.value||"")));
   if(!open?.id)return false;
   await timed(page.locator('[id="'+open.id+'"]').first().evaluate(e=>e.click()),12000,label+"_open_click");
   await timed(page.waitForTimeout(1600),3000,label+"_open_wait");
