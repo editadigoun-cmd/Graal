@@ -1415,6 +1415,10 @@ export default {
     } catch (error) {
       return jsonResponse({ error: error?.message || "Authentification refusée." }, 401, cors);
     }
+    if (url.pathname === "/api/analyze-portfolio") {
+      if (!["admin", "superviseur"].includes(auth.profile.role)) return jsonResponse({ error: "Fonction réservée à un administrateur ou superviseur." }, 403, cors);
+      return analyzePortfolioWorkbook(request, env, auth, cors);
+    }
     if (url.pathname === "/api/match-products" || url.pathname === "/api/analyze-import") {
       if (auth.profile.role !== "admin") return jsonResponse({ error: "Fonction réservée à un administrateur." }, 403, cors);
       if (url.pathname === "/api/match-products") return matchProducts(request, env, auth, cors);
