@@ -129,26 +129,37 @@ async function readZipEntry(buffer: ArrayBuffer, wanted: string): Promise<string
   }
   throw new Error('Feuille Excel introuvable : ' + wanted)
 }
-async function parseExcelWorkbook(file: File): Promise<Record<string, string>[]> {
+async function parseExcelWorkbook(file: File): Promise<{ sheetName: string; rows: string[][] }> {
+  if (file.size > 12 * 1024 * 1024) throw new Error('Le classeur dépasse la limite de 12 Mo.')
   const buffer = await file.arrayBuffer()
   const stringsXml = await readZipEntry(buffer, 'xl/sharedStrings.xml').catch(() => '')
   const shared = stringsXml ? Array.from(new DOMParser().parseFromString(stringsXml, 'application/xml').getElementsByTagName('si')).map(si => Array.from(si.getElementsByTagName('t')).map(t => t.textContent || '').join('')) : []
   const sheetXml = await readZipEntry(buffer, 'xl/worksheets/sheet1.xml')
   const doc = new DOMParser().parseFromString(sheetXml, 'application/xml')
-  const rows = Array.from(doc.getElementsByTagName('row')).map(row => Array.from(row.getElementsByTagName('c')).map(cell => {
-    const value = cell.getElementsByTagName('v')[0]?.textContent || ''
-    return cell.getAttribute('t') === 's' ? (shared[Number(value)] || '') : value
-  }))
-  if (rows.length < 2) throw new Error('La première feuille doit contenir une ligne d’en-têtes et au moins une ligne de données.')
-  const headers = rows[0].map(h => h.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''))
-  const aliases: Record<string,string> = { nom:'nom', name:'nom', client:'nom', centre:'centre', etablissement:'centre', établissement:'centre', specialite:'specialite', specialite_medicale:'specialite', potentiel:'potentiel', secteur:'secteur', contacts:'contacts', telephone:'contacts', observations:'observations', remarque:'observations', jour_heure_habituel:'jour_heure_habituel', frequence:'frequence_visite_mensuelle', frequence_visite_mensuelle:'frequence_visite_mensuelle', actif:'actif' }
-  const mapped = headers.map(h => aliases[h] || h)
-  if (!mapped.includes('nom')) throw new Error('Colonne « nom » introuvable. Ajoute une colonne Nom ou Client.')
-  return rows.slice(1).filter(row => row.some(v => String(v).trim())).map(row => {
-    const item: Record<string,string> = {}
-    mapped.forEach((key, index) => { if (['nom','centre','specialite','potentiel','secteur','contacts','observations','jour_heure_habituel','frequence_visite_mensuelle','actif'].includes(key) && row[index] !== undefined && String(row[index]).trim() !== '') item[key] = String(row[index]).trim() })
-    return item
+  if (doc.getElementsByTagName('parsererror').length) throw new Error('La première feuille Excel est illisible.')
+  const columnIndex = (reference: string) => {
+    const letters = (reference.match(/[A-Z]+/i)?.[0] || 'A').toUpperCase()
+    let index = 0
+    for (const char of letters) index = index * 26 + char.charCodeAt(0) - 64
+    return index - 1
+  }
+  const rows = Array.from(doc.getElementsByTagName('row')).map(row => {
+    const values: string[] = []
+    Array.from(row.children).filter(cell => cell.tagName.endsWith('}c') || cell.tagName === 'c').forEach(cell => {
+      const index = columnIndex(cell.getAttribute('r') || 'A1')
+      const type = cell.getAttribute('t')
+      let value = ''
+      if (type === 'inlineStr') value = Array.from(cell.getElementsByTagName('t')).map(t => t.textContent || '').join('')
+      else {
+        const raw = cell.getElementsByTagName('v')[0]?.textContent || ''
+        value = type === 's' ? (shared[Number(raw)] || '') : raw
+      }
+      values[index] = value
+    })
+    return values
   })
+  if (!rows.length) throw new Error('Aucune ligne exploitable dans la première feuille.')
+  return { sheetName: 'Première feuille', rows }
 }
 
 function todayUTC() {
@@ -367,7 +378,32 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
     setImportBusy(true); setImportNotice('Lecture du classeur…'); setImportPreview(null); setImportId('')
     try {
       if (!/\.xlsx$/i.test(file.name)) throw new Error('Pour le moment, sélectionne un classeur Excel .xlsx.')
-      const rows = await parseExcelWorkbook(file)
+      const workbook = await parseExcelWorkbook(file)
+      const sample = workbook.rows.slice(0, 25).map(row => row.slice(0, 50).map(value => String(value ?? '').slice(0, 180)))
+      setImportNotice('L’IA analyse la structure du classeur…')
+      const analysisResponse = await fetch(AI_URL + '/api/analyze-portfolio', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + session.access_token, apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sheet_name: workbook.sheetName, rows: sample })
+      })
+      const analysis = await analysisResponse.json().catch(() => ({}))
+      if (!analysisResponse.ok) throw new Error(analysis?.error || 'L’analyse IA du classeur a échoué.')
+      if (analysis.needs_clarification || !Number.isInteger(analysis.mapping?.nom)) {
+        throw new Error('L’IA a lu le fichier, mais la colonne du nom du client reste ambiguë. ' + (analysis.explanation || 'Vérifie les intitulés de colonnes.'))
+      }
+      const headerIndex = Number(analysis.header_row) - 1
+      const mapping = analysis.mapping as Record<string, number>
+      const allowedFields = ['nom','centre','specialite','potentiel','secteur','contacts','observations','jour_heure_habituel','frequence_visite_mensuelle','actif']
+      const rows = workbook.rows.slice(headerIndex + 1).filter(row => row.some(value => String(value ?? '').trim())).map(row => {
+        const item: Record<string, string> = {}
+        allowedFields.forEach(field => {
+          const column = mapping[field]
+          if (Number.isInteger(column) && row[column] !== undefined && String(row[column]).trim() !== '') item[field] = String(row[column]).trim()
+        })
+        return item
+      }).filter(item => item.nom)
+      if (!rows.length) throw new Error('L’IA a identifié les colonnes, mais aucune ligne client exploitable n’a été trouvée.')
+      setImportNotice('Analyse IA terminée : ' + analysis.explanation + ' Préparation de ' + rows.length + ' lignes…')
       const { data: staged, error: stageError } = await db.rpc('agent_portfolio_stage_import', { p_file_name: file.name, p_rows: rows })
       if (stageError) throw stageError
       const id = staged?.import_id
@@ -375,7 +411,7 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
       setImportId(id); setImportNotice('Génération de l’aperçu…')
       const { data: preview, error: previewError } = await db.rpc('agent_portfolio_preview', { p_import_id: id })
       if (previewError) throw previewError
-      setImportPreview(preview); setImportNotice('Aperçu prêt · aucune donnée n’a encore été modifiée.')
+      setImportPreview(preview); setImportNotice('Analyse IA terminée · ' + rows.length + ' lignes lues · confiance ' + Math.round(Number(analysis.confidence || 0) * 100) + '% · aperçu prêt, aucune donnée modifiée.')
     } catch (e: any) { setImportNotice(e?.message || 'Impossible de lire ce fichier.') }
     finally { setImportBusy(false) }
   }
