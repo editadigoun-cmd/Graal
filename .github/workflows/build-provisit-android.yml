@@ -2,7 +2,7 @@ name: Build Provisit Android APK
 
 concurrency:
   group: provisit-android-build
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 on:
   workflow_dispatch:
@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VITE_SUPABASE_URL: https://bjwcsfdvucrwtlheivuu.supabase.co
-      VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_yw_ecNheum1JSgS56I4SSg_PKTuAuFK
+      VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_yw_ecNheum1JSgS56g_PKTuAuFK
       VITE_APP_TIMEZONE: Africa/Porto-Novo
     steps:
       - name: Checkout main
