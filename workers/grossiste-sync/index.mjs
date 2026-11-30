@@ -268,7 +268,12 @@ if(route==="/inspect/promo/authenticated"){
  const supplierRows=supplierText.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
  const supplierNumbers=[];
  for(let i=0;i<supplierRows.length-2;i++){if(/^\d{1,2}$/.test(supplierRows[i])&&supplierRows[i+1]&&!/^\d+$/.test(supplierRows[i+1])&&/^\d{3,5}$/.test(supplierRows[i+2]))supplierNumbers.push(Number(supplierRows[i]));}
- const requestedSupplier=Number(new URL(request.url).searchParams.get("supplier")||0);const uniqueSupplierLines=[...new Set(supplierNumbers)].sort((a,b)=>a-b).filter(n=>!requestedSupplier||n===requestedSupplier);
+ const requestUrl=new URL(request.url);
+ const requestedSupplier=Number(requestUrl.searchParams.get("supplier")||0);
+ const uniqueSupplierLines=[...new Set(supplierNumbers)].sort((a,b)=>a-b).filter(n=>!requestedSupplier||n===requestedSupplier);
+ if(requestUrl.searchParams.get("discover")==="1"){
+  return json({provider:"promo",status:"supplier_discovery",mode:"read-only",authenticated:true,source:PROMO_PORTAL,pages,supplierResults:[],summary:{supplierLinesDetected:[...new Set(supplierNumbers)].sort((a,b)=>a-b),supplierCount:new Set(supplierNumbers).size},reviewRequired:true,imported:false,elapsedMs:Date.now()-started});
+ }
  const supplierResults=[];
  for(const line of uniqueSupplierLines){
   stage="promo_supplier_"+line;
