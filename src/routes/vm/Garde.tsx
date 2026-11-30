@@ -7,6 +7,7 @@ import { IconChevronLeft, IconCamera, IconCheckCircle, IconMoon, IconPlus, IconM
 import { useAuth } from '@/features/auth/AuthProvider'
 import { useGeolocation } from '@/hooks/useGeolocation'
 import { supabase } from '@/lib/supabase'
+import { compresserPhoto } from '@/lib/imageCompression'
 import { todayBenin } from '@/lib/time'
 import { GeoHeader, FieldLabel, ErrorBanner, selectClass, MedicalFields, PharmacieFields } from '@/routes/vm/VisiteDetail'
 import type { Database } from '@/types/database'
@@ -299,8 +300,9 @@ function TerminerGarde({ onDone, onCancel }: { onDone: () => void; onCancel: () 
     try {
       const jour = todayBenin().format('YYYY-MM-DD')
       const paths: string[] = []
-      for (const [index, photo] of photos.entries()) {
-        const extension = photo.type.includes('png') ? 'png' : photo.type.includes('webp') ? 'webp' : 'jpg'
+      for (const [index, originalPhoto] of photos.entries()) {
+        const photo = await compresserPhoto(originalPhoto)
+        const extension = 'jpg'
         const path = session.user.id + '/garde-' + jour + '-' + Date.now() + '-' + (index + 1) + '.' + extension
         const { error: uploadError } = await supabase.storage.from('fiches-papier').upload(path, photo, { contentType: photo.type || 'image/jpeg' })
         if (uploadError) throw new Error('Envoi de la photo ' + (index + 1) + ' impossible : ' + uploadError.message)
