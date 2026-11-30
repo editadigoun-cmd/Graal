@@ -413,8 +413,8 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-royal-50 text-royal-700"><IconSparkles className="h-5 w-5" /></div>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-bold text-ink-800">Votre assistant</p>
-            <p className="truncate text-[11px] text-ink-400">Page active · accès sécurisé selon votre rôle</p>
+            <p className="truncate text-sm font-bold text-ink-800">Espace de conversation</p>
+            <p className="truncate text-[11px] text-ink-400">Agent Provisit · accès sécurisé selon votre rôle</p>
           </div>
         </div>
         <div className="mt-2.5 flex min-w-0 items-center gap-2">
@@ -463,7 +463,7 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
             <div key={m.id} className={m.role === 'user' ? 'flex justify-end' : 'flex justify-start'}>
               <div className={m.role === 'user' ? 'max-w-[88%] rounded-2xl rounded-br-md bg-royal-600 px-3.5 py-2.5 text-white shadow-sm' : 'max-w-[94%] rounded-2xl rounded-bl-md border border-ink-100 bg-white px-3.5 py-2.5 text-ink-700 shadow-sm'}>
                 {m.role === 'assistant' && <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-royal-600"><IconSparkles className="h-3 w-3" /> Assistant IA</div>}
-                {m.content ? <MarkdownContent content={m.content} /> : m.status && <div className="flex items-center gap-2 text-xs text-ink-400"><IconSparkles className="h-3.5 w-3.5 animate-spin" />{m.status}</div>}
+                {m.content ? (m.role === 'user' ? <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-white">{m.content}</div> : <MarkdownContent content={m.content} />) : m.status && <div className="flex items-center gap-2 text-xs text-ink-400"><IconSparkles className="h-3.5 w-3.5 animate-spin" />{m.status}</div>}
                 {m.role === 'assistant' && Array.isArray(m.metadata?.sources) && m.metadata.sources.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{m.metadata.sources.map((s: string) => <span key={s} className="rounded-full bg-ink-50 px-2 py-0.5 text-[10px] leading-relaxed text-ink-400">{sourceLabels[s] || s}</span>)}</div>}
               </div>
             </div>
