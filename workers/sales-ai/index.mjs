@@ -27,7 +27,7 @@ RÈGLES ABSOLUES :
 - Présente les périodes, unités et filtres utilisés. Utilise des tableaux courts et des pourcentages lisibles quand cela aide.
 - Pour consulter une page hors ventes, utilise l'outil inspect_module avec le module indiqué dans le contexte. Cet outil est en lecture seule et respecte les permissions Provisit.\n- Pour un superviseur, tu peux effectuer les opérations terrain explicitement demandées via les outils dédiés : soumettre son programme hebdomadaire ou une journée, créer un client dans son portefeuille et les portefeuilles des VM de ses équipes, demander une tournée et soumettre un rapport de tournée. Ces opérations sont limitées aux droits et périmètres validés par les fonctions Supabase.
 - Pour un administrateur, tu peux valider ou rejeter les programmes et décisions de tournée uniquement via les outils RPC prévus et après demande explicite.
-- Les autres modifications hors ventes ne sont pas activées. N'invente jamais une exécution et ne contourne jamais les règles métier ou RLS.`;
+- Pour modifier un client existant du portefeuille, utilise update_portfolio_client uniquement après avoir identifié sans ambiguïté son UUID et reçu une demande explicite. Si plusieurs clients correspondent, demande une précision. Ne prétends jamais modifier une affectation VM avec cet outil.\n- Les autres modifications hors ventes ne sont pas activées. N'invente jamais une exécution et ne contourne jamais les règles métier ou RLS.`;
 
 export const TOOLS = [
   {
@@ -218,6 +218,32 @@ export const TOOLS = [
           quantity: { type: "number", description: "Quantité >=0; 0 efface la vente" }
         },
         required: ["product_name", "wholesaler", "week_start", "quantity"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "update_portfolio_client",
+      description: "Modifie les informations d'un client existant du portefeuille. Réservé à l'administrateur ou au superviseur dans son périmètre. Utilise uniquement après identification certaine du client par UUID et demande explicite.",
+      parameters: {
+        type: "object",
+        properties: {
+          client_id: { type: "string", description: "UUID exact du client" },
+          changes: {
+            type: "object",
+            properties: {
+              nom: { type: "string" }, centre: { type: "string" }, specialite: { type: "string" },
+              potentiel: { type: "string", enum: ["GROS","MOYEN","FAIBLE"] },
+              categorie: { type: "string" }, secteur: { type: "string", enum: ["A","B"] },
+              jour_heure_habituel: { type: "string" }, contacts: { type: "string" },
+              observations: { type: "string" }, frequence_visite_mensuelle: { type: "integer" },
+              actif: { type: "boolean" }
+            },
+            additionalProperties: false
+          }
+        },
+        required: ["client_id","changes"]
       }
     }
   },
@@ -929,6 +955,24 @@ async function supervisorSubmitProgramDay(env,auth,args){
   const result=await callRpc(env,auth,"soumettre_jour_programme",{p_programme_id:id,p_jour:day});
   return {success:true,action:"submit_program_day",result,source_tables:["programme_jours_validation","programme_lignes"]};
 }
+async function updatePortfolioClient(env,auth,args){
+  requireRole(auth,["admin","superviseur"]);
+  const id=requireUuid(args.client_id,"Identifiant client");
+  const changes=args.changes && typeof args.changes==="object" && !Array.isArray(args.changes) ? args.changes : {};
+  const allowed=["nom","centre","specialite","potentiel","categorie","secteur","jour_heure_habituel","contacts","observations","frequence_visite_mensuelle","actif"];
+  const keys=Object.keys(changes);
+  if(!keys.length || keys.some(k=>!allowed.includes(k))) throw new Error("Champs de modification invalides.");
+  if(changes.nom!==undefined && (!String(changes.nom).trim() || String(changes.nom).length>180)) throw new Error("Nom du client invalide.");
+  if(changes.secteur!==undefined && !["A","B"].includes(String(changes.secteur).toUpperCase())) throw new Error("Secteur invalide.");
+  if(changes.potentiel!==undefined && !["GROS","MOYEN","FAIBLE"].includes(String(changes.potentiel).toUpperCase())) throw new Error("Potentiel invalide.");
+  if(changes.frequence_visite_mensuelle!==undefined && (!Number.isInteger(Number(changes.frequence_visite_mensuelle)) || Number(changes.frequence_visite_mensuelle)<0 || Number(changes.frequence_visite_mensuelle)>31)) throw new Error("Fréquence mensuelle invalide.");
+  const normalized={...changes};
+  if(normalized.secteur!==undefined) normalized.secteur=String(normalized.secteur).toUpperCase();
+  if(normalized.potentiel!==undefined) normalized.potentiel=String(normalized.potentiel).toUpperCase();
+  if(normalized.specialite!==undefined) normalized.specialite=String(normalized.specialite).toUpperCase();
+  const result=await callRpc(env,auth,"agent_provisit_update_client",{p_client_id:id,p_changes:normalized});
+  return {...result,action:"update_portfolio_client",source_tables:["clients"]};
+}
 async function supervisorCreateClient(env,auth,args){
   requireRole(auth,["superviseur"]);
   const name=String(args.nom||"").trim();
@@ -987,6 +1031,7 @@ export async function executeTool(env, auth, name, args) {
     throw new Error("Cette modification commerciale est réservée à un administrateur.");
   }
   switch (name) {
+    case "update_portfolio_client": return updatePortfolioClient(env,auth,args);
     case "supervisor_submit_program": return supervisorSubmitProgram(env,auth,args);
     case "supervisor_submit_program_day": return supervisorSubmitProgramDay(env,auth,args);
     case "supervisor_create_client": return supervisorCreateClient(env,auth,args);
