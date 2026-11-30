@@ -84,7 +84,6 @@ export default function ManagementNotifications() {
     setTestResult('')
     const { data, error } = await supabase.functions.invoke('send-fcm', {
       body: {
-        profile_id: profile.id,
         title: 'Provisit — notification de test',
         body: 'Félicitations ! Les notifications push de Provisit sont en cours de test.'
       }
