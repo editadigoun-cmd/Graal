@@ -54,42 +54,55 @@ function promoEncode(value){
 }
 async function inspectPromoDirectLogin(env){
  if(!env.PROMO_USERNAME||!env.PROMO_PASSWORD)return{provider:"promo",status:"credentials_missing"};
- const initial=await fetch(PROMO_PORTAL,{headers:{"accept":"text/html,*/*;q=0.8","user-agent":"Mozilla/5.0 ProvisitDataCollector/1.0"}});
+ const userAgent="Mozilla/5.0 ProvisitDataCollector/1.0";
+ const initial=await fetch(PROMO_PORTAL,{headers:{"accept":"text/html,*/*;q=0.8","user-agent":userAgent}});
+ const html=await initial.text();
  const cookieHeaders=initial.headers.getSetCookie?.()||[];
  const cookies=cookieHeaders.map(v=>v.split(";")[0]).filter(Boolean);
  const cookie=cookies.join("; ");
- const loginUrl=new URL("/cgiphl/pw_login.pgm",PROMO_PORTAL);
- const body=[
-  "function=1",
-  "name1="+promoEncode(env.PROMO_USERNAME),
-  "name2="+promoEncode(env.PROMO_PASSWORD),
-  "apkode="
- ].join("&");
- const response=await fetch(loginUrl,{method:"POST",headers:{
-  "accept":"*/*",
-  "content-type":"application/x-www-form-urlencoded;charset=utf-8",
-  "origin":new URL(PROMO_PORTAL).origin,
-  "referer":PROMO_PORTAL,
-  "user-agent":"Mozilla/5.0 ProvisitDataCollector/1.0",
-  ...(cookie?{cookie}:{})
- },body});
- const reply=await response.text();
- const read=(name)=>{
-  const match=reply.match(new RegExp("(?:^|[;\\s])"+name+"\\s*=\\s*(?:'([^']*)'|\"([^\"]*)\"|([^;\\s]+))","i"));
-  return match?(match[1]??match[2]??match[3]??""):null;
+ const readParm=(name)=>{
+  const patterns=[
+   new RegExp("\\bparm\\s*\\.\\s*"+name+"\\s*=\\s*(?:'([^']*)'|\"([^\"]*)\"|([^;\\s]+))","i"),
+   new RegExp("\\b"+name+"\\s*:\\s*(?:'([^']*)'|\"([^\"]*)\"|([^,}\\s]+))","i")
+  ];
+  for(const pattern of patterns){const m=html.match(pattern);if(m)return m[1]??m[2]??m[3]??"";}
+  return "";
  };
- const assigned=[...reply.matchAll(/\\b(val|day|limit|pw_id|pw_apkode|texterror)\\s*=/g)].map(m=>m[1]);
- const val=read("val"),day=read("day"),limit=read("limit");
+ const phlcgi=readParm("phlcgi")||"pw_login";
+ const apkode=readParm("apkode");
+ const loginUrl=new URL("/cgiphl/"+phlcgi+".pgm",PROMO_PORTAL);
+ loginUrl.searchParams.set("function","1");
+ loginUrl.searchParams.set("name1",decodeURIComponent(promoEncode(env.PROMO_USERNAME)));
+ loginUrl.searchParams.set("name2",decodeURIComponent(promoEncode(env.PROMO_PASSWORD)));
+ loginUrl.searchParams.set("apkode",apkode);
+ const response=await fetch(loginUrl,{method:"GET",headers:{
+  "accept":"*/*",
+  "referer":PROMO_PORTAL,
+  "user-agent":userAgent,
+  ...(cookie?{cookie}:{})
+ }});
+ const reply=await response.text();
+ const readAssignment=(name)=>{
+  const pattern=new RegExp("(?:^|[;\\r\\n])\\s*"+name+"\\s*=\\s*(?:'([^']*)'|\"([^\"]*)\"|([^;\\r\\n]+))","i");
+  const m=reply.match(pattern);return m?(m[1]??m[2]??m[3]??"").trim():null;
+ };
+ const assigned=[...reply.matchAll(/\\b(val|day|limit|pw_id|pw_apkode|texterror)\\s*=/gi)].map(m=>m[1].toLowerCase());
+ const val=readAssignment("val"),day=readAssignment("day"),limit=readAssignment("limit");
+ const numericDay=day===null?null:Number(day),numericLimit=limit===null?null:Number(limit);
+ const credentialsAccepted=val==="0";
+ const passwordChangeRequired=credentialsAccepted&&numericDay!==null&&numericLimit!==null&&numericDay<=numericLimit;
+ const responseCookies=response.headers.getSetCookie?.()||[];
  return{
   provider:"promo",status:"direct_login_probe",
   initialHttpStatus:initial.status,loginHttpStatus:response.status,
   contentType:response.headers.get("content-type"),
   responseLength:reply.length,
+  requestMethod:"GET",loginEndpoint:loginUrl.pathname,
+  portalParametersDetected:{phlcgi:Boolean(phlcgi),apkode:Boolean(apkode)},
   responseAssignments:[...new Set(assigned)],
-  authenticationResult:val==="1"?"rejected":val==="0"?"accepted": "undetermined",
+  authenticationResult:!response.ok?"http_error":val==="1"?"rejected":credentialsAccepted?(passwordChangeRequired?"password_change_required":"accepted"): "undetermined",
   dayValue:day,expiryLimit:limit,
-  sessionIdReturned:Boolean(read("pw_id")),
-  cookieNames:cookieHeaders.map(v=>v.split("=")[0]),
+  sessionCookieNames:[...new Set([...cookieHeaders,...responseCookies].map(v=>v.split("=")[0]).filter(Boolean))],
   responseLooksLikeHtml:/<html|<!doctype/i.test(reply),
   responseLooksLikeError:/invalid|incorrect|error|erreur|password|mot de passe/i.test(reply.slice(0,1200))
  };
