@@ -90,7 +90,7 @@ export default function ManagementNotifications() {
     })
     if (error) setTestResult(`Échec de l’envoi : ${error.message}`)
     else if (data?.sent > 0) setTestResult(`Firebase a accepté la notification pour Chadrac. Vérifie sa réception sur le téléphone.`)
-    else setTestResult(data?.message ?? '${data?.message ?? 'Aucun appareil Android enregistré pour Chadrac.'}')
+    else setTestResult(data?.message ?? 'Aucun appareil Android enregistré pour Chadrac.')
     setTestSending(false)
   }
 
