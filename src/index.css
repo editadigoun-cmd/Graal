@@ -152,3 +152,17 @@ html.dark { color-scheme: dark; }
 [data-observer-readonly="true"] td textarea {
   display: none !important;
 }
+
+[data-observer-readonly="true"]::before {
+  content: "ESPACE OBSERVATEUR · CONSULTATION UNIQUEMENT";
+  display: block;
+  margin-bottom: 1rem;
+  padding: .7rem .9rem;
+  border: 1px solid #bfdbfe;
+  border-radius: .8rem;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .06em;
+}
