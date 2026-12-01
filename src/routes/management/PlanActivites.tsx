@@ -10,6 +10,7 @@ import { useAuth } from '@/features/auth/AuthProvider'
 import { nowBenin } from '@/lib/time'
 import type { Database } from '@/types/database'
 import dayjs from 'dayjs'
+import DelaisSupplementaires from './DelaisSupplementaires'
 
 type Equipe = Database['public']['Tables']['equipes']['Row']
 type Plan = Database['public']['Tables']['plans_activites_mensuels']['Row'] & { statut?: 'BROUILLON' | 'SOUMIS' | 'VALIDE' | 'REFUSE' | 'ARCHIVE'; motif_rejet?: string | null; valide_at?: string | null; valide_par?: string | null; profiles?: { full_name: string } | null }
@@ -35,8 +36,10 @@ export default function ManagementPlanActivites() {
   const [formOpen, setFormOpen] = useState(false)
   const [clock, setClock] = useState(Date.now())
   const [motifs, setMotifs] = useState<Record<string, string>>({})
+  const [delaiSupplementaire, setDelaiSupplementaire] = useState<string | null>(null)
   useEffect(() => { const timer = window.setInterval(() => setClock(Date.now()), 1000); return () => window.clearInterval(timer) }, [])
-  const deadline = new Date(dayjs(mois).subtract(1, 'month').date(25).hour(23).minute(59).second(59).millisecond(0).format('YYYY-MM-DDTHH:mm:ss') + '+01:00')
+  const deadlineNormale = new Date(dayjs(mois).subtract(1, 'month').date(25).hour(23).minute(59).second(59).millisecond(0).format('YYYY-MM-DDTHH:mm:ss') + '+01:00')
+  const deadline = delaiSupplementaire && new Date(delaiSupplementaire).getTime() > clock ? new Date(delaiSupplementaire) : deadlineNormale
   const remaining = Math.max(0, deadline.getTime() - clock)
   const countdown = remaining > 0 ? `${Math.floor(remaining / 86400000)} j ${Math.floor(remaining % 86400000 / 3600000)} h ${Math.floor(remaining % 3600000 / 60000)} min ${Math.floor(remaining % 60000 / 1000)} s` : 'Délai dépassé'
   const late = clock > deadline.getTime()
@@ -46,15 +49,19 @@ export default function ManagementPlanActivites() {
   const isAdmin = profile?.role === 'admin'
 
   async function load() {
-    const [{ data: eq }, { data: pl }, se] = await Promise.all([
+    const [{ data: eq }, { data: pl }, se, delai] = await Promise.all([
       supabase.from('equipes').select('*').order('nom'),
       (supabase.from('plans_activites_mensuels' as any).select('*, profiles:profiles!plans_activites_mensuels_superviseur_id_fkey(full_name)').order('mois', { ascending: false }) as any),
       profile?.role === 'superviseur'
         ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id)
-        : Promise.resolve({ data: [] as { equipe_id: string }[] })
+        : Promise.resolve({ data: [] as { equipe_id: string }[] }),
+      profile?.role === 'superviseur'
+        ? (supabase.from('delais_supplementaires_mensuels' as any).select('nouvelle_limite').eq('type_plan', 'ACTIVITE').eq('superviseur_id', profile.id).eq('mois', mois).maybeSingle() as any)
+        : Promise.resolve({ data: null })
     ])
     setEquipes(eq ?? [])
     setPlans(pl ?? [])
+    setDelaiSupplementaire(delai.data?.nouvelle_limite ?? null)
     const fichiers = (pl ?? []).flatMap((p: Plan) => {
       const contenu = p.contenu as { fichiers?: { path: string }[] } | null
       return (contenu?.fichiers ?? []).map((f) => f.path)
@@ -194,6 +201,8 @@ export default function ManagementPlanActivites() {
           )}
         </div>
       )}
+
+      {isAdmin && <DelaisSupplementaires />}
 
       {!isAdmin && <Modal
         open={formOpen}
