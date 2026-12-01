@@ -145,3 +145,10 @@ html.dark { color-scheme: dark; }
 [data-observer-readonly="true"] button {
   display: none !important;
 }
+
+[data-observer-readonly="true"] td button,
+[data-observer-readonly="true"] td input,
+[data-observer-readonly="true"] td select,
+[data-observer-readonly="true"] td textarea {
+  display: none !important;
+}
