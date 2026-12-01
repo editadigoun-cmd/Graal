@@ -162,6 +162,36 @@ async function parseExcelWorkbook(file: File): Promise<{ sheetName: string; rows
   return { sheetName: 'Première feuille', rows }
 }
 
+
+async function extractDocumentText(file: File): Promise<string> {
+  if (file.size > 12 * 1024 * 1024) throw new Error('Le fichier dépasse la limite de 12 Mo.')
+  const ext = file.name.split('.').pop()?.toLowerCase()
+  if (ext === 'txt' || ext === 'csv' || ext === 'md' || ext === 'json') {
+    return (await file.text()).slice(0, 18000)
+  }
+  if (ext === 'docx') {
+    const xml = await readZipEntry(await file.arrayBuffer(), 'word/document.xml')
+    const text = xml.replace(/<w:tab\\b[^>]*\\/>/g, '\\t').replace(/<w:br\\b[^>]*\\/>/g, '\\n').replace(/<\\/w:p>/g, '\\n').replace(/<[^>]+>/g, ' ')
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    return text.replace(/[ \\t]+/g, ' ').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 18000)
+  }
+  if (ext === 'pdf') {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), useWorkerFetch: false, isEvalSupported: false }).promise
+    const pages: string[] = []
+    for (let pageNo = 1; pageNo <= Math.min(pdf.numPages, 80); pageNo++) {
+      const page = await pdf.getPage(pageNo)
+      const content = await page.getTextContent()
+      pages.push((content.items as Array<{ str?: string }>).map(item => item.str || '').join(' '))
+      if (pages.join(' ').length >= 18000) break
+    }
+    const text = pages.join('\\n\\n').trim().slice(0, 18000)
+    if (!text) throw new Error('Ce PDF ne contient pas de texte exploitable. Pour un document scanné, il faudra ajouter une lecture OCR.')
+    return text
+  }
+  throw new Error('Formats acceptés : PDF, DOCX, XLSX, CSV, TXT, MD et JSON.')
+}
+
 function todayUTC() {
   return new Date().toISOString().slice(0, 10)
 }
@@ -310,7 +340,7 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
     setStatus('Connexion à l’agent…')
     setMessages(prev => [...prev, { id: userId, role: 'user', content: (content || 'Analyse ce fichier') + (fileToProcess ? '\n\n📎 ' + fileToProcess.name : '') }, { id: assistantId, role: 'assistant', content: '', status: fileToProcess ? 'Lecture du fichier…' : 'Connexion à l’agent…' }])
     try {
-      if (fileToProcess) { await handlePortfolioFile(fileToProcess, content, assistantId); return }
+      if (fileToProcess) { await handleAttachedDocument(fileToProcess, content, assistantId); return }
       const response = await fetch(AI_URL + '/api/chat', {
         method: 'POST',
         headers: {
@@ -379,12 +409,39 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
   }
 
 
+  async function handleAttachedDocument(file: File, instruction = '', assistantId?: string) {
+    if (!session?.user?.id || !conversationId) return
+    const updateAssistant = (value: string, statusText = '') => { if (assistantId) setMessages(prev => prev.map(m => m.id === assistantId ? { ...m, content: value, status: statusText } : m)) }
+    try {
+      if (/\\.xlsx$/i.test(file.name)) { await handlePortfolioFile(file, instruction, assistantId); return }
+      updateAssistant('', 'Lecture du document…')
+      const extracted = await extractDocumentText(file)
+      if (!extracted.trim()) throw new Error('Aucun texte exploitable trouvé dans ce fichier.')
+      updateAssistant('', 'L’agent analyse le document…')
+      const response = await fetch(AI_URL + '/api/chat', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + session.access_token, apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversation_id: conversationId, message: (instruction || 'Analyse ce document et présente les points importants, les données clés, les incohérences et les recommandations utiles.') + '\\n\\n[Fichier joint : ' + file.name + ']', document_text: extracted, page_context: { path: pagePath, title: file.name, module: 'analyse_document' } })
+      })
+      if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(data?.error || 'L’analyse du document a échoué.') }
+      if (!response.body) throw new Error('Flux de réponse indisponible.')
+      const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = ''; let answer = ''; let streamError = ''
+      const dispatch = (frame: string) => { const parsed = parseSseFrame(frame); if (!parsed) return; if (parsed.event === 'status') updateAssistant('', String(parsed.payload?.message || 'Analyse en cours…')); else if (parsed.event === 'token') { answer += String(parsed.payload?.text || ''); updateAssistant(answer) } else if (parsed.event === 'error') streamError = String(parsed.payload?.message || 'L’analyse a échoué.') }
+      while (true) { const { done, value } = await reader.read(); if (done) break; buffer += decoder.decode(value, { stream: true }); let index; while ((index = buffer.indexOf('\\n\\n')) !== -1) { dispatch(buffer.slice(0, index)); buffer = buffer.slice(index + 2) } }
+      buffer += decoder.decode(); if (buffer.trim()) dispatch(buffer)
+      if (streamError) throw new Error(streamError)
+      if (!answer) throw new Error('L’agent n’a pas retourné de résultat.')
+      updateAssistant(answer)
+      await Promise.all([loadMessages(conversationId), loadUsage(), loadConversations()])
+    } catch (e: any) { const msg = e?.message || 'Impossible d’analyser ce document.'; updateAssistant(msg); setError(msg) }
+  }
+
   async function handlePortfolioFile(file?: File, instruction = '', assistantId?: string) {
     if (!file || !session?.user?.id) return
     const updateAssistant = (value: string, statusText = '') => { if (assistantId) setMessages(prev => prev.map(m => m.id === assistantId ? { ...m, content: value, status: statusText } : m)) }
     setImportBusy(true); setImportNotice('Lecture du classeur…'); setImportPreview(null); setImportId('')
     try {
-      if (!/\.xlsx$/i.test(file.name)) throw new Error('Pour le moment, sélectionne un classeur Excel .xlsx.')
+      if (!/\.xlsx$/i.test(file.name)) throw new Error('Sélectionne un fichier PDF, DOCX, XLSX, CSV, TXT, MD ou JSON.')
       const workbook = await parseExcelWorkbook(file)
       const sample = workbook.rows.slice(0, 25).map(row => row.slice(0, 50).map(value => String(value ?? '').slice(0, 180)))
       setImportNotice('')
@@ -488,7 +545,7 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
       <div className="shrink-0 border-t border-slate-200 bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         {attachedFile && <div className="mb-2 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"><span className="min-w-0 flex-1 truncate">📎 {attachedFile.name}</span><button type="button" onClick={() => setAttachedFile(null)} aria-label="Retirer le fichier">×</button></div>}
         <form onSubmit={e => { e.preventDefault(); sendMessage() }} className="flex items-end gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm focus-within:border-royal-300 focus-within:ring-2 focus-within:ring-royal-100">
-          <input ref={fileInputRef} type="file" accept=".xlsx" className="hidden" onChange={e => { setAttachedFile(e.target.files?.[0] || null); e.currentTarget.value = "" }} />
+          <input ref={fileInputRef} type="file" accept=".pdf,.docx,.xlsx,.csv,.txt,.md,.json" className="hidden" onChange={e => { setAttachedFile(e.target.files?.[0] || null); e.currentTarget.value = "" }} />
           <button type="button" onClick={() => fileInputRef.current?.click()} disabled={sending || importBusy} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100" aria-label="Joindre un fichier"><IconPlus className="h-5 w-5" /></button>
           <textarea ref={inputRef} value={message} onChange={e => setMessage(e.target.value)} onKeyDown={onKeyDown} disabled={sending} rows={1} placeholder="Écris un message…" className="max-h-32 min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2.5 text-sm text-slate-800 outline-none placeholder:text-slate-400" />
           <button type="submit" disabled={sending || (!message.trim() && !attachedFile)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-royal-600 text-white disabled:opacity-40" aria-label="Envoyer">{sending ? <IconSparkles className="h-5 w-5 animate-spin" /> : <IconSend className="h-4 w-4" />}</button>
