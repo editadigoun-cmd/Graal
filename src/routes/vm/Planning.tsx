@@ -539,7 +539,7 @@ export default function Planning() {
             <p className="text-sm font-extrabold tabular-nums text-sky-700">{lignes.filter((l) => l.jour === jourActif).length} client(s)</p>
           </div>
           <p className="mt-2 text-xs text-ink-600">
-            Les clients sont sélectionnés selon leur fréquence de visite. Maximum 5 clients du lundi au mercredi ; aucun quota GROS, MOYEN ou FAIBLE.
+            {estTilSud ? 'Les clients sont sélectionnés selon leur fréquence mensuelle. Du lundi au mercredi : 5 clients MOYENS maximum par jour. Ce plafond ne limite pas le nombre total de visites.' : 'Les clients sont sélectionnés selon leur fréquence de visite. Maximum 5 clients FAIBLES par jour du lundi au mercredi.'}
           </p>
         </Card>
       ) : (
