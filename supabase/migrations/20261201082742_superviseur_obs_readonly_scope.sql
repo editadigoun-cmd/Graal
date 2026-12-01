@@ -194,3 +194,12 @@ CREATE POLICY obs_storage_u ON storage.objects AS RESTRICTIVE
 FOR UPDATE TO authenticated USING (NOT public.is_superviseur_obs()) WITH CHECK (NOT public.is_superviseur_obs());
 CREATE POLICY obs_storage_d ON storage.objects AS RESTRICTIVE
 FOR DELETE TO authenticated USING (NOT public.is_superviseur_obs());
+
+
+ALTER POLICY activites_animation_select ON public.activites_animation
+USING (
+  is_admin()
+  OR superviseur_id = auth.uid()
+  OR is_vm_in_my_scope(vm_id)
+  OR (is_superviseur_obs() AND equipe_id IN (SELECT public.supervised_equipe_ids()))
+);
