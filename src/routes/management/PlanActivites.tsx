@@ -52,7 +52,7 @@ export default function ManagementPlanActivites() {
     const [{ data: eq }, { data: pl }, se, delai] = await Promise.all([
       supabase.from('equipes').select('*').order('nom'),
       (supabase.from('plans_activites_mensuels' as any).select('*, profiles:profiles!plans_activites_mensuels_superviseur_id_fkey(full_name)').order('mois', { ascending: false }) as any),
-      profile?.role === 'superviseur'
+      (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs')
         ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id)
         : Promise.resolve({ data: [] as { equipe_id: string }[] }),
       profile?.role === 'superviseur'
@@ -192,7 +192,7 @@ export default function ManagementPlanActivites() {
               <p className="text-sm font-bold text-ink-800">Plans d'action mensuels</p>
               <p className="mt-1 text-xs text-ink-400">{isAdmin ? 'Contrôlez les plans soumis et rendez votre décision.' : 'Soumettez le plan mensuel de votre équipe. Il sera appliqué uniquement après validation administrative.'}</p>
             </div>
-            {!isAdmin && <Button size="sm" icon={<IconPlus className="h-4 w-4" />} onClick={() => setFormOpen(true)}>
+            {profile?.role === 'superviseur' && <Button size="sm" icon={<IconPlus className="h-4 w-4" />} onClick={() => setFormOpen(true)}>
               Nouveau plan
             </Button>}
           </Card>
@@ -220,7 +220,7 @@ export default function ManagementPlanActivites() {
         <DelaisSupplementaires />
       </div>}
 
-      {!isAdmin && <Modal
+      {profile?.role === 'superviseur' && <Modal
         open={formOpen}
         onClose={() => setFormOpen(false)}
         title="Plan d'action mensuel"
