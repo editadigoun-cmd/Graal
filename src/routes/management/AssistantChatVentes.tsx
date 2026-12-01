@@ -172,9 +172,9 @@ async function extractDocumentText(file: File): Promise<string> {
   }
   if (ext === 'docx') {
     const xml = await readZipEntry(await file.arrayBuffer(), 'word/document.xml')
-    const text = xml.replace(/<w:tab\\b[^>]*\\/>/g, '\\t').replace(/<w:br\\b[^>]*\\/>/g, '\\n').replace(/<\\/w:p>/g, '\\n').replace(/<[^>]+>/g, ' ')
+    const text = xml.replace(/<w:tab\b[^>]*\/>/g, '\t').replace(/<w:br\b[^>]*\/>/g, '\n').replace(/<\/w:p>/g, '\n').replace(/<[^>]+>/g, ' ')
       .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
-    return text.replace(/[ \\t]+/g, ' ').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 18000)
+    return text.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 18000)
   }
   if (ext === 'pdf') {
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
