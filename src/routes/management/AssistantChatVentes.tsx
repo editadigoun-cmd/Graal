@@ -166,6 +166,7 @@ async function parseExcelWorkbook(file: File): Promise<{ sheetName: string; rows
 async function extractDocumentText(file: File): Promise<string> {
   if (file.size > 12 * 1024 * 1024) throw new Error('Le fichier dépasse la limite de 12 Mo.')
   const ext = file.name.split('.').pop()?.toLowerCase()
+  if (ext === 'xlsx') { const workbook = await parseExcelWorkbook(file); return workbook.rows.map(row => row.join(' | ')).join('\n').slice(0, 18000) }
   if (ext === 'txt' || ext === 'csv' || ext === 'md' || ext === 'json') {
     return (await file.text()).slice(0, 18000)
   }
@@ -413,7 +414,7 @@ export default function AssistantChatVentes({ pagePath = '/admin/pilotage-ventes
     if (!session?.user?.id || !conversationId) return
     const updateAssistant = (value: string, statusText = '') => { if (assistantId) setMessages(prev => prev.map(m => m.id === assistantId ? { ...m, content: value, status: statusText } : m)) }
     try {
-      if (/\\.xlsx$/i.test(file.name)) { await handlePortfolioFile(file, instruction, assistantId); return }
+      if (/\\.xlsx$/i.test(file.name) && /portefeuille|importer|mise à jour|mettre à jour/i.test(instruction)) { await handlePortfolioFile(file, instruction, assistantId); return }
       updateAssistant('', 'Lecture du document…')
       const extracted = await extractDocumentText(file)
       if (!extracted.trim()) throw new Error('Aucun texte exploitable trouvé dans ce fichier.')
