@@ -86,16 +86,16 @@ export default function ManagementDashboard() {
         supabase.from('equipes').select('id, nom').order('nom'),
         supabase.from('programmes_hebdomadaires').select('vm_id').eq('semaine_debut', semaineProchaine),
         supabase.from('anniversaires_collaborateurs').select('id, nom, date_anniversaire').order('date_anniversaire'),
-        profile?.role === 'superviseur'
+        (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs')
           ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id)
           : Promise.resolve({ data: [] as { equipe_id: string }[] })
       ])
 
       const supervisedIds = new Set((supervisorLinks ?? []).map((x) => x.equipe_id))
-      const visibleProfiles = profile?.role === 'superviseur'
+      const visibleProfiles = (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs')
         ? (profiles ?? []).filter((p) => p.equipe_id && supervisedIds.has(p.equipe_id))
         : (profiles ?? [])
-      const visibleEquipes = profile?.role === 'superviseur'
+      const visibleEquipes = (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs')
         ? (eq ?? []).filter((e) => supervisedIds.has(e.id))
         : (eq ?? [])
 
