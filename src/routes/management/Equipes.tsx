@@ -16,8 +16,8 @@ type Profile = Database['public']['Tables']['profiles']['Row']
 type Role = Database['public']['Enums']['user_role']
 type SuperviseurEquipe = Database['public']['Tables']['superviseur_equipes']['Row']
 
-const ROLE_LABEL: Record<Role, string> = { vm: 'Visiteur médical', superviseur: 'Superviseur', admin: 'Administrateur' }
-const ROLE_TONE: Record<Role, 'info' | 'success' | 'warning'> = { vm: 'info', superviseur: 'success', admin: 'warning' }
+const ROLE_LABEL: Record<Role, string> = { vm: 'Visiteur médical', superviseur: 'Superviseur', superviseur_obs: 'Superviseur OBS · Observateur', admin: 'Administrateur' }
+const ROLE_TONE: Record<Role, 'info' | 'success' | 'warning'> = { vm: 'info', superviseur: 'success', superviseur_obs: 'warning', admin: 'warning' }
 const EMPTY_FORM = { email: '', full_name: '', role: 'vm' as Role, secteur: 'A' as 'A' | 'B', equipe_id: '' }
 
 export default function ManagementEquipes() {
@@ -95,7 +95,7 @@ export default function ManagementEquipes() {
       setSavingMember(false)
       return
     }
-    if (memberEditing.role === 'superviseur' && memberForm.role !== 'superviseur') {
+    if (['superviseur', 'superviseur_obs'].includes(memberEditing.role) && !['superviseur', 'superviseur_obs'].includes(memberForm.role)) {
       const { error: removeError } = await supabase.from('superviseur_equipes').delete().eq('superviseur_id', memberEditing.id)
       if (removeError) setNotice({ type: 'error', text: removeError.message })
     }
@@ -166,7 +166,7 @@ export default function ManagementEquipes() {
   }, [profilesVisibles, search, equipeFilter, roleFilter])
   if (loading) return <div className="space-y-3"><Skeleton className="h-24" /><Skeleton className="h-64" /></div>
   const totalVm = profilesVisibles.filter((p) => p.role === 'vm').length
-  const totalSuperviseurs = profilesVisibles.filter((p) => p.role === 'superviseur').length
+  const totalSuperviseurs = profilesVisibles.filter((p) => p.role === 'superviseur' || p.role === 'superviseur_obs').length
 
   return (
     <div className="space-y-6 pb-8">
@@ -200,12 +200,12 @@ export default function ManagementEquipes() {
       <Modal open={!!memberEditing} onClose={() => setMemberEditing(null)} title="Modifier un membre" description="Modifiez le rattachement et les informations du compte.">
         <form onSubmit={enregistrerModification} className="space-y-4">
           <Field label="Nom complet"><input required value={memberForm.full_name} onChange={e => setMemberForm(f => ({ ...f, full_name: e.target.value }))} className="field" /></Field>
-          <Field label="Fonction"><select disabled={memberEditing?.id === session?.user.id} value={memberForm.role} onChange={e => setMemberForm(f => ({ ...f, role: e.target.value as Role, equipe_id: e.target.value === 'vm' ? f.equipe_id : '' }))} className="field"><option value="vm">Visiteur médical</option><option value="superviseur">Superviseur</option>{memberEditing?.role === 'admin' && <option value="admin">Administrateur</option>}</select></Field>
+          <Field label="Fonction"><select disabled={memberEditing?.id === session?.user.id} value={memberForm.role} onChange={e => setMemberForm(f => ({ ...f, role: e.target.value as Role, equipe_id: e.target.value === 'vm' ? f.equipe_id : '' }))} className="field"><option value="vm">Visiteur médical</option><option value="superviseur">Superviseur</option><option value="superviseur_obs">Superviseur OBS · Observateur</option>{memberEditing?.role === 'admin' && <option value="admin">Administrateur</option>}</select></Field>
           {memberForm.role === 'vm' && <>
             <Field label="Équipe"><select required value={memberForm.equipe_id} onChange={e => setMemberForm(f => ({ ...f, equipe_id: e.target.value }))} className="field"><option value="">Sélectionner une équipe…</option>{equipes.map(e => <option key={e.id} value={e.id}>{e.nom}</option>)}</select></Field>
             <Field label="Secteur"><select value={memberForm.secteur} onChange={e => setMemberForm(f => ({ ...f, secteur: e.target.value as 'A' | 'B' }))} className="field"><option value="A">Secteur A</option><option value="B">Secteur B</option></select></Field>
           </>}
-          {memberForm.role === 'superviseur' && <p className="rounded-xl bg-royal-50 px-3 py-2.5 text-xs text-royal-700">Après l'enregistrement, attribuez les équipes du superviseur directement dans la colonne « Équipe ».</p>}
+          {['superviseur', 'superviseur_obs'].includes(memberForm.role) && <p className="rounded-xl bg-royal-50 px-3 py-2.5 text-xs text-royal-700">Après l'enregistrement, attribuez les équipes de l’observateur directement dans la colonne « Équipe ».</p>}
           <div className="flex gap-2"><Button type="submit" loading={savingMember}>Enregistrer</Button><Button type="button" variant="ghost" onClick={() => setMemberEditing(null)}>Annuler</Button></div>
         </form>
       </Modal>
