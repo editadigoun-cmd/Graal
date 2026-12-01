@@ -77,7 +77,7 @@ export default function VadPlan() {
       setNotice('')
       const debutMois = dayjs(jour).startOf('month').format('YYYY-MM-DD')
       const finMois = dayjs(jour).add(1, 'month').startOf('month').format('YYYY-MM-DD')
-      if (profile?.role === 'admin') {
+      if (profile?.role === 'admin' || profile?.role === 'superviseur_obs') {
         const [{ data: monthly }, { data: quotas }] = await Promise.all([
           (supabase.from('vad_duo_journaliers' as any).select('*, supervisor:profiles!vad_duo_journaliers_superviseur_id_fkey(full_name)').eq('vm_id', vmId).gte('jour', debutMois).lt('jour', finMois).order('jour', { ascending: false }) as any),
           (supabase.from('vad_duo_quotas_mensuels' as any).select('id,superviseur_id,vm_id,jours,statut,supervisor:profiles!vad_duo_quotas_mensuels_superviseur_id_fkey(full_name)').eq('vm_id', vmId).eq('mois', debutMois).order('created_at') as any)
@@ -126,6 +126,7 @@ export default function VadPlan() {
 
   const selectedVm = vms.find(v => v.id === vmId)
   const isAdmin = profile?.role === 'admin'
+  const isObserver = profile?.role === 'superviseur_obs'
   const quota = approvedQuota
   const quotaCount = sessionsMois.filter(s => s.statut === 'PROGRAMME' || s.statut === 'TERMINE' || s.statut === 'EN_COURS').length
   const quotaLabel = 'Quota mensuel validé'
@@ -170,8 +171,8 @@ export default function VadPlan() {
 
   if (loading) return <div className="py-10 text-center text-sm text-ink-400">Chargement des VM…</div>
 
-  if (isAdmin) return <div className="space-y-5 pb-8">
-    <div><p className="text-[11px] font-bold uppercase tracking-[0.16em] text-royal-600">Consultation administrative</p><h1 className="mt-1 text-xl font-extrabold text-ink-800 font-display">Suivi des VAD</h1><p className="mt-1 text-sm text-ink-400">Consultation des quotas validés et des VAD réalisés par les superviseurs. L’administrateur ne démarre ni ne clôture de VAD.</p></div>
+  if (isAdmin || isObserver) return <div className="space-y-5 pb-8">
+    <div><p className="text-[11px] font-bold uppercase tracking-[0.16em] text-royal-600">Consultation en lecture seule</p><h1 className="mt-1 text-xl font-extrabold text-ink-800 font-display">Suivi des VAD</h1><p className="mt-1 text-sm text-ink-400">Consultation des quotas et des VAD réalisés par les équipes attribuées. Aucun VAD ne peut être démarré ou clôturé depuis cet espace.</p></div>
     <Card className="grid gap-3 sm:grid-cols-2">
       <label className="block text-xs font-semibold text-ink-500">Visiteur médical<select value={vmId} onChange={e => setVmId(e.target.value)} className="mt-1 w-full rounded-xl border border-ink-200 bg-white px-3 py-3 text-sm"><option value="">Sélectionner un VM…</option>{vms.map(v => <option key={v.id} value={v.id}>{v.full_name}</option>)}</select></label>
       <label className="block text-xs font-semibold text-ink-500">Mois consulté<input type="month" value={dayjs(jour).format('YYYY-MM')} onChange={e => e.target.value && setJour(e.target.value + '-01')} className="mt-1 w-full rounded-xl border border-ink-200 px-3 py-3 text-sm" /></label>
