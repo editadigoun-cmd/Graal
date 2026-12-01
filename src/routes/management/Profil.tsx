@@ -9,7 +9,7 @@ import { useAuth } from '@/features/auth/AuthProvider'
 import { supabase } from '@/lib/supabase'
 import { isPushSupported, isSubscribedToPush, subscribeToPush, unsubscribeFromPush } from '@/lib/pushNotifications'
 
-const ROLE_LABEL: Record<string, string> = { admin: 'Administrateur', superviseur: 'Superviseur', vm: 'Visiteur médical' }
+const ROLE_LABEL: Record<string, string> = { admin: 'Administrateur', superviseur: 'Superviseur', superviseur_obs: 'Superviseur OBS · Observateur', vm: 'Visiteur médical' }
 
 export default function ManagementProfil() {
   const { profile, session, refreshProfile, signOut } = useAuth()
@@ -34,7 +34,7 @@ export default function ManagementProfil() {
     if (!profile) return
     setFullName(profile.full_name)
     setPhone(profile.phone ?? '')
-    if (profile.role === 'superviseur') {
+    if (profile.role === 'superviseur' || profile.role === 'superviseur_obs') {
       supabase.from('superviseur_equipes').select('equipes(nom)').eq('superviseur_id', profile.id)
         .then(({ data }) => setEquipesSupervisees((data ?? []).map((d: any) => d.equipes?.nom).filter(Boolean)))
     }
