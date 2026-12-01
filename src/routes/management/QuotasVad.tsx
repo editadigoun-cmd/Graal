@@ -4,6 +4,7 @@ import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/features/auth/AuthProvider'
+import DelaisSupplementaires from './DelaisSupplementaires'
 
 type Vm = { id: string; full_name: string; equipe_id: string | null }
 type Quota = { id: string; superviseur_id: string; vm_id: string; mois: string; jours: number; statut: string; commentaire_superviseur: string | null; commentaire_admin: string | null; profiles?: { full_name: string } | null; vm?: { full_name: string } | null }
@@ -24,9 +25,11 @@ export default function QuotasVad() {
  const [loading,setLoading] = useState(true)
  const [saving,setSaving] = useState(false)
  const [notice,setNotice] = useState('')
+ const [delaiSupplementaire,setDelaiSupplementaire] = useState<string|null>(null)
  const [clock,setClock] = useState(Date.now())
  useEffect(()=>{const timer=window.setInterval(()=>setClock(Date.now()),1000);return()=>window.clearInterval(timer)},[])
- const deadline=new Date(dayjs(mois).subtract(1,'month').date(25).hour(23).minute(59).second(59).millisecond(0).format('YYYY-MM-DDTHH:mm:ss')+'+01:00')
+ const deadlineNormale=new Date(dayjs(mois).subtract(1,'month').date(25).hour(23).minute(59).second(59).millisecond(0).format('YYYY-MM-DDTHH:mm:ss')+'+01:00')
+ const deadline=delaiSupplementaire&&new Date(delaiSupplementaire).getTime()>clock?new Date(delaiSupplementaire):deadlineNormale
  const remaining=Math.max(0,deadline.getTime()-clock)
  const countdown=remaining>0?`${Math.floor(remaining/86400000)} j ${Math.floor(remaining%86400000/3600000)} h ${Math.floor(remaining%3600000/60000)} min ${Math.floor(remaining%60000/1000)} s`:'Délai dépassé'
  const late=clock>deadline.getTime()
@@ -34,12 +37,13 @@ export default function QuotasVad() {
  async function load() {
   if (!profile?.id) return
   setLoading(true)
-  const [{data: teams},{data: allVms},{data: quotas},{data: quotasActuels},{data: vadActuels}] = await Promise.all([
+  const [{data: teams},{data: allVms},{data: quotas},{data: quotasActuels},{data: vadActuels},{data: delai}] = await Promise.all([
    supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id',profile.id),
    supabase.from('profiles').select('id,full_name,equipe_id').eq('role','vm').eq('actif',true).order('full_name'),
    db.from('vad_duo_quotas_mensuels').select('*, profiles!vad_duo_quotas_mensuels_superviseur_id_fkey(full_name), vm:profiles!vad_duo_quotas_mensuels_vm_id_fkey(full_name)').eq('mois',mois).order('created_at'),
    profile.role==='admin' ? db.from('vad_duo_quotas_mensuels').select('*, profiles!vad_duo_quotas_mensuels_superviseur_id_fkey(full_name), vm:profiles!vad_duo_quotas_mensuels_vm_id_fkey(full_name)').eq('mois',moisActuel).order('created_at') : Promise.resolve({data:[]}),
-   profile.role==='admin' ? db.from('vad_duo_journaliers').select('id,superviseur_id,vm_id,jour,mode,statut,started_at,ended_at,supervisor:profiles!vad_duo_journaliers_superviseur_id_fkey(full_name),vm:profiles!vad_duo_journaliers_vm_id_fkey(full_name)').gte('jour',moisActuel).lt('jour',dayjs(moisActuel).add(1,'month').format('YYYY-MM-DD')).order('jour',{ascending:false}) : Promise.resolve({data:[]})
+   profile.role==='admin' ? db.from('vad_duo_journaliers').select('id,superviseur_id,vm_id,jour,mode,statut,started_at,ended_at,supervisor:profiles!vad_duo_journaliers_superviseur_id_fkey(full_name),vm:profiles!vad_duo_journaliers_vm_id_fkey(full_name)').gte('jour',moisActuel).lt('jour',dayjs(moisActuel).add(1,'month').format('YYYY-MM-DD')).order('jour',{ascending:false}) : Promise.resolve({data:[]}),
+   profile.role==='superviseur' ? db.from('delais_supplementaires_mensuels').select('nouvelle_limite').eq('type_plan','VAD').eq('superviseur_id',profile.id).eq('mois',mois).maybeSingle() : Promise.resolve({data:null})
   ])
   const teamIds=(teams??[]).map((x:any)=>x.equipe_id)
   const visible=(profile.role==='admin'?(allVms??[]):(allVms??[]).filter((v:any)=>v.equipe_id && teamIds.includes(v.equipe_id))) as Vm[]
@@ -48,6 +52,7 @@ export default function QuotasVad() {
   setRows(filtered)
   setCurrentRows((quotasActuels??[]) as Quota[])
   setSessionRows((vadActuels??[]) as SessionRow[])
+  setDelaiSupplementaire(delai?.nouvelle_limite ?? null)
   setValues(Object.fromEntries(filtered.map(q=>[q.vm_id,q.jours])))
   setLoading(false)
  }
@@ -81,8 +86,8 @@ export default function QuotasVad() {
  if(loading)return <div className="py-10 text-center text-sm text-ink-400">Chargement des quotas mensuels…</div>
  return <div className="space-y-5 pb-8">
   <div><p className="text-[11px] font-bold uppercase tracking-[0.16em] text-royal-600">Terrain · TIL</p><h1 className="mt-1 text-xl font-extrabold text-ink-800 font-display">Quotas mensuels VAD</h1><p className="mt-1 text-sm text-ink-400">Proposition du superviseur et validation administrative avant application.</p></div>
-  <Card className={`space-y-2 border ${late?'border-red-200 bg-red-50':'border-amber-100 bg-amber-50'}`}><p className="text-sm font-bold text-ink-800">Mois concerné : {dayjs(mois).format('MMMM YYYY')}</p><p className="text-xs text-ink-500">{isAdmin?'Examinez les propositions soumises par les superviseurs.':'Définissez les quotas VAD pour chaque VM, puis soumettez la proposition à l’administrateur.'}</p><p className="text-xs font-semibold">Échéance : 25 du mois précédent à 23h59 (Bénin)</p><p className="text-sm font-bold">{countdown}</p>{late&&!isAdmin&&<p className="text-xs text-red-700">Après l’échéance, seules les propositions refusées peuvent être corrigées et resoumises.</p>}</Card>
-  {isAdmin ? <div className="space-y-4">
+  <Card className={`space-y-2 border ${late?'border-red-200 bg-red-50':'border-amber-100 bg-amber-50'}`}><p className="text-sm font-bold text-ink-800">Mois concerné : {dayjs(mois).format('MMMM YYYY')}</p><p className="text-xs text-ink-500">{isAdmin?'Examinez les propositions soumises par les superviseurs.':'Définissez les quotas VAD pour chaque VM, puis soumettez la proposition à l’administrateur.'}</p><p className="text-xs font-semibold">{delaiSupplementaire && deadline.getTime()>deadlineNormale.getTime()?'Dérogation administrative : échéance prolongée':'Échéance normale : 25 du mois précédent à 21h00 (Bénin)'}</p><p className="text-sm font-bold">{countdown}</p>{late&&!isAdmin&&<p className="text-xs text-red-700">Après l’échéance, seules les propositions refusées peuvent être corrigées et resoumises.</p>}</Card>
+  {isAdmin ? <div className="space-y-4"><DelaisSupplementaires />
    <Card className="space-y-3">
     <div><p className="text-sm font-bold text-ink-800">Suivi VAD du mois en cours · {dayjs(moisActuel).format('MMMM YYYY')}</p><p className="text-xs text-ink-400">Consultation uniquement : quotas validés, VAD programmés, en cours et terminés par superviseur et par VM.</p></div>
     {currentRows.length===0?<p className="text-xs text-ink-400">Aucun quota mensuel enregistré pour ce mois.</p>:currentRows.map(q=>{const related=sessionRows.filter(s=>s.superviseur_id===q.superviseur_id&&s.vm_id===q.vm_id);const done=related.filter(s=>s.statut==='TERMINE').length;const active=related.filter(s=>s.statut==='EN_COURS').length;const planned=related.filter(s=>s.statut==='PROGRAMME').length;return <div key={q.id} className="rounded-xl border border-ink-100 p-3"><div className="flex items-start justify-between gap-3"><div><p className="text-sm font-bold text-ink-800">{q.vm?.full_name??q.vm_id}</p><p className="text-xs text-ink-400">{q.profiles?.full_name??'Superviseur'} · {statusLabel(q.statut)}</p></div><strong className="text-base text-royal-700">{q.statut==='VALIDE'?q.jours:'—'} <span className="text-xs font-normal text-ink-400">jour(s) validés</span></strong></div><p className="mt-2 text-xs text-ink-600">{planned} programmé(s) · {active} en cours · {done} terminé(s)</p></div>})}
