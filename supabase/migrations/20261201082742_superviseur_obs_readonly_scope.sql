@@ -47,7 +47,7 @@ ALTER POLICY profiles_select ON public.profiles
 USING (
   id = auth.uid()
   OR is_admin()
-  OR role = ANY (ARRAY['superviseur'::public.user_role, 'admin'::public.user_role])
+  OR ((NOT is_superviseur_obs()) AND role = ANY (ARRAY['superviseur'::public.user_role, 'admin'::public.user_role]))
   OR (
     (is_superviseur() OR is_superviseur_obs())
     AND equipe_id IN (SELECT supervised_equipe_ids())
