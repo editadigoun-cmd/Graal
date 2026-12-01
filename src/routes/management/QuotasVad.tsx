@@ -28,7 +28,7 @@ export default function QuotasVad() {
  const [delaiSupplementaire,setDelaiSupplementaire] = useState<string|null>(null)
  const [clock,setClock] = useState(Date.now())
  useEffect(()=>{const timer=window.setInterval(()=>setClock(Date.now()),1000);return()=>window.clearInterval(timer)},[])
- const deadlineNormale=new Date(dayjs(mois).subtract(1,'month').date(25).hour(23).minute(59).second(59).millisecond(0).format('YYYY-MM-DDTHH:mm:ss')+'+01:00')
+ const deadlineNormale=new Date(dayjs(mois).subtract(1,'month').date(25).hour(21).minute(0).second(0).millisecond(0).format('YYYY-MM-DDTHH:mm:ss')+'+01:00')
  const deadline=delaiSupplementaire&&new Date(delaiSupplementaire).getTime()>clock?new Date(delaiSupplementaire):deadlineNormale
  const remaining=Math.max(0,deadline.getTime()-clock)
  const countdown=remaining>0?`${Math.floor(remaining/86400000)} j ${Math.floor(remaining%86400000/3600000)} h ${Math.floor(remaining%3600000/60000)} min ${Math.floor(remaining%60000/1000)} s`:'Délai dépassé'
