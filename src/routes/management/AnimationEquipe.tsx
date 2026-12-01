@@ -49,7 +49,7 @@ export default function ManagementAnimationEquipe() {
       supabase.from('profiles').select('*').eq('role', 'vm').order('full_name'),
       supabase.from('activites_animation').select('*, profiles!activites_animation_vm_id_fkey(full_name)')
         .order('jour', { ascending: false }).limit(30),
-      profile?.role === 'superviseur'
+      (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs')
         ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id)
         : Promise.resolve({ data: [] as { equipe_id: string }[] })
     ])
