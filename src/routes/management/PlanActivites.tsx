@@ -288,7 +288,7 @@ export default function ManagementPlanActivites() {
         <p className="text-sm font-bold text-ink-600 mb-3">{isAdmin ? 'État des plans par équipe' : 'État de vos plans par équipe'}</p>
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {equipesVisibles.map((eq) => {
-            const soumisPourMois = plans.filter((p) => p.equipe_id === eq.id && (!isAdmin || p.mois === mois))
+            const soumisPourMois = plans.filter((p) => p.equipe_id === eq.id && p.mois === mois)
             const dernier = soumisPourMois[0]
             return (
               <Card key={eq.id} className="flex items-center justify-between">
