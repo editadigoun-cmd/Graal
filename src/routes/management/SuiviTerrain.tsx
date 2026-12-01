@@ -207,6 +207,16 @@ export default function SuiviTerrain() {
     }, {})).sort((a, b) => b[1] - a[1])
   }
 
+  const jourIndex: Record<string, number> = { LUNDI: 0, MARDI: 1, MERCREDI: 2, JEUDI: 3, VENDREDI: 4 }
+  const dateInitialeLigne = (ligne: Ligne) => {
+    const index = ligne.jour ? jourIndex[ligne.jour.toUpperCase()] : undefined
+    return index === undefined ? ligne.date_visite : dayjs(ligne.semaine_debut).add(index, 'day').format('YYYY-MM-DD')
+  }
+  const reportsSemaine = lignesSemaine.filter((ligne) => ligne.reportee && ligne.date_report)
+  const reportsSortantsJour = reportsSemaine.filter((ligne) => dateInitialeLigne(ligne) === date)
+  const reportsEntrantsJour = reportsSemaine.filter((ligne) => ligne.date_report === date && dateInitialeLigne(ligne) !== date)
+  const lignesInitialesJour = lignesSemaine.filter((ligne) => dateInitialeLigne(ligne) === date)
+
   const pointsTrajet: PointTrajet[] = [
     ...[...visites].filter((v) => Number.isFinite(v.latitude) && Number.isFinite(v.longitude) && v.latitude !== 0 && v.longitude !== 0).sort((a, b) => a.horodatage.localeCompare(b.horodatage)).map((v) => ({
       id: v.id, lat: v.latitude, lng: v.longitude,
@@ -378,10 +388,59 @@ export default function SuiviTerrain() {
                     </div>
                   )}
                 </Card>
+                {reportsSemaine.length > 0 && (
+                  <Card className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-bold text-ink-800">Historique des reports de la semaine</p>
+                      <Badge tone="warning">{reportsSemaine.length} report{reportsSemaine.length > 1 ? 's' : ''}</Badge>
+                    </div>
+                    {reportsSemaine.map((ligne) => (
+                      <div key={ligne.programme_ligne_id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-ink-50 px-3 py-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-ink-700">{ligne.client_nom}</p>
+                          <p className="text-[11px] text-ink-500">Du {dayjs(dateInitialeLigne(ligne)).format('dddd D MMMM')} au {dayjs(ligne.date_report!).format('dddd D MMMM')}</p>
+                        </div>
+                        <Badge tone={ligne.statut_reel === 'REALISEE' ? 'success' : 'warning'}>{ligne.statut_reel === 'REALISEE' ? 'Réalisée' : ligne.statut_reel === 'NON_FAITE' ? 'Non faite' : 'À réaliser'}</Badge>
+                      </div>
+                    ))}
+                  </Card>
+                )}
               </div>
               )}
               {activeTab !== 'semaine' && activeTab !== 'visites' && (
               <div className="space-y-3">
+                {(reportsSortantsJour.length > 0 || reportsEntrantsJour.length > 0) && (
+                  <Card className="space-y-3 border-amber-200 bg-amber-50/50">
+                    <div>
+                      <p className="text-sm font-bold text-ink-800">Reports de visites — {dayjs(date).format('dddd D MMMM YYYY')}</p>
+                      <p className="mt-1 text-xs text-ink-500">Programme initial : {lignesInitialesJour.length} · Reports vers d'autres jours : {reportsSortantsJour.length} · Reports reçus : {reportsEntrantsJour.length}</p>
+                    </div>
+                    {reportsSortantsJour.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-bold text-amber-800">Visites reportées depuis cette journée</p>
+                        {Object.entries(reportsSortantsJour.reduce<Record<string, Ligne[]>>((acc, ligne) => {
+                          const destination = ligne.date_report!
+                          ;(acc[destination] ??= []).push(ligne)
+                          return acc
+                        }, {})).sort(([a], [b]) => a.localeCompare(b)).map(([destination, items]) => (
+                          <div key={destination} className="rounded-lg border border-amber-100 bg-white p-2.5">
+                            <p className="text-xs font-semibold text-ink-700">{items.length} visite{items.length > 1 ? 's' : ''} reportée{items.length > 1 ? 's' : ''} au {dayjs(destination).format('dddd D MMMM')}</p>
+                            <p className="mt-1 text-xs text-ink-500">{items.map((item) => item.client_nom).join(' · ')}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {reportsEntrantsJour.length > 0 && (
+                      <div className="space-y-1">
+                        <p className="text-xs font-bold text-royal-800">Visites reçues d'autres journées</p>
+                        {reportsEntrantsJour.map((ligne) => (
+                          <p key={ligne.programme_ligne_id} className="text-xs text-ink-600">{ligne.client_nom} · reportée du {dayjs(dateInitialeLigne(ligne)).format('dddd D MMMM')}</p>
+                        ))}
+                      </div>
+                    )}
+                    <p className="border-t border-amber-200 pt-2 text-xs font-semibold text-ink-700">Charge à réaliser aujourd'hui : {total} visite{total > 1 ? 's' : ''} · {realisees} réalisée{realisees > 1 ? 's' : ''} · {enAttente} restante{enAttente > 1 ? 's' : ''}</p>
+                  </Card>
+                )}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <StatCard label="Prévues" value={total} tone="ink" icon={<IconClock className="h-4 w-4" />} />
                   <StatCard label="Réalisées" value={realisees} tone="emerald" icon={<IconCheckCircle className="h-4 w-4" />} />
