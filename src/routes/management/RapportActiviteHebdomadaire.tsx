@@ -24,7 +24,7 @@ export default function RapportActiviteHebdomadaire() {
     const [{ data: v }, { data: r }, teams] = await Promise.all([
       supabase.from('profiles').select('id,full_name').eq('role','vm').eq('actif',true).order('full_name'),
       supabase.from('rapports_activite_hebdomadaires' as any).select('*').order('semaine_debut',{ascending:false}).limit(100) as any,
-      profile?.role === 'superviseur' ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id',profile.id) : Promise.resolve({data:[] as {equipe_id:string}[]})
+      (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs') ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id',profile.id) : Promise.resolve({data:[] as {equipe_id:string}[]})
     ])
     const teamIds=(teams.data??[]).map((x:any)=>x.equipe_id)
     const allowedVmIds=new Set((v??[]).filter((x:any)=>profile?.role==='admin'||teamIds.includes(x.equipe_id)).map((x:any)=>x.id))
