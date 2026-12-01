@@ -121,7 +121,7 @@ export function ManagementShell() {
   const supervisorPaths = new Set([
     '/admin/programmes', '/admin/absences', '/admin/plan-activites', '/admin/reporting', '/admin/rapports-journaliers',
     '/admin/terrain', '/admin/suivi-terrain', '/admin/tournees', '/admin/vad-plan', '/admin/quotas-vad',
-    '/admin/rapport-activite-hebdo', '/admin/controle-frequence', '/admin/couverture-mensuelle',
+    '/admin/rapport-activite-hebdo', '/admin/controle-frequence',
     '/admin/rapports-duo', '/admin/animation-equipe', '/admin/equipes',
     '/admin/portefeuille', '/admin/mon-portefeuille', '/admin/portefeuille-vm', '/admin/activite', '/admin/profil'
   ])
