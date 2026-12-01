@@ -47,6 +47,7 @@ export default function ManagementPlanActivites() {
   const planVerrouille = !!planSelectionne && !['BROUILLON', 'REFUSE'].includes(planSelectionne.statut ?? 'SOUMIS')
 
   const isAdmin = profile?.role === 'admin'
+  const isObserver = profile?.role === 'superviseur_obs'
 
   async function load() {
     const [{ data: eq }, { data: pl }, se, delai] = await Promise.all([
