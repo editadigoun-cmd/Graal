@@ -75,7 +75,7 @@ export default function ManagementPlanActivites() {
     setLoading(false)
   }
 
-  useEffect(() => { load() }, [profile?.id])
+  useEffect(() => { load() }, [profile?.id, mois])
 
   const equipesVisibles = useMemo(
     () => isAdmin ? equipes : equipes.filter((e) => supervisedIds.includes(e.id)),
