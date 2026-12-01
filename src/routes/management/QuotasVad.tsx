@@ -13,8 +13,7 @@ type SessionRow = { id: string; superviseur_id: string; vm_id: string; jour: str
 export default function QuotasVad() {
  const { profile } = useAuth()
  const db = supabase as any
- const mois = dayjs().add(1,'month').startOf('month').format('YYYY-MM-DD')
- const moisActuel = dayjs().startOf('month').format('YYYY-MM-DD')
+ const [mois,setMois] = useState(dayjs().add(1,'month').startOf('month').format('YYYY-MM-DD'))
  const [vms,setVms] = useState<Vm[]>([])
  const [rows,setRows] = useState<Quota[]>([])
  const [currentRows,setCurrentRows] = useState<Quota[]>([])
@@ -41,8 +40,8 @@ export default function QuotasVad() {
    supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id',profile.id),
    supabase.from('profiles').select('id,full_name,equipe_id').eq('role','vm').eq('actif',true).order('full_name'),
    db.from('vad_duo_quotas_mensuels').select('*, profiles!vad_duo_quotas_mensuels_superviseur_id_fkey(full_name), vm:profiles!vad_duo_quotas_mensuels_vm_id_fkey(full_name)').eq('mois',mois).order('created_at'),
-   profile.role==='admin' ? db.from('vad_duo_quotas_mensuels').select('*, profiles!vad_duo_quotas_mensuels_superviseur_id_fkey(full_name), vm:profiles!vad_duo_quotas_mensuels_vm_id_fkey(full_name)').eq('mois',moisActuel).order('created_at') : Promise.resolve({data:[]}),
-   profile.role==='admin' ? db.from('vad_duo_journaliers').select('id,superviseur_id,vm_id,jour,mode,statut,started_at,ended_at,supervisor:profiles!vad_duo_journaliers_superviseur_id_fkey(full_name),vm:profiles!vad_duo_journaliers_vm_id_fkey(full_name)').gte('jour',moisActuel).lt('jour',dayjs(moisActuel).add(1,'month').format('YYYY-MM-DD')).order('jour',{ascending:false}) : Promise.resolve({data:[]}),
+   profile.role==='admin' ? db.from('vad_duo_quotas_mensuels').select('*, profiles!vad_duo_quotas_mensuels_superviseur_id_fkey(full_name), vm:profiles!vad_duo_quotas_mensuels_vm_id_fkey(full_name)').eq('mois',mois).order('created_at') : Promise.resolve({data:[]}),
+   profile.role==='admin' ? db.from('vad_duo_journaliers').select('id,superviseur_id,vm_id,jour,mode,statut,started_at,ended_at,supervisor:profiles!vad_duo_journaliers_superviseur_id_fkey(full_name),vm:profiles!vad_duo_journaliers_vm_id_fkey(full_name)').gte('jour',mois).lt('jour',dayjs(mois).add(1,'month').format('YYYY-MM-DD')).order('jour',{ascending:false}) : Promise.resolve({data:[]}),
    profile.role==='superviseur' ? db.from('delais_supplementaires_mensuels').select('nouvelle_limite').eq('type_plan','VAD').eq('superviseur_id',profile.id).eq('mois',mois).maybeSingle() : Promise.resolve({data:null})
   ])
   const teamIds=(teams??[]).map((x:any)=>x.equipe_id)
@@ -56,7 +55,7 @@ export default function QuotasVad() {
   setValues(Object.fromEntries(filtered.map(q=>[q.vm_id,q.jours])))
   setLoading(false)
  }
- useEffect(()=>{void load()},[profile?.id,profile?.role])
+ useEffect(()=>{void load()},[profile?.id,profile?.role,mois])
  const isAdmin=profile?.role==='admin'
  const pending=rows.filter(r=>r.statut==='SOUMIS')
  const mine=rows.filter(r=>r.superviseur_id===profile?.id)
@@ -89,7 +88,7 @@ export default function QuotasVad() {
   <Card className={`space-y-2 border ${late?'border-red-200 bg-red-50':'border-amber-100 bg-amber-50'}`}><p className="text-sm font-bold text-ink-800">Mois concerné : {dayjs(mois).format('MMMM YYYY')}</p><p className="text-xs text-ink-500">{isAdmin?'Examinez les propositions soumises par les superviseurs.':'Définissez les quotas VAD pour chaque VM, puis soumettez la proposition à l’administrateur.'}</p><p className="text-xs font-semibold">{delaiSupplementaire && deadline.getTime()>deadlineNormale.getTime()?'Dérogation administrative : échéance prolongée':'Échéance normale : 25 du mois précédent à 21h00 (Bénin)'}</p><p className="text-sm font-bold">{countdown}</p>{late&&!isAdmin&&<p className="text-xs text-red-700">Après l’échéance, seules les propositions refusées peuvent être corrigées et resoumises.</p>}</Card>
   {isAdmin ? <div className="space-y-4"><DelaisSupplementaires />
    <Card className="space-y-3">
-    <div><p className="text-sm font-bold text-ink-800">Suivi VAD du mois en cours · {dayjs(moisActuel).format('MMMM YYYY')}</p><p className="text-xs text-ink-400">Consultation uniquement : quotas validés, VAD programmés, en cours et terminés par superviseur et par VM.</p></div>
+    <div><p className="text-sm font-bold text-ink-800">Suivi VAD du mois en cours · {dayjs(mois).format('MMMM YYYY')}</p><p className="text-xs text-ink-400">Consultation uniquement : quotas validés, VAD programmés, en cours et terminés par superviseur et par VM.</p></div>
     {currentRows.length===0?<p className="text-xs text-ink-400">Aucun quota mensuel enregistré pour ce mois.</p>:currentRows.map(q=>{const related=sessionRows.filter(s=>s.superviseur_id===q.superviseur_id&&s.vm_id===q.vm_id);const done=related.filter(s=>s.statut==='TERMINE').length;const active=related.filter(s=>s.statut==='EN_COURS').length;const planned=related.filter(s=>s.statut==='PROGRAMME').length;return <div key={q.id} className="rounded-xl border border-ink-100 p-3"><div className="flex items-start justify-between gap-3"><div><p className="text-sm font-bold text-ink-800">{q.vm?.full_name??q.vm_id}</p><p className="text-xs text-ink-400">{q.profiles?.full_name??'Superviseur'} · {statusLabel(q.statut)}</p></div><strong className="text-base text-royal-700">{q.statut==='VALIDE'?q.jours:'—'} <span className="text-xs font-normal text-ink-400">jour(s) validés</span></strong></div><p className="mt-2 text-xs text-ink-600">{planned} programmé(s) · {active} en cours · {done} terminé(s)</p></div>})}
    </Card>
    <Card className="space-y-3">
