@@ -54,7 +54,7 @@ export default function CouvertureMensuelle() {
       const start = dayjs(month + '-01').startOf('month').format('YYYY-MM-DD')
       const end = dayjs(month + '-01').endOf('month').format('YYYY-MM-DD')
       const [{ data: teamRows }, vmsRes, teamsRes, dailyRes, portfolioRes, visitsRes, linesRes, approvalsRes, guardsRes] = await Promise.all([
-        profile?.role === 'superviseur' ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id) : Promise.resolve({ data: [] as { equipe_id: string }[] }),
+        (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs') ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id) : Promise.resolve({ data: [] as { equipe_id: string }[] }),
         supabase.from('profiles').select('id, full_name, equipe_id').eq('role', 'vm').eq('actif', true).order('full_name'),
         supabase.from('equipes').select('id, nom').order('nom'),
         supabase.from('v_taux_realisation_journalier').select('vm_id, jour, visites_prevues, visites_realisees, taux_realisation').gte('jour', start).lte('jour', end),
@@ -69,7 +69,7 @@ export default function CouvertureMensuelle() {
       if (failure?.error) { setError(failure.error.message); setLoading(false); return }
       const teamNames = new Map((teamsRes.data ?? []).map(t => [t.id, t.nom]))
       const allowedTeams = new Set((teamRows ?? []).map(t => t.equipe_id))
-      const scopedVms = (vmsRes.data ?? []).filter((vm: Vm) => profile?.role !== 'superviseur' || (!!vm.equipe_id && allowedTeams.has(vm.equipe_id)))
+      const scopedVms = (vmsRes.data ?? []).filter((vm: Vm) => (profile?.role !== 'superviseur' && profile?.role !== 'superviseur_obs') || (!!vm.equipe_id && allowedTeams.has(vm.equipe_id)))
       const daily = (dailyRes.data ?? []) as Daily[]
       const portfolios = (portfolioRes.data ?? []) as unknown as Portfolio[]
       const visits = (visitsRes.data ?? []) as unknown as Visit[]
