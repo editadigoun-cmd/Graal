@@ -168,6 +168,8 @@ export default function ManagementPlanActivites() {
   if (loading) return <div className="space-y-3"><Skeleton className="h-24" /><Skeleton className="h-64" /></div>
 
   const equipeNomById = Object.fromEntries(equipes.map((e) => [e.id, e.nom]))
+  const plansDuMois = plans.filter((p) => p.mois === mois && (isAdmin || supervisedIds.includes(p.equipe_id)))
+  const plansEnAttente = plansDuMois.filter((p) => p.statut === 'SOUMIS')
 
   return (
     <div className="space-y-6">
@@ -202,7 +204,21 @@ export default function ManagementPlanActivites() {
         </div>
       )}
 
-      {isAdmin && <DelaisSupplementaires />}
+      {isAdmin && <div className="space-y-3">
+        <Card className="space-y-3">
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <div><p className="text-sm font-bold text-ink-800">Validation des plans d’activité</p><p className="text-xs text-ink-500">Choisissez un mois pour isoler les dossiers à examiner.</p></div>
+            <label className="text-xs font-semibold text-ink-500">Mois à consulter
+              <input type="month" value={dayjs(mois).format('YYYY-MM')} onChange={e => e.target.value && setMois(dayjs(e.target.value + '-01').format('YYYY-MM-DD'))} className="mt-1 block rounded-xl border border-ink-200 bg-white px-3 py-2 text-sm text-ink-800" />
+            </label>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="rounded-xl bg-amber-50 p-3"><p className="text-xs text-amber-700">À valider</p><p className="text-2xl font-bold text-amber-800">{plansEnAttente.length}</p></div>
+            <div className="rounded-xl bg-emerald-50 p-3"><p className="text-xs text-emerald-700">Déjà validés</p><p className="text-2xl font-bold text-emerald-800">{plansDuMois.filter(p => p.statut === 'VALIDE').length}</p></div>
+          </div>
+        </Card>
+        <DelaisSupplementaires />
+      </div>}
 
       {!isAdmin && <Modal
         open={formOpen}
@@ -272,7 +288,7 @@ export default function ManagementPlanActivites() {
         <p className="text-sm font-bold text-ink-600 mb-3">{isAdmin ? 'État des plans par équipe' : 'État de vos plans par équipe'}</p>
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {equipesVisibles.map((eq) => {
-            const soumisPourMois = plans.filter((p) => p.equipe_id === eq.id)
+            const soumisPourMois = plans.filter((p) => p.equipe_id === eq.id && (!isAdmin || p.mois === mois))
             const dernier = soumisPourMois[0]
             return (
               <Card key={eq.id} className="flex items-center justify-between">
@@ -293,7 +309,7 @@ export default function ManagementPlanActivites() {
         </div>
       </div>
 
-      {plans.length > 0 && (
+      {plansDuMois.length > 0 && (
         <Card className="overflow-hidden p-0">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -308,7 +324,7 @@ export default function ManagementPlanActivites() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-ink-100">
-                {plans.filter((p) => isAdmin || supervisedIds.includes(p.equipe_id)).map((p) => (
+                {plansDuMois.map((p) => (
                   <tr key={p.id}>
                     <td className="px-4 py-3 font-semibold text-ink-800">{equipeNomById[p.equipe_id]}</td>
                     <td className="px-4 py-3 text-ink-600">{p.profiles?.full_name ?? 'Superviseur'}</td>
@@ -339,6 +355,7 @@ export default function ManagementPlanActivites() {
           </div>
         </Card>
       )}
+      {isAdmin && plansDuMois.length === 0 && <Card className="py-8 text-center text-sm text-ink-400">Aucun plan d’activité enregistré pour {dayjs(mois).format('MMMM YYYY')}.</Card>}
     </div>
   )
 }
