@@ -15,6 +15,7 @@ type Extension = {
   motif: string
   created_at: string
   profiles?: { full_name: string } | null
+  admin?: { full_name: string } | null
 }
 
 function localDateTime(value: Date) {
@@ -39,7 +40,7 @@ export default function DelaisSupplementaires() {
     const [{ data: people }, { data: rows, error }] = await Promise.all([
       supabase.from('profiles').select('id,full_name').eq('role', 'superviseur').eq('actif', true).order('full_name'),
       (supabase.from('delais_supplementaires_mensuels' as any)
-        .select('*, profiles:profiles!delais_supplementaires_mensuels_superviseur_id_fkey(full_name)')
+        .select('*, profiles:profiles!delais_supplementaires_mensuels_superviseur_id_fkey(full_name), admin:profiles!delais_supplementaires_mensuels_accorde_par_fkey(full_name)')
         .order('mois', { ascending: false }) as any)
     ])
     setSupervisors((people ?? []) as Supervisor[])
@@ -128,7 +129,7 @@ export default function DelaisSupplementaires() {
           <div className="min-w-0">
             <p className="text-sm font-semibold text-ink-800">{row.profiles?.full_name ?? 'Superviseur'} · {row.type_plan === 'VAD' ? 'Plan VAD' : 'Plan d’activité'}</p>
             <p className="text-xs text-ink-500">{dayjs(row.mois).format('MMMM YYYY')} · Jusqu’au {dayjs(row.nouvelle_limite).format('DD/MM/YYYY à HH:mm')}</p>
-            <p className="mt-1 text-xs text-ink-500">{row.motif}</p>
+            <p className="mt-1 text-xs text-ink-500">Motif : {row.motif}</p><p className="text-[11px] text-ink-400">Accordé par : {row.admin?.full_name ?? 'Administrateur'}</p>
           </div>
           <Button size="sm" variant="danger" onClick={() => void revoke(row)} loading={saving}>Retirer</Button>
         </div>
