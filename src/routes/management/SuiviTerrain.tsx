@@ -72,7 +72,7 @@ export default function SuiviTerrain() {
     async function init() {
       const [{ data: vmList }, se] = await Promise.all([
         supabase.from('profiles').select('id, full_name, equipe_id').eq('role', 'vm').order('full_name'),
-        profile?.role === 'superviseur'
+        (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs')
           ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id)
           : Promise.resolve({ data: [] as { equipe_id: string }[] })
       ])
