@@ -162,11 +162,16 @@ export default function SuiviTerrain() {
       restantes: groupe.filter((l) => l.statut_reel !== 'REALISEE' && l.statut_reel !== 'NON_FAITE').length
     }
   })
-  const visitesParSpecialite = Object.entries(visites.reduce<Record<string, number>>((acc, visite) => {
-    const specialite = visite.clients?.specialite
-    if (specialite) acc[afficherSpecialite(specialite)] = (acc[afficherSpecialite(specialite)] ?? 0) + 1
+  const suiviParSpecialite = Object.entries(lignes.reduce<Record<string, { programmees: number; realisees: number; nonFaites: number }>>((acc, ligne) => {
+    const specialiteBrute = ligne.client_id ? specialitesClients[ligne.client_id] : ''
+    if (!specialiteBrute) return acc
+    const specialite = afficherSpecialite(specialiteBrute)
+    acc[specialite] ??= { programmees: 0, realisees: 0, nonFaites: 0 }
+    acc[specialite].programmees += 1
+    if (ligne.statut_reel === 'REALISEE') acc[specialite].realisees += 1
+    if (ligne.statut_reel === 'NON_FAITE') acc[specialite].nonFaites += 1
     return acc
-  }, {})).sort((a, b) => b[1] - a[1])
+  }, {})).sort((a, b) => b[1].programmees - a[1].programmees)
 
   const joursSemaine = Array.from({ length: 5 }, (_, index) => {
     const dateJour = dayjs(date).subtract((dayjs(date).day() + 6) % 7, 'day').add(index, 'day').format('YYYY-MM-DD')
@@ -460,15 +465,24 @@ export default function SuiviTerrain() {
                   </div>
                 </Card>
                 <Card>
-                  <p className="text-sm font-bold text-ink-800 mb-3">Visites par spécialité</p>
-                  {visitesParSpecialite.length === 0 ? (
-                    <p className="text-xs text-ink-400">Aucune visite réalisée enregistrée pour cette journée.</p>
+                  <div className="mb-3">
+                    <p className="text-sm font-bold text-ink-800">Suivi des visites par spécialité</p>
+                    <p className="text-xs text-ink-400">Visites réalisées sur le nombre programmé pour chaque spécialité</p>
+                  </div>
+                  {suiviParSpecialite.length === 0 ? (
+                    <p className="text-xs text-ink-400">Aucune spécialité renseignée pour les clients programmés ce jour.</p>
                   ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {visitesParSpecialite.map(([specialite, count]) => (
-                        <div key={specialite} className="flex items-center justify-between gap-2 rounded-lg bg-ink-50 px-3 py-2">
-                          <span className="text-xs text-ink-600">{specialite}</span>
-                          <span className="text-sm font-bold text-ink-800">{count}</span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {suiviParSpecialite.map(([specialite, stats]) => (
+                        <div key={specialite} className="rounded-xl border border-ink-100 p-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-ink-700">{specialite}</span>
+                            <span className="text-sm font-extrabold tabular-nums text-ink-800">{stats.realisees}/{stats.programmees}</span>
+                          </div>
+                          <div className="mt-2 h-2 overflow-hidden rounded-full bg-ink-100">
+                            <div className="h-full rounded-full bg-emerald-500" style={{ width: `${stats.programmees > 0 ? Math.min(100, stats.realisees / stats.programmees * 100) : 0}%` }} />
+                          </div>
+                          <p className="mt-1.5 text-[11px] text-ink-500">{stats.realisees} réalisée{stats.realisees > 1 ? 's' : ''} sur {stats.programmees} · {stats.nonFaites} non faite{stats.nonFaites > 1 ? 's' : ''} · {stats.programmees - stats.realisees - stats.nonFaites} restante{stats.programmees - stats.realisees - stats.nonFaites > 1 ? 's' : ''}</p>
                         </div>
                       ))}
                     </div>
