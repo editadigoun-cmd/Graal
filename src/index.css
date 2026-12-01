@@ -138,3 +138,10 @@ html.dark { color-scheme: dark; }
   html.dark .styled-scrollbar { scrollbar-color: theme('colors.ink.600') transparent; }
   html.dark .styled-scrollbar::-webkit-scrollbar-thumb { background: theme('colors.ink.600'); }
 }
+
+
+/* Espace Superviseur OBS : consultation uniquement, sans commandes d'action. */
+[data-observer-readonly="true"] form,
+[data-observer-readonly="true"] button {
+  display: none !important;
+}
