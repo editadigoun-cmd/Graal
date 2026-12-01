@@ -15,7 +15,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS'
 }
 
-const ROLE_LABEL: Record<string, string> = { vm: 'Visiteur médical', superviseur: 'Superviseur', admin: 'Administrateur' }
+const ROLE_LABEL: Record<string, string> = { vm: 'Visiteur médical', superviseur: 'Superviseur', superviseur_obs: 'Superviseur OBS · Observateur', admin: 'Administrateur' }
 // Le "Site URL" configuré côté Supabase Auth n'est pas fiable (souvent resté sur localhost) —
 // on force donc explicitement où les liens d'invitation/réinitialisation redirigent.
 const REDIRECT_URL = 'https://graal.editadigoun.workers.dev/definir-mot-de-passe'
@@ -120,7 +120,7 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json()
     const { email, full_name, role, secteur, equipe_id, zone_id, resend } = body as {
-      email: string; full_name: string; role: 'vm' | 'superviseur' | 'admin'
+      email: string; full_name: string; role: 'vm' | 'superviseur' | 'superviseur_obs' | 'admin'
       secteur?: 'A' | 'B' | null; equipe_id?: string | null; zone_id?: string | null; resend?: boolean
     }
 
