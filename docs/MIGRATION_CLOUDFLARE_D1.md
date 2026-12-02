@@ -116,3 +116,15 @@ Aucune session Cloudflare n'a été émise et aucun mot de passe historique n'a 
 - Le déploiement du Worker d'authentification reste bloqué volontairement : CORS n'a pas encore d'origine autorisée, les parcours OTP/récupération nécessitent un fournisseur email, et le frontend utilise toujours Supabase.
 - Un workflow distinct de déploiement de l'application web s'est déclenché automatiquement sur le push `main`. Il concerne le build frontend existant, pas le déploiement du Worker `provisit-api`.
 
+
+
+### Vérification des déploiements et configuration e-mail — 2026-12-02
+
+- Les workflows GitHub du commit de validation ont terminé avec succès : build frontend, tests CI existants, déploiement de l'application existante et compilation dry-run du Worker API.
+- Le déploiement automatique de l'application existante conserve son build actuel avec variables Supabase ; il ne signifie pas que le backend a été migré.
+- Vérification des paramètres Cloudflare du Worker `provisit-api` : bindings D1 et R2 présents, variable `APP_ORIGINS` encore vide.
+- Aucun secret n'est actuellement associé au Worker `provisit-api`. Aucun fournisseur d'e-mail transactionnel n'est donc configuré. Les parcours OTP et récupération ne peuvent pas encore être activés.
+- Le Worker API n'a pas été déployé avec le nouveau code d'authentification. La seule validation effectuée sur cette version est le bundle Wrangler en mode dry-run.
+- Les appels HTTP directs à `/health` et `/ready` n'ont pas pu être vérifiés depuis l'outil de contrôle utilisé ; ne pas les présenter comme des tests HTTP réussis.
+
+**Prochaine condition de sécurité :** disposer d'un fournisseur e-mail transactionnel avec domaine expéditeur vérifié, ajouter ses clés comme secrets Cloudflare (jamais dans GitHub ni dans le code), définir l'origine réelle du frontend dans `APP_ORIGINS`, puis déployer et tester les parcours d'authentification sur un compte de validation avant tout raccordement du frontend.
