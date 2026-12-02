@@ -1,0 +1,125 @@
+name: Recuperation Storage Provisit
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Opération sans suppression"
+        required: true
+        type: choice
+        options:
+          - probe
+          - inventory
+          - sample
+        default: probe
+
+permissions:
+  contents: read
+
+jobs:
+  storage-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      S3_ACCESS_KEY_ID: ${{ secrets.SUPABASE_S3_ACCESS_KEY_ID }}
+      S3_SECRET_ACCESS_KEY: ${{ secrets.SUPABASE_S3_SECRET_ACCESS_KEY }}
+      S3_ENDPOINT_INPUT: ${{ secrets.SUPABASE_S3_ENDPOINT }}
+      S3_REGION: eu-west-1
+      S3_BUCKET: fiches-papier
+      OPERATION: ${{ inputs.operation }}
+
+    steps:
+      - name: Installer Python et client S3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installer boto3
+        run: python -m pip install --disable-pip-version-check boto3
+
+      - name: Tester S3 et préparer l'inventaire
+        shell: bash
+        run: |
+          set -euo pipefail
+          python <<'PY'
+          import csv, os, sys, tempfile
+          from pathlib import Path
+          import boto3
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+
+          key = os.environ.get("S3_ACCESS_KEY_ID", "")
+          secret = os.environ.get("S3_SECRET_ACCESS_KEY", "")
+          endpoint = os.environ.get("S3_ENDPOINT_INPUT", "").strip().rstrip("/")
+          if not key or not secret or not endpoint:
+              raise SystemExit("Secrets S3 manquants : vérifie les trois noms configurés dans GitHub.")
+
+          # Accepte l'endpoint Supabase complet ou l'URL de base du projet.
+          if "/storage/v1/s3" not in endpoint:
+              endpoint += "/storage/v1/s3"
+
+          s3 = boto3.client(
+              "s3",
+              endpoint_url=endpoint,
+              region_name=os.environ["S3_REGION"],
+              aws_access_key_id=key,
+              aws_secret_access_key=secret,
+              config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+          )
+          bucket = os.environ["S3_BUCKET"]
+          operation = os.environ["OPERATION"]
+          Path("recovery-output").mkdir(exist_ok=True)
+
+          try:
+              response = s3.list_objects_v2(Bucket=bucket, MaxKeys=5)
+              objects = response.get("Contents", [])
+              print(f"Connexion S3 OK. Bucket={bucket}. Objets retournés au test={len(objects)}.")
+              if operation == "probe":
+                  if objects:
+                      item = objects[0]
+                      name = item["Key"]
+                      target = Path("recovery-output") / "sample"
+                      s3.download_file(bucket, name, str(target))
+                      print(f"Téléchargement test OK : {name} ({target.stat().st_size} octets).")
+                  else:
+                      print("Le bucket ne contient aucun objet visible.")
+              elif operation == "sample":
+                  if not objects:
+                      raise SystemExit("Aucun objet visible pour le téléchargement test.")
+                  item = objects[0]
+                  target = Path("recovery-output") / Path(item["Key"]).name
+                  s3.download_file(bucket, item["Key"], str(target))
+                  print(f"Échantillon téléchargé : {item['Key']} ({target.stat().st_size} octets).")
+              elif operation == "inventory":
+                  count = 0
+                  total = 0
+                  with open("recovery-output/fiches-papier-inventory.csv", "w", newline="", encoding="utf-8") as f:
+                      writer = csv.writer(f)
+                      writer.writerow(["bucket", "key", "size_bytes", "last_modified", "etag"])
+                      paginator = s3.get_paginator("list_objects_v2")
+                      for page in paginator.paginate(Bucket=bucket):
+                          for obj in page.get("Contents", []):
+                              writer.writerow([bucket, obj["Key"], obj.get("Size", 0), obj.get("LastModified", ""), obj.get("ETag", "")])
+                              count += 1
+                              total += obj.get("Size", 0)
+                  print(f"Inventaire terminé : {count} objets, {total} octets.")
+              else:
+                  raise SystemExit("Opération inconnue.")
+          except ClientError as e:
+              code = e.response.get("Error", {}).get("Code", "Unknown")
+              message = e.response.get("Error", {}).get("Message", "Erreur S3")
+              status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode", "inconnu")
+              print(f"ÉCHEC S3 : HTTP {status}, code={code}, message={message}", file=sys.stderr)
+              if status == 402 or code in ("PaymentRequired", "exceed_storage_size_quota"):
+                  print("La restriction de quota bloque aussi l'accès S3.", file=sys.stderr)
+              raise
+          PY
+
+      - name: Publier le résultat de test ou l'inventaire
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: provisit-storage-${{ inputs.operation }}
+          path: recovery-output/
+          if-no-files-found: ignore
+          retention-days: 3
