@@ -116,38 +116,22 @@ function ProgrammeForm({ ligneId }: { ligneId: string }) {
       return
     }
 
-    const resultat = existante
-      ? await supabase.from('visites').update(payload).eq('id', existante.id).select('id').single()
-      : await supabase.from('visites').insert(payload).select('id').single()
-
-    if (resultat.error || !resultat.data) {
-      // Bascule réseau pendant l'enregistrement : ne pas perdre une nouvelle visite.
-      if (!existante && !navigator.onLine) { enqueueVisite(payload, produitsIds); setSaving(false); navigate('/app/visites', { replace: true }); return }
-      setError(resultat.error?.message ?? 'Impossible d’enregistrer la visite.')
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session expirée. Reconnectez-vous.')
+      const response = await fetch('https://provisit-api.ccds22431.workers.dev/api/vm/visits', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ...payload, produits_ids: produitsIds })
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.message || data.error || 'Impossible d’enregistrer la visite.')
       setSaving(false)
-      return
+      navigate('/app/visites', { replace: true })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Impossible d’enregistrer la visite.')
+      setSaving(false)
     }
-
-    const visite = resultat.data
-    if (existante) {
-      const { error: suppressionErreur } = await supabase.from('visite_produits').delete().eq('visite_id', visite.id)
-      if (suppressionErreur) {
-        setError(suppressionErreur.message)
-        setSaving(false)
-        return
-      }
-    }
-    if (produitsIds.length) {
-      const { error: produitsErreur } = await supabase.from('visite_produits').insert(produitsIds.map((pid) => ({ visite_id: visite.id, produit_id: pid })))
-      if (produitsErreur) {
-        setError(produitsErreur.message)
-        setSaving(false)
-        return
-      }
-    }
-
-    setSaving(false)
-    navigate('/app/visites', { replace: true })
   }
 
   if (loading) return <div className="space-y-3 mt-2"><Skeleton className="h-20" /><Skeleton className="h-64" /></div>
@@ -570,16 +554,23 @@ export function PharmacieFields({ onSubmit, saving, hideCard }: {
       setUploadingPhoto(true)
       const extension = commandePhoto.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg'
       const path = `${profile?.id ?? 'utilisateur'}/${crypto.randomUUID()}.${extension}`
-      const { error } = await supabase.storage.from('preuves-commandes').upload(path, commandePhoto, {
-        contentType: commandePhoto.type || 'image/jpeg',
-        upsert: false,
-      })
-      setUploadingPhoto(false)
-      if (error) {
-        setPhotoError(`Impossible d'envoyer la photo : ${error.message}`)
+      try {
+        const token = localStorage.getItem('provisit_access_token')
+        if (!token) throw new Error('Session expirée. Reconnectez-vous.')
+        const form = new FormData()
+        form.append('file', commandePhoto)
+        const response = await fetch('https://provisit-api.ccds22431.workers.dev/api/vm/order-proof', {
+          method: 'POST', headers: { authorization: `Bearer ${token}` }, body: form
+        })
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) throw new Error(data.message || data.error || 'Échec du transfert')
+        commandePhotoPath = data.path
+      } catch (e) {
+        setUploadingPhoto(false)
+        setPhotoError(`Impossible d'envoyer la photo : ${e instanceof Error ? e.message : 'erreur réseau'}`)
         return
       }
-      commandePhotoPath = path
+      setUploadingPhoto(false)
     }
 
     onSubmit({
