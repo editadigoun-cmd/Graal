@@ -156,7 +156,7 @@ async function verifyEmailOtp(request, env, origin, purpose) {
   const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
   const code = typeof body?.code === "string" ? body.code.trim() : "";
   const password = body?.password;
-  if (!email || !/^\\d{6}$/.test(code) || !passwordIsStrong(password)) {
+  if (!email || !/^\d{6}$/.test(code) || !passwordIsStrong(password)) {
     return json({ error: "invalid_request", message: "Code invalide ou mot de passe trop faible (10 caractères minimum, avec majuscule, minuscule et chiffre)." }, 400, origin);
   }
   const user = await env.PROVISIT_DB.prepare(
