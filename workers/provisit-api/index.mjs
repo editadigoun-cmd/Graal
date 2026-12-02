@@ -355,6 +355,82 @@ async function vmPlanning(request, env, origin, date) {
   return json({ programme, lignes: rows.results || [] }, 200, origin);
 }
 
+
+async function saveVmVisit(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const body = await requestJson(request);
+  const lineId = typeof body?.programme_ligne_id === "string" ? body.programme_ligne_id : "";
+  const jour = body?.jour;
+  const latitude = Number(body?.latitude);
+  const longitude = Number(body?.longitude);
+  const products = Array.isArray(body?.produits_ids) ? [...new Set(body.produits_ids.filter(x => typeof x === "string"))] : [];
+  if (!lineId || !validIsoDate(jour) || !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 || products.length > 100) {
+    return json({ error: "invalid_visit_payload" }, 400, origin);
+  }
+  const line = await env.PROVISIT_DB.prepare(
+    `SELECT pl.id, pl.client_id, pl.type_visite FROM programme_lignes pl
+     JOIN programmes_hebdomadaires p ON p.id = pl.programme_id
+     WHERE pl.id = ? AND p.vm_id = ? LIMIT 1`
+  ).bind(lineId, auth.session.id).first();
+  if (!line) return json({ error: "programme_line_not_found" }, 404, origin);
+  const existing = await env.PROVISIT_DB.prepare(
+    "SELECT id FROM visites WHERE programme_ligne_id = ? AND vm_id = ? LIMIT 1"
+  ).bind(lineId, auth.session.id).first();
+  const visitId = existing?.id || crypto.randomUUID();
+  const allowed = [
+    "cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees",
+    "stock_disponible","commande_obtenue","veille_concurrentielle","cachets_obtenus",
+    "engagements_prescription","produits_habituels_prescription","constats_prescription",
+    "resume_visite","stock_observe","commande_photo_path","activites_menees"
+  ];
+  const values = {};
+  for (const key of allowed) if (body[key] !== undefined) values[key] = body[key];
+  const bool = (v) => v === true || v === 1 ? 1 : 0;
+  const now = new Date().toISOString();
+  const columns = [
+    "id","programme_ligne_id","client_id","vm_id","jour","type_visite","statut","hors_programme",
+    "cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees",
+    "stock_disponible","commande_obtenue","veille_concurrentielle","horodatage","latitude","longitude","created_at",
+    "cachets_obtenus","engagements_prescription","produits_habituels_prescription","constats_prescription",
+    "resume_visite","stock_observe","commande_photo_path","activites_menees"
+  ];
+  const row = [
+    visitId,lineId,line.client_id,auth.session.id,jour,line.type_visite,"REALISEE",0,
+    bool(values.cachet_prospect),bool(values.cachet_centre),values.promesses_obtenues ?? null,
+    values.promesses_libre ?? null,Math.max(0,Number(values.prescriptions_constatees)||0),
+    values.stock_disponible ?? null,values.commande_obtenue ?? null,values.veille_concurrentielle ?? null,
+    now,latitude,longitude,now,values.cachets_obtenus ?? null,values.engagements_prescription ?? null,
+    values.produits_habituels_prescription ?? null,values.constats_prescription ?? null,
+    values.resume_visite ?? null,values.stock_observe ?? null,values.commande_photo_path ?? null,
+    values.activites_menees ?? null
+  ];
+  const statements = [];
+  if (existing) {
+    statements.push(env.PROVISIT_DB.prepare(
+      `UPDATE visites SET ${columns.slice(4).map(c => c + " = ?").join(", ")} WHERE id = ? AND vm_id = ?`
+    ).bind(...row.slice(4),visitId,auth.session.id));
+    statements.push(env.PROVISIT_DB.prepare("DELETE FROM visite_produits WHERE visite_id = ?").bind(visitId));
+  } else {
+    statements.push(env.PROVISIT_DB.prepare(
+      `INSERT INTO visites (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`
+    ).bind(...row));
+  }
+  for (const productId of products) {
+    statements.push(env.PROVISIT_DB.prepare(
+      "INSERT OR IGNORE INTO visite_produits (visite_id, produit_id) VALUES (?, ?)"
+    ).bind(visitId, productId));
+  }
+  try {
+    await env.PROVISIT_DB.batch(statements);
+    return json({ ok: true, id: visitId }, 200, origin);
+  } catch (error) {
+    console.error("VM_VISIT_SAVE_FAILED", String(error));
+    return json({ error: "visit_save_failed" }, 500, origin);
+  }
+}
+
 async function vmToday(request, env, origin, date) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -417,6 +493,7 @@ export default {
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/today" && request.method === "GET") return vmToday(request, env, origin || "", url.searchParams.get("date"));
+    if (url.pathname === "/api/vm/visits" && request.method === "POST") return saveVmVisit(request, env, origin || "");
     if (url.pathname === "/api/auth/me" && request.method === "GET") return authMe(request, env, origin || "");
     if (url.pathname === "/api/auth/logout" && request.method === "POST") return authLogout(request, env, origin || "");
     if (url.pathname === "/api/auth/first-login/request" && request.method === "POST") return issueEmailOtp(request, env, origin || "", "first_login");
