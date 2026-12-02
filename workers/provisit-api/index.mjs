@@ -309,6 +309,75 @@ async function authLogout(request, env, origin) {
   return json({ ok: true }, 200, origin);
 }
 
+
+function validIsoDate(value) {
+  return typeof value === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(value) &&
+    !Number.isNaN(Date.parse(value + "T00:00:00Z"));
+}
+
+async function requireVm(request, env) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return { error: json({ error: "session_invalid" }, 401) };
+  if (session.role !== "vm") return { error: json({ error: "role_not_allowed" }, 403) };
+  return { session };
+}
+
+async function vmPortfolio(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const rows = await env.PROVISIT_DB.prepare(
+    `SELECT c.id, c.nom, c.centre, c.specialite, c.potentiel, c.secteur,
+            c.frequence_visite_mensuelle, c.actif
+     FROM portefeuille pf JOIN clients c ON c.id = pf.client_id
+     WHERE pf.vm_id = ? AND c.actif = 1 ORDER BY c.nom`
+  ).bind(auth.session.id).all();
+  return json({ data: rows.results || [] }, 200, origin);
+}
+
+async function vmPlanning(request, env, origin, date) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  if (!validIsoDate(date)) return json({ error: "invalid_week_start" }, 400, origin);
+  const programme = await env.PROVISIT_DB.prepare(
+    "SELECT * FROM programmes_hebdomadaires WHERE vm_id = ? AND semaine_debut = ? LIMIT 1"
+  ).bind(auth.session.id, date).first();
+  if (!programme) return json({ programme: null, lignes: [] }, 200, origin);
+  const rows = await env.PROVISIT_DB.prepare(
+    `SELECT pl.id, pl.programme_id, pl.client_id, pl.jour, pl.type_visite, pl.ordre,
+            c.nom AS client_nom, c.centre, c.specialite, c.potentiel, c.secteur,
+            v.id AS visite_id, v.statut AS visite_statut
+     FROM programme_lignes pl
+     JOIN clients c ON c.id = pl.client_id
+     LEFT JOIN visites v ON v.programme_ligne_id = pl.id AND v.vm_id = ?
+     WHERE pl.programme_id = ?
+     ORDER BY pl.jour, pl.ordre`
+  ).bind(auth.session.id, programme.id).all();
+  return json({ programme, lignes: rows.results || [] }, 200, origin);
+}
+
+async function vmToday(request, env, origin, date) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  if (!validIsoDate(date)) return json({ error: "invalid_date" }, 400, origin);
+  const weekday = new Intl.DateTimeFormat("fr-FR", { weekday: "long", timeZone: "Africa/Porto-Novo" })
+    .format(new Date(date + "T12:00:00Z")).toLocaleUpperCase("fr-FR");
+  const programme = await env.PROVISIT_DB.prepare(
+    "SELECT id FROM programmes_hebdomadaires WHERE vm_id = ? AND semaine_debut <= ? ORDER BY semaine_debut DESC LIMIT 1"
+  ).bind(auth.session.id, date).first();
+  if (!programme) return json({ date, jour: weekday, lignes: [] }, 200, origin);
+  const rows = await env.PROVISIT_DB.prepare(
+    `SELECT pl.id AS programme_ligne_id, pl.jour, pl.type_visite, pl.ordre,
+            c.id AS client_id, c.nom AS client_nom, c.centre, c.specialite, c.potentiel,
+            v.id AS visite_id, v.statut AS visite_statut, v.horodatage
+     FROM programme_lignes pl
+     JOIN clients c ON c.id = pl.client_id
+     LEFT JOIN visites v ON v.programme_ligne_id = pl.id AND v.vm_id = ?
+     WHERE pl.programme_id = ? AND upper(pl.jour) = ?
+     ORDER BY pl.ordre`
+  ).bind(auth.session.id, programme.id, weekday).all();
+  return json({ date, jour: weekday, lignes: rows.results || [] }, 200, origin);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -345,6 +414,9 @@ export default {
     }
 
     if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env, origin || "");
+    if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
+    if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
+    if (url.pathname === "/api/vm/today" && request.method === "GET") return vmToday(request, env, origin || "", url.searchParams.get("date"));
     if (url.pathname === "/api/auth/me" && request.method === "GET") return authMe(request, env, origin || "");
     if (url.pathname === "/api/auth/logout" && request.method === "POST") return authLogout(request, env, origin || "");
     if (url.pathname === "/api/auth/first-login/request" && request.method === "POST") return issueEmailOtp(request, env, origin || "", "first_login");
