@@ -3,18 +3,26 @@
 ## État au 2026-12-02
 
 Ressources créées dans le compte Cloudflare :
-- D1 : `provisit-db` — UUID `78084f6f-e7ac-4994-b58a-2f2a4aba92ed`, juridiction UE, vide.
-- R2 : `provisit-files` — région WEUR, vide.
+- D1 : `provisit-db` — UUID `78084f6f-e7ac-4994-b58a-2f2a4aba92ed`, juridiction UE.
+- R2 : `provisit-files` — région WEUR.
 
-Le projet source Supabase n'a pas été modifié. Aucun basculement de l'application ni aucune suppression n'a été effectué.
+Le projet source Supabase est conservé intact. L'application n'a pas encore été basculée.
 
-## Inventaire source vérifié
+## Migration des données — effectuée et contrôlée
 
-- PostgreSQL : environ 111 Mo.
-- 93 tables publiques, 14 vues, 152 fonctions, 358 triggers.
-- 470 politiques RLS, 12 types ENUM.
-- 30 utilisateurs Auth.
-- Le code front utilise `@supabase/supabase-js` directement (`src/lib/supabase.ts`).
+- Les 93 tables du schéma `public` ont été créées dans D1.
+- Les données des 93 tables ont été copiées.
+- Contrôle de comptage source/D1 : **93 tables sur 93 ont exactement le même nombre de lignes**.
+- Les 30 comptes de `auth.users` ont été copiés dans `auth_users`, y compris les hash de mots de passe et métadonnées de compte.
+- Les 29 lignes de `auth.identities` ont été copiées dans `auth_identities`.
+- Les 44 304 notifications ont été transférées et comptabilisées.
+- Les identifiants UUID ont été conservés afin de préserver les relations logiques entre les enregistrements.
+
+Important : les sessions actives, jetons de rafraîchissement et autres données internes d'authentification Supabase n'ont pas été transférés. Les comptes et hash sont présents dans D1, mais l'authentification Cloudflare n'est pas encore implémentée ni testée.
+
+## Limites restantes du schéma D1
+
+La structure D1 créée à ce stade reprend les colonnes, types SQLite compatibles et clés primaires. Les contraintes de clés étrangères, index secondaires/uniques, vues, triggers et fonctions PostgreSQL ne sont pas encore tous reconstruits. Les données sont copiées, mais cela ne signifie pas que les opérations métier sont déjà équivalentes.
 
 ## Architecture cible choisie
 
@@ -25,15 +33,13 @@ Le projet source Supabase n'a pas été modifié. Aucun basculement de l'applica
 
 ## Travaux indispensables avant bascule
 
-1. Extraire le schéma SQL réel, les contraintes, index, vues, fonctions, triggers, politiques et données depuis la source.
-2. Convertir les types PostgreSQL/ENUM, vues et contraintes en SQLite/D1.
-3. Réécrire les 152 fonctions et les règles d'accès RLS en endpoints Workers et contrôles d'autorisation côté serveur. D1 ne fournit pas l'équivalent natif de Supabase Auth, Postgres RLS, RPC PL/pgSQL ou Realtime.
-4. Concevoir les sessions et la récupération de compte. Vérifier si les identifiants et mots de passe hachés peuvent être migrés sans forcer une réinitialisation.
-5. Copier les données et vérifier les comptes, les clés étrangères, les totaux et les parcours métier.
-6. Copier les objets Storage vers R2. Le stockage source a été précédemment estimé à plus de 4 Go ; l'accès S3 Supabase avait répondu HTTP 402. La copie des fichiers doit donc être testée séparément.
-7. Remplacer les appels `supabase.from()`, `supabase.rpc()`, `supabase.auth` et `supabase.storage` dans l'application.
-8. Tester VM, superviseur et admin, y compris planning, visites, clôtures, messagerie, notifications, rapports, ventes et tournées.
-9. Basculer les variables d'environnement et déployer uniquement après validation complète.
+1. Reconstituer et vérifier les contraintes, index, vues, fonctions, triggers et politiques d'accès.
+2. Réécrire les 152 fonctions et les règles RLS en endpoints Workers et contrôles d'autorisation côté serveur. D1 ne fournit pas l'équivalent natif de Supabase Auth, Postgres RLS, RPC PL/pgSQL ou Realtime.
+3. Implémenter les sessions, la connexion, la déconnexion et la récupération de compte avec les comptes/hash copiés ; tester la compatibilité des hash et prévoir une réinitialisation si nécessaire.
+4. Copier les objets Storage vers R2. Cette étape est reportée volontairement : le stockage source a été précédemment estimé à plus de 4 Go et l'accès S3 Supabase avait répondu HTTP 402.
+5. Remplacer les appels `supabase.from()`, `supabase.rpc()`, `supabase.auth` et `supabase.storage` dans l'application.
+6. Tester VM, superviseur et admin, y compris planning, visites, clôtures, messagerie, notifications, rapports, ventes et tournées.
+7. Basculer les variables d'environnement et déployer uniquement après validation complète.
 
 ## Règles de sécurité de migration
 
