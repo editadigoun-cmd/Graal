@@ -1,0 +1,38 @@
+name: Provisit Worker validation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "workers/provisit-api/**"
+      - ".github/workflows/provisit-worker-check.yml"
+  pull_request:
+    paths:
+      - "workers/provisit-api/**"
+      - ".github/workflows/provisit-worker-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-worker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: workers/provisit-api
+    steps:
+      - name: Checkout main source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: workers/provisit-api/package-lock.json
+      - name: Install Worker dependencies
+        run: npm install --no-audit --no-fund
+      - name: Bundle Worker without deploying
+        run: npx wrangler deploy --dry-run --outdir .wrangler-dry-run
+      - name: Verify bundle output
+        run: test -s .wrangler-dry-run/index.js
