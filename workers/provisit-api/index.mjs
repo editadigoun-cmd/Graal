@@ -393,6 +393,24 @@ async function saveVmVisit(request, env, origin) {
      WHERE pl.id = ? AND p.vm_id = ? LIMIT 1`
   ).bind(lineId, auth.session.id).first();
   if (!line) return json({ error: "programme_line_not_found" }, 404, origin);
+  const profile = await env.PROVISIT_DB.prepare(
+    "SELECT equipe_id FROM profiles WHERE id = ? AND actif = 1 LIMIT 1"
+  ).bind(auth.session.id).first();
+  if (!profile) return json({ error: "account_unavailable" }, 403, origin);
+  if (products.length) {
+    if (!profile.equipe_id) return json({ error: "product_scope_unavailable" }, 403, origin);
+    const placeholders = products.map(() => "?").join(",");
+    const owned = await env.PROVISIT_DB.prepare(
+      `SELECT id FROM produits WHERE actif = 1 AND equipe_id = ? AND id IN (${placeholders})`
+    ).bind(profile.equipe_id, ...products).all();
+    if ((owned.results || []).length !== products.length) {
+      return json({ error: "invalid_or_unassigned_product" }, 400, origin);
+    }
+  }
+  if (typeof body?.commande_photo_path === "string" &&
+      !body.commande_photo_path.startsWith(`order-proofs/${auth.session.id}/`)) {
+    return json({ error: "invalid_order_proof_path" }, 400, origin);
+  }
   const existing = await env.PROVISIT_DB.prepare(
     "SELECT id FROM visites WHERE programme_ligne_id = ? AND vm_id = ? LIMIT 1"
   ).bind(lineId, auth.session.id).first();
