@@ -105,3 +105,14 @@ Le frontend actuel dépend toujours de `@supabase/supabase-js` et des variables 
 - La variable CORS reste fermée : aucune origine frontend n'a été autorisée à ce stade.
 
 Aucune session Cloudflare n'a été émise et aucun mot de passe historique n'a été changé pendant ces travaux.
+
+
+### Validation du bundle Worker — 2026-12-02
+
+- Ajout d'un workflow GitHub Actions dédié : `.github/workflows/provisit-worker-check.yml`.
+- Le workflow installe `bcryptjs` et Wrangler, puis exécute `wrangler deploy --dry-run` sans déployer.
+- Premier contrôle terminé avec succès : dépendances installées, bundle produit et fichier de sortie vérifié.
+- Cette réussite confirme que le code Worker et la dépendance bcryptjs peuvent être compilés ensemble. Elle ne prouve pas encore la compatibilité des mots de passe réels ni le comportement HTTP en production.
+- Le déploiement du Worker d'authentification reste bloqué volontairement : CORS n'a pas encore d'origine autorisée, les parcours OTP/récupération nécessitent un fournisseur email, et le frontend utilise toujours Supabase.
+- Un workflow distinct de déploiement de l'application web s'est déclenché automatiquement sur le push `main`. Il concerne le build frontend existant, pas le déploiement du Worker `provisit-api`.
+
