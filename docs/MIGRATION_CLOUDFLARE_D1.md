@@ -84,3 +84,13 @@ Plan de récupération à implémenter :
 6. Tester les parcours avec des comptes représentatifs VM, superviseur et admin avant toute bascule.
 
 **Statut :** les 30 comptes et leurs hash sont présents ; la compatibilité de connexion n'est pas encore prouvée ; la récupération par email et l'authentification Cloudflare ne sont pas encore implémentées. Supabase reste actif comme solution de repli.
+
+### Parcours utilisateur existant à préserver
+
+L'inspection du code frontend confirme deux parcours Supabase qui doivent être reproduits avant bascule :
+- Connexion email/mot de passe (`signInWithPassword`) et chargement du profil avec contrôle du statut `actif`.
+- Première connexion : envoi d'un OTP email sans création de nouvel utilisateur (`signInWithOtp`, `shouldCreateUser: false`), vérification du code, définition du mot de passe, puis retour à l'écran de connexion.
+- Activation / invitation via lien de définition de mot de passe (`SetPassword.tsx`).
+- Déconnexion, sessions persistantes et fermeture de session si le compte est désactivé.
+
+Le frontend actuel dépend toujours de `@supabase/supabase-js` et des variables `VITE_SUPABASE_*`. Aucun de ces parcours ne doit être retiré avant que son équivalent Cloudflare soit testé sur un environnement de préproduction.
