@@ -356,6 +356,24 @@ async function vmPlanning(request, env, origin, date) {
 }
 
 
+async function uploadOrderProof(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  if (!env.PROVISIT_FILES) return json({ error: "file_storage_unavailable" }, 503, origin);
+  const form = await request.formData();
+  const file = form.get("file");
+  if (!file || typeof file.arrayBuffer !== "function" || file.size > 8 * 1024 * 1024 ||
+      !["image/jpeg","image/png","image/webp"].includes(file.type)) {
+    return json({ error: "invalid_image_file" }, 400, origin);
+  }
+  const key = `order-proofs/${auth.session.id}/${crypto.randomUUID()}`;
+  await env.PROVISIT_FILES.put(key, await file.arrayBuffer(), {
+    httpMetadata: { contentType: file.type },
+    customMetadata: { vm_id: auth.session.id }
+  });
+  return json({ ok: true, path: key }, 201, origin);
+}
+
 async function saveVmVisit(request, env, origin) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -494,6 +512,7 @@ export default {
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/today" && request.method === "GET") return vmToday(request, env, origin || "", url.searchParams.get("date"));
     if (url.pathname === "/api/vm/visits" && request.method === "POST") return saveVmVisit(request, env, origin || "");
+    if (url.pathname === "/api/vm/order-proof" && request.method === "POST") return uploadOrderProof(request, env, origin || "");
     if (url.pathname === "/api/auth/me" && request.method === "GET") return authMe(request, env, origin || "");
     if (url.pathname === "/api/auth/logout" && request.method === "POST") return authLogout(request, env, origin || "");
     if (url.pathname === "/api/auth/first-login/request" && request.method === "POST") return issueEmailOtp(request, env, origin || "", "first_login");
