@@ -61,6 +61,135 @@ function safeProfile(row) {
   };
 }
 
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[c]);
+}
+
+function passwordIsStrong(password) {
+  return typeof password === "string" && password.length >= 10 && password.length <= 128 &&
+    /[a-z]/.test(password) && /[A-Z]/.test(password) && /[0-9]/.test(password);
+}
+
+async function sendBrevoOtp(env, email, fullName, code, purpose) {
+  if (!env.BREVO_API_KEY || !env.BREVO_FROM_EMAIL || !env.AUTH_TOKEN_PEPPER) {
+    throw new Error("email_auth_secrets_missing");
+  }
+  const firstLogin = purpose === "first_login";
+  const subject = firstLogin ? "Activation de votre compte Provisit" : "Code de récupération Provisit";
+  const title = firstLogin ? "Activez votre compte" : "Réinitialisez votre mot de passe";
+  const safeName = escapeHtml(fullName || "Collaborateur");
+  const htmlContent = `<!doctype html><html lang="fr"><body style="margin:0;background:#f5f7fb;font-family:Arial,sans-serif;padding:28px 12px">
+    <div style="max-width:480px;margin:auto;background:#fff;border-radius:18px;overflow:hidden">
+      <div style="background:#123d83;padding:26px;color:white"><b style="font-size:21px">PROVISIT</b><div style="opacity:.8;font-size:12px;margin-top:4px">GRAAL Medical Solutions</div></div>
+      <div style="padding:28px;color:#202938"><p>Bonjour ${safeName},</p><h2 style="font-size:20px">${title}</h2>
+      <p>Voici votre code de vérification :</p><div style="font-size:32px;letter-spacing:8px;font-weight:700;text-align:center;padding:18px;background:#f1f5fb;border-radius:12px">${code}</div>
+      <p>Ce code expire dans 10 minutes. Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail.</p>
+      </div></div></body></html>`;
+  const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: { "api-key": env.BREVO_API_KEY, "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      sender: { name: "Provisit — GRAAL Medical Solutions", email: env.BREVO_FROM_EMAIL },
+      to: [{ email, name: fullName || "" }],
+      subject,
+      htmlContent
+    })
+  });
+  if (!response.ok) {
+    const detail = await response.text();
+    console.error("BREVO_AUTH_EMAIL_FAILED", response.status, detail.slice(0, 500));
+    throw new Error("email_delivery_failed");
+  }
+}
+
+async function issueEmailOtp(request, env, origin, purpose) {
+  const body = await requestJson(request);
+  const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (!email || email.length > 254 || !env.AUTH_TOKEN_PEPPER || !env.BREVO_API_KEY || !env.BREVO_FROM_EMAIL) {
+    return json({ ok: true, message: "Si ce compte est éligible, un code sera envoyé par e-mail." }, 200, origin);
+  }
+
+  const user = await env.PROVISIT_DB.prepare(
+    `SELECT u.id, u.email, u.invited_at, u.deleted_at, p.full_name, p.actif
+     FROM auth_users u JOIN profiles p ON p.id = u.id
+     WHERE lower(u.email) = ? AND u.deleted_at IS NULL AND p.actif = 1 LIMIT 1`
+  ).bind(email).first();
+
+  const eligible = user && (purpose === "password_recovery" || Boolean(user.invited_at));
+  if (!eligible) return json({ ok: true, message: "Si ce compte est éligible, un code sera envoyé par e-mail." }, 200, origin);
+
+  const now = new Date();
+  const recent = await env.PROVISIT_DB.prepare(
+    "SELECT created_at FROM auth_email_otps WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1"
+  ).bind(user.id, purpose).first();
+  if (recent && now.getTime() - new Date(recent.created_at).getTime() < 60_000) {
+    return json({ ok: true, message: "Si ce compte est éligible, un code sera envoyé par e-mail." }, 200, origin);
+  }
+
+  await env.PROVISIT_DB.prepare(
+    "UPDATE auth_email_otps SET consumed_at = ? WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL"
+  ).bind(now.toISOString(), user.id, purpose).run();
+
+  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
+  const otpId = crypto.randomUUID();
+  const expiresAt = new Date(now.getTime() + 10 * 60_000).toISOString();
+  const codeHash = await sha256(`${env.AUTH_TOKEN_PEPPER}:${user.id}:${purpose}:${code}`);
+  await env.PROVISIT_DB.prepare(
+    "INSERT INTO auth_email_otps (id, user_id, email, code_hash, purpose, created_at, expires_at, attempts) VALUES (?, ?, ?, ?, ?, ?, ?, 0)"
+  ).bind(otpId, user.id, email, codeHash, purpose, now.toISOString(), expiresAt).run();
+
+  try {
+    await sendBrevoOtp(env, email, user.full_name, code, purpose);
+  } catch (error) {
+    await env.PROVISIT_DB.prepare("UPDATE auth_email_otps SET consumed_at = ? WHERE id = ?")
+      .bind(new Date().toISOString(), otpId).run();
+    return json({ error: "email_delivery_unavailable", message: "L'envoi du code est momentanément indisponible." }, 503, origin);
+  }
+  return json({ ok: true, message: "Si ce compte est éligible, un code sera envoyé par e-mail." }, 200, origin);
+}
+
+async function verifyEmailOtp(request, env, origin, purpose) {
+  const body = await requestJson(request);
+  const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+  const code = typeof body?.code === "string" ? body.code.trim() : "";
+  const password = body?.password;
+  if (!email || !/^\\d{6}$/.test(code) || !passwordIsStrong(password)) {
+    return json({ error: "invalid_request", message: "Code invalide ou mot de passe trop faible (10 caractères minimum, avec majuscule, minuscule et chiffre)." }, 400, origin);
+  }
+  const user = await env.PROVISIT_DB.prepare(
+    "SELECT u.id, u.email, u.invited_at FROM auth_users u JOIN profiles p ON p.id = u.id WHERE lower(u.email) = ? AND u.deleted_at IS NULL AND p.actif = 1 LIMIT 1"
+  ).bind(email).first();
+  if (!user || (purpose === "first_login" && !user.invited_at)) {
+    return json({ error: "invalid_or_expired_code", message: "Code invalide ou expiré." }, 400, origin);
+  }
+  const otp = await env.PROVISIT_DB.prepare(
+    "SELECT id, code_hash, expires_at, attempts FROM auth_email_otps WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1"
+  ).bind(user.id, purpose).first();
+  if (!otp || otp.attempts >= 5 || new Date(otp.expires_at).getTime() <= Date.now()) {
+    return json({ error: "invalid_or_expired_code", message: "Code invalide ou expiré." }, 400, origin);
+  }
+  const expected = await sha256(`${env.AUTH_TOKEN_PEPPER}:${user.id}:${purpose}:${code}`);
+  if (expected !== otp.code_hash) {
+    await env.PROVISIT_DB.prepare("UPDATE auth_email_otps SET attempts = attempts + 1 WHERE id = ?").bind(otp.id).run();
+    return json({ error: "invalid_or_expired_code", message: "Code invalide ou expiré." }, 400, origin);
+  }
+
+  const passwordHash = await bcrypt.hash(password, 12);
+  const now = new Date().toISOString();
+  await env.PROVISIT_DB.batch([
+    env.PROVISIT_DB.prepare(
+      "UPDATE auth_users SET encrypted_password = ?, email_confirmed_at = COALESCE(email_confirmed_at, ?), confirmed_at = COALESCE(confirmed_at, ?), invited_at = NULL, updated_at = ? WHERE id = ?"
+    ).bind(passwordHash, now, now, now, user.id),
+    env.PROVISIT_DB.prepare("UPDATE auth_email_otps SET consumed_at = ? WHERE id = ?").bind(now, otp.id),
+    env.PROVISIT_DB.prepare("UPDATE auth_email_otps SET consumed_at = ? WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL").bind(now, user.id, purpose),
+    env.PROVISIT_DB.prepare("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(now, user.id)
+  ]);
+  return json({ ok: true, message: "Mot de passe mis à jour. Vous pouvez maintenant vous connecter." }, 200, origin);
+}
+
 async function login(request, env, origin) {
   const body = await requestJson(request);
   const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
@@ -218,8 +347,12 @@ export default {
     if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env, origin || "");
     if (url.pathname === "/api/auth/me" && request.method === "GET") return authMe(request, env, origin || "");
     if (url.pathname === "/api/auth/logout" && request.method === "POST") return authLogout(request, env, origin || "");
-    if (url.pathname === "/api/auth/first-login" || url.pathname === "/api/auth/recovery") {
-      return json({ error: "email_delivery_not_configured", message: "La récupération par e-mail sera activée après configuration du fournisseur d'envoi sécurisé." }, 503, origin || "");
+    if (url.pathname === "/api/auth/first-login/request" && request.method === "POST") return issueEmailOtp(request, env, origin || "", "first_login");
+    if (url.pathname === "/api/auth/first-login/verify" && request.method === "POST") return verifyEmailOtp(request, env, origin || "", "first_login");
+    if (url.pathname === "/api/auth/recovery/request" && request.method === "POST") return issueEmailOtp(request, env, origin || "", "password_recovery");
+    if (url.pathname === "/api/auth/recovery/verify" && request.method === "POST") return verifyEmailOtp(request, env, origin || "", "password_recovery");
+    if ((url.pathname === "/api/auth/first-login" || url.pathname === "/api/auth/recovery") && request.method === "POST") {
+      return json({ error: "use_request_and_verify_routes" }, 400, origin || "");
     }
 
     if (url.pathname.startsWith("/api/")) {
