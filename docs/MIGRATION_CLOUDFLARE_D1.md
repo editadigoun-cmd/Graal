@@ -47,3 +47,20 @@ La structure D1 créée à ce stade reprend les colonnes, types SQLite compatibl
 - Ne pas désactiver l'ancien projet, ne pas supprimer de fichiers et ne pas écraser de données avant une sauvegarde vérifiée.
 - Ne pas déclarer la migration terminée tant que les tests de connexion et de lecture/écriture des trois rôles ne passent pas.
 - D1 est SQLite : la migration n'est pas un simple changement d'URL et nécessite une réécriture importante du backend.
+
+## Avancement opérationnel — 2026-12-02 (mise à jour)
+
+- Worker isolé `provisit-api` déployé sur Cloudflare Workers.
+- URL technique : `https://provisit-api.ccds22431.workers.dev`.
+- Bindings confirmés dans les paramètres du Worker :
+  - D1 `PROVISIT_DB` → `provisit-db` (`78084f6f-e7ac-4994-b58a-2f2a4aba92ed`).
+  - R2 `PROVISIT_FILES` → `provisit-files`.
+- Routes de contrôle prévues : `GET /health` et `GET /ready`.
+- Les routes `/api/*` restent volontairement bloquées en HTTP 503 : aucun trafic applicatif n'est accepté avant migration et tests de l'authentification, des autorisations et des workflows.
+- CORS reste fermé par défaut. L'origine exacte de production doit être confirmée avant ouverture.
+- Le déploiement du Worker et ses bindings sont confirmés par l'API Cloudflare. L'appel HTTP de test depuis l'environnement de travail n'a pas pu être validé ; ne pas considérer les routes comme testées de bout en bout.
+
+### Contrôle complémentaire du schéma D1
+
+La base contient les tables métier transférées et les tables d'authentification. Le contrôle SQLite effectué montre toutefois qu'aucun index secondaire, aucune clé étrangère, aucune vue et aucun trigger ne sont actuellement enregistrés dans `sqlite_master`. Cette lacune reste bloquante pour une bascule complète.
+
