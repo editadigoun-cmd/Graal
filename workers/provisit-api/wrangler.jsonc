@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "provisit-api",
+  "main": "index.mjs",
+  "compatibility_date": "2026-12-02",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "PROVISIT_DB",
+      "database_name": "provisit-db",
+      "database_id": "78084f6f-e7ac-4994-b58a-2f2a4aba92ed"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "PROVISIT_FILES",
+      "bucket_name": "provisit-files"
+    }
+  ],
+  "vars": {
+    "APP_ORIGINS": "https://provisit.app"
+  }
+}
