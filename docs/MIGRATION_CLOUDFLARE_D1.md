@@ -94,3 +94,14 @@ L'inspection du code frontend confirme deux parcours Supabase qui doivent être 
 - Déconnexion, sessions persistantes et fermeture de session si le compte est désactivé.
 
 Le frontend actuel dépend toujours de `@supabase/supabase-js` et des variables `VITE_SUPABASE_*`. Aucun de ces parcours ne doit être retiré avant que son équivalent Cloudflare soit testé sur un environnement de préproduction.
+
+### Fondation technique de l'authentification — 2026-12-02
+
+- Tables additives créées dans D1 et présence vérifiée : `auth_sessions`, `auth_recovery_tokens`, `auth_email_otps`, `auth_login_attempts`.
+- Ces tables ne remplacent ni ne modifient les 30 comptes historiques.
+- Code source commité sur `main` pour `POST /api/auth/login`, `GET /api/auth/me` et `POST /api/auth/logout`. La connexion vérifie les hash bcrypt existants via `bcryptjs`, crée des sessions opaques dont seul le SHA-256 est stocké, vérifie le profil actif et limite les tentatives de connexion.
+- Les routes de première connexion et récupération répondent encore 503 car aucun fournisseur d'e-mail transactionnel n'est configuré.
+- **Non déployé / non testé en HTTP** : le Worker en production n'a pas encore reçu cette nouvelle version. La dépendance npm doit être bundlée par Wrangler avant déploiement, puis testée sur un compte de validation. Le frontend utilise encore Supabase.
+- La variable CORS reste fermée : aucune origine frontend n'a été autorisée à ce stade.
+
+Aucune session Cloudflare n'a été émise et aucun mot de passe historique n'a été changé pendant ces travaux.
