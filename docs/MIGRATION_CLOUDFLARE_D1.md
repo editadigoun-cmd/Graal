@@ -64,3 +64,23 @@ La structure D1 créée à ce stade reprend les colonnes, types SQLite compatibl
 
 La base contient les tables métier transférées et les tables d'authentification. Le contrôle SQLite effectué montre toutefois qu'aucun index secondaire, aucune clé étrangère, aucune vue et aucun trigger ne sont actuellement enregistrés dans `sqlite_master`. Cette lacune reste bloquante pour une bascule complète.
 
+
+### Vérification ciblée de la récupération des comptes — 2026-12-02
+
+Un contrôle SQL agrégé a été exécuté directement sur D1 sans lire ni afficher les hash individuels :
+- `auth_users` contient **30 comptes**.
+- Les **30/30** ont un champ `encrypted_password` non vide.
+- Les 30 hash ont une longueur de 60 caractères et le préfixe de format `$2a$`, compatible avec la famille bcrypt.
+- Le contrôle n'a modifié aucune ligne (`rows_written: 0`).
+
+Conséquence : il existe une voie réaliste pour préserver les mots de passe actuels : implémenter dans le Worker une vérification bcrypt compatible `$2a$`, tester cette vérification sur des comptes de test sans exposer les hash, puis réémettre un hash au format retenu après connexion réussie si nécessaire. Le préfixe seul ne prouve pas que chaque mot de passe fonctionnera : il faut valider le coût bcrypt, l'encodage et la bibliothèque de vérification avant ouverture.
+
+Plan de récupération à implémenter :
+1. Conserver les UUID et emails des comptes, les profils, rôles, secteurs, équipes et statuts.
+2. Connexion avec le mot de passe existant par vérification bcrypt compatible ; aucune réinitialisation forcée si le test passe.
+3. Si un hash est invalide ou non compatible, proposer « Mot de passe oublié » avec un jeton aléatoire à usage unique, expirant, stocké sous forme hachée et envoyé à l'adresse du compte via un fournisseur email configuré.
+4. Prévoir le cas des comptes créés par invitation et jamais activés : renvoi d'invitation / définition initiale du mot de passe.
+5. Ne jamais envoyer un mot de passe en clair, ne jamais révéler si un email existe, limiter les tentatives et invalider les sessions après réinitialisation.
+6. Tester les parcours avec des comptes représentatifs VM, superviseur et admin avant toute bascule.
+
+**Statut :** les 30 comptes et leurs hash sont présents ; la compatibilité de connexion n'est pas encore prouvée ; la récupération par email et l'authentification Cloudflare ne sont pas encore implémentées. Supabase reste actif comme solution de repli.
