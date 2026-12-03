@@ -342,6 +342,37 @@ async function vmPortfolio(request, env, origin) {
   }, 200, origin);
 }
 
+async function vmPlanningDerogations(request, env, origin, week) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  if (!validIsoDate(week) || new Date(week + "T00:00:00Z").getUTCDay() !== 1) {
+    return json({ error: "invalid_week_start" }, 400, origin);
+  }
+  const row = await env.PROVISIT_DB.prepare(
+    `SELECT
+       EXISTS (
+         SELECT 1 FROM derogations_planning d
+         WHERE d.actif = 1 AND d.semaine_debut = ?
+           AND (d.vm_id = ? OR (d.equipe_id IS NOT NULL AND d.equipe_id = ?))
+           AND d.lever_zone = 1
+       ) AS zone,
+       EXISTS (
+         SELECT 1 FROM derogations_planning d
+         WHERE d.actif = 1 AND d.semaine_debut = ?
+           AND (d.vm_id = ? OR (d.equipe_id IS NOT NULL AND d.equipe_id = ?))
+           AND d.lever_potentiel = 1
+       ) AS potentiel`
+  ).bind(week, auth.session.id, auth.session.equipe_id || null,
+         week, auth.session.id, auth.session.equipe_id || null).first();
+  // La fonction SQL actuellement déployée ne reconnaît pas SPECIALITE:GENERALISTE :
+  // conserver son résultat false jusqu'à une règle métier explicite et validée.
+  return json({
+    zone: Boolean(row?.zone),
+    potentiel: Boolean(row?.potentiel),
+    generaliste: false
+  }, 200, origin);
+}
+
 async function vmProgrammes(request, env, origin, weeksParam) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -699,6 +730,7 @@ export default {
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/programmes" && request.method === "GET") return vmProgrammes(request, env, origin || "", url.searchParams.get("weeks"));
+    if (url.pathname === "/api/vm/planning/derogations" && request.method === "GET") return vmPlanningDerogations(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/planning/metrics" && request.method === "GET") return vmPlanningMetrics(request, env, origin || "", url.searchParams.get("from"), url.searchParams.get("to"));
     if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
     const vmLineDeleteMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
