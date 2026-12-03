@@ -2098,6 +2098,8 @@ export default {
       }
     }
 
+    if (url.pathname.startsWith("/api/public/avatar/") && request.method === "GET") return publicAvatar(request, env);
+    if (url.pathname === "/api/profile/avatar" && request.method === "POST") return uploadOwnAvatar(request, env, origin || "");
     if (url.pathname === "/api/profile/summary" && request.method === "GET") return profileSummary(request, env, origin || "");
     if (url.pathname === "/api/profile" && request.method === "PATCH") return updateOwnProfile(request, env, origin || "");
     if (url.pathname === "/api/profile/password" && request.method === "POST") return changeOwnPassword(request, env, origin || "");
@@ -2153,6 +2155,47 @@ export default {
       return json({ error: "use_request_and_verify_routes" }, 400, origin || "");
     }
 
+
+
+async function uploadOwnAvatar(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error:"session_invalid" },401,origin);
+  if (!env.PROVISIT_FILES) return json({ error:"file_storage_unavailable" },503,origin);
+  const form = await request.formData();
+  const file = form.get("file");
+  if (!file || typeof file.arrayBuffer !== "function" || file.size < 1 || file.size > 5 * 1024 * 1024) {
+    return json({ error:"invalid_file", message:"Image invalide ou supérieure à 5 Mo." },400,origin);
+  }
+  const allowed = new Set(["image/jpeg","image/png","image/webp","image/gif"]);
+  if (!allowed.has(file.type)) return json({ error:"invalid_image_type", message:"Formats acceptés : JPG, PNG, WEBP ou GIF." },400,origin);
+  const ext = ({ "image/jpeg":"jpg", "image/png":"png", "image/webp":"webp", "image/gif":"gif" })[file.type];
+  const path = `avatars/${session.id}/${crypto.randomUUID()}.${ext}`;
+  await env.PROVISIT_FILES.put(path,file.stream(),{httpMetadata:{contentType:file.type,cacheControl:"public, max-age=86400"}});
+  const url = `https://provisit-api.ccds22431.workers.dev/api/public/avatar/${session.id}`;
+  const previous = await env.PROVISIT_DB.prepare("SELECT avatar_url FROM profiles WHERE id=?").bind(session.id).first();
+  await env.PROVISIT_DB.prepare("UPDATE profiles SET avatar_url=?, updated_at=? WHERE id=?").bind(url,new Date().toISOString(),session.id).run();
+  if (previous?.avatar_url && previous.avatar_url.startsWith(`avatars/${session.id}/`)) {
+    try { await env.PROVISIT_FILES.delete(previous.avatar_url); } catch {}
+  }
+  sessionCache.clear();
+  return json({ avatar_url:url },200,origin);
+}
+
+async function publicAvatar(request, env) {
+  if (!env.PROVISIT_FILES) return new Response("Not found",{status:404});
+  const profileId = new URL(request.url).pathname.split("/").pop() || "";
+  if (!/^[0-9a-f-]{36}$/i.test(profileId)) return new Response("Not found",{status:404});
+  const profile = await env.PROVISIT_DB.prepare("SELECT avatar_url FROM profiles WHERE id=? AND actif=1").bind(profileId).first();
+  const path = profile?.avatar_url;
+  if (typeof path !== "string" || !path.startsWith(`avatars/${profileId}/`)) return new Response("Not found",{status:404});
+  const object = await env.PROVISIT_FILES.get(path);
+  if (!object) return new Response("Not found",{status:404});
+  const headers = new Headers();
+  object.writeHttpMetadata(headers);
+  headers.set("Cache-Control","public, max-age=3600");
+  headers.set("X-Content-Type-Options","nosniff");
+  return new Response(object.body,{headers});
+}
 
 async function profileSummary(request, env, origin) {
   const session = await authenticatedSession(request, env);
