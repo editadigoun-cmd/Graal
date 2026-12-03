@@ -2121,7 +2121,7 @@ async function managementProgrammes(request, env, origin) {
     if(action==="grant_deadline"||action==="revoke_deadline"||action==="toggle_pharmacy_only"||action==="reject"||action==="approve"||action==="validate_day"||action==="invalidate_day"||action==="add_saturday"||action==="grant_duplicate"||action==="force_submit") {
       const id=typeof body.programme_id==="string"?body.programme_id:"";
       if(!id)return json({error:"programme_id_required"},400,origin);
-      const statuses=action==="approve"||action==="reject"?["SOUMIS"]:action==="force_submit"?["BROUILLON"]:action==="validate_day"||action==="invalidate_day"?["BROUILLON","SOUMIS"]:["BROUILLON"];
+      const statuses=action==="approve"||action==="reject"?["SOUMIS"]:action==="force_submit"?["BROUILLON"]:action==="validate_day"?["BROUILLON","SOUMIS"]:action==="invalidate_day"?["BROUILLON","SOUMIS","VALIDE","VERROUILLE"]:["BROUILLON"];
       const scoped=await scopedProgramme(id,statuses);if(scoped.error)return scoped.error;
       const p=scoped.p;
       if(["validate_day","invalidate_day","add_saturday","grant_duplicate","force_submit"].includes(action)&&!isAdmin)return json({error:"admin_required"},403,origin);
@@ -2166,8 +2166,10 @@ async function managementProgrammes(request, env, origin) {
       if(action==="invalidate_day") {
         const jour=body.jour;
         if(!["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"].includes(jour))return json({error:"invalid_day"},400,origin);
-        await db.prepare("UPDATE programme_jours_validation SET statut='EN_COURS',valide_at=NULL,valide_par=NULL,updated_at=? WHERE programme_id=? AND jour=?").bind(now,id,jour).run();
-        await db.prepare("UPDATE programmes_hebdomadaires SET statut='SOUMIS',valide_at=NULL,valide_par=NULL,updated_at=? WHERE id=? AND statut='VALIDE'").bind(now,id).run();
+        const state=await db.prepare("SELECT statut FROM programme_jours_validation WHERE programme_id=? AND jour=?").bind(id,jour).first();
+        if(state?.statut!=="VALIDE")return json({error:"day_not_validated",message:"Cette journée n’est pas validée."},409,origin);
+        await db.prepare("UPDATE programme_jours_validation SET statut='SOUMIS',valide_at=NULL,valide_par=NULL,soumis_at=COALESCE(soumis_at,?),updated_at=? WHERE programme_id=? AND jour=?").bind(now,now,id,jour).run();
+        await db.prepare("UPDATE programmes_hebdomadaires SET statut='SOUMIS',valide_at=NULL,valide_par=NULL,updated_at=? WHERE id=? AND statut IN ('VALIDE','VERROUILLE')").bind(now,id).run();
         return json({ok:true},200,origin);
       }
       if(action==="grant_duplicate") {
@@ -2183,8 +2185,6 @@ async function managementProgrammes(request, env, origin) {
         return json({ok:true},200,origin);
       }
       if(action==="approve") {
-        const days=await db.prepare("SELECT COUNT(*) AS n FROM programme_jours_validation WHERE programme_id=? AND statut='VALIDE' AND jour IN ('LUNDI','MARDI','MERCREDI','JEUDI','VENDREDI')").bind(id).first();
-        if(Number(days?.n||0)!==5)return json({error:"five_days_required",message:"Les cinq journées ouvrables doivent être validées séparément."},409,origin);
         await db.prepare("UPDATE programmes_hebdomadaires SET statut='VALIDE',valide_at=?,valide_par=?,updated_at=? WHERE id=? AND statut='SOUMIS'").bind(now,session.id,now,id).run();
         return json({ok:true},200,origin);
       }
