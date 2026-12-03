@@ -3,7 +3,7 @@ import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 import { IconDownload, IconChevronLeft } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { normalizeText } from '@/lib/text'
 import { parseCsv } from '@/lib/csv'
@@ -117,7 +117,7 @@ interface ImportPortefeuilleAssistantProps {
 }
 
 export default function ImportPortefeuilleAssistant({ onImported }: ImportPortefeuilleAssistantProps) {
-  const { profile } = useAuth()
+  const { profile, session } = useAuth()
   const fileRef = useRef<HTMLInputElement>(null)
   const [etape, setEtape] = useState<'upload' | 'mappage' | 'apercu'>('upload')
   const [fichierNom, setFichierNom] = useState('')
@@ -181,51 +181,33 @@ export default function ImportPortefeuilleAssistant({ onImported }: ImportPortef
   }
 
   async function lancerImport() {
-    if (!profile || lignes.length === 0) return
+    if (!profile || !session?.access_token || lignes.length === 0) return
     const valides = lignes.filter((l) => l.erreurs.length === 0)
+    const invalides = lignes.filter((l) => l.erreurs.length > 0)
     setImporting(true)
     setResultat(null)
-
-    const { data: vms } = await supabase.from('profiles').select('id, email').eq('role', 'vm')
-    const vmParEmail = Object.fromEntries((vms ?? []).filter((v) => v.email).map((v) => [v.email!.toLowerCase(), v.id]))
-
-    let inserts = 0
-    const erreursExec: string[] = []
-
-    for (const l of valides) {
-      const { data: client, error } = await supabase.from('clients').insert({
-        nom: l.nom, centre: l.centre || null, specialite: l.specialite as Specialite, potentiel: l.potentiel as Potentiel,
-        categorie: l.categorie || null, secteur: l.secteur as Secteur, jour_heure_habituel: l.jour_heure || null,
-        contacts: l.contacts || null, observations: l.observations || null,
-        frequence_visite_mensuelle: l.frequence ? Number(l.frequence) : undefined
-      }).select('id').single()
-
-      if (error || !client) { erreursExec.push(`${l.nom} : ${error?.message ?? 'échec insertion'}`); continue }
-      inserts++
-
-      if (l.email_vm) {
-        const vmId = vmParEmail[l.email_vm]
-        if (!vmId) erreursExec.push(`${l.nom} : VM introuvable pour l'email ${l.email_vm} (client créé sans affectation)`)
-        else {
-          const { error: pfError } = await supabase.from('portefeuille').insert({ client_id: client.id, vm_id: vmId })
-          if (pfError) erreursExec.push(`${l.nom} : affectation VM échouée (${pfError.message})`)
+    try {
+      const result = await provisitApi<{created:number;errors:string[]}>('/api/management/portfolio-import',{
+        token:session.access_token,
+        body:{
+          fichier_nom:fichierNom,
+          rows:valides.map(({erreurs,...row})=>row),
+          skipped:invalides.map(l=>({nom:l.nom,erreurs:l.erreurs}))
         }
-      }
+      })
+      const inserts=result.created??0
+      const errors=result.errors??[]
+      setResultat({
+        type:errors.length>0?'error':'success',
+        text:inserts+' client(s) importé(s) sur '+lignes.length+' ligne(s).'+(errors.length>0?' '+errors.length+' erreur(s) : '+errors.slice(0,3).join(' · ')+(errors.length>3?'…':''):'')
+      })
+      recommencer()
+      if(inserts>0)onImported()
+    } catch(error) {
+      setResultat({type:'error',text:error instanceof Error?error.message:'Échec de l’import.'})
+    } finally {
+      setImporting(false)
     }
-
-    await supabase.from('imports_portefeuille').insert({
-      uploaded_by: profile.id, fichier_nom: fichierNom, nb_lignes: lignes.length,
-      nb_erreurs: lignes.length - inserts, statut: erreursExec.length > 0 ? 'TERMINE_AVEC_ERREURS' : 'TERMINE',
-      details: { erreurs: erreursExec, lignes_ignorees: lignes.filter((l) => l.erreurs.length > 0).map((l) => ({ nom: l.nom, erreurs: l.erreurs })) }
-    })
-
-    setImporting(false)
-    setResultat({
-      type: erreursExec.length > 0 ? 'error' : 'success',
-      text: `${inserts} client(s) importé(s) sur ${lignes.length} ligne(s).${erreursExec.length > 0 ? ` ${erreursExec.length} erreur(s) : ${erreursExec.slice(0, 3).join(' · ')}${erreursExec.length > 3 ? '…' : ''}` : ''}`
-    })
-    recommencer()
-    if (inserts > 0) onImported()
   }
 
   const valides = lignes.filter((l) => l.erreurs.length === 0).length
