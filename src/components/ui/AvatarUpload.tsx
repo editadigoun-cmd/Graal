@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { Avatar } from '@/components/ui/Avatar'
 import { IconCamera } from '@/components/ui/icons'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
+import { provisitUpload } from '@/lib/provisitApi'
 
 // Photo de profil éditable : superposée à l'avatar existant (initiales par défaut), bouton
 // appareil photo pour choisir un fichier. Stockée dans le bucket public "avatars", un dossier
@@ -20,16 +20,16 @@ export function AvatarUpload({ size = 72 }: { size?: number }) {
     setUploading(true)
     setError(null)
 
-    const ext = file.name.split('.').pop() || 'jpg'
-    const path = `${profile.id}/avatar-${Date.now()}.${ext}`
-    const { error: uploadError } = await supabase.storage.from('avatars').upload(path, file, { contentType: file.type })
-    if (uploadError) { setError(uploadError.message); setUploading(false); return }
-
-    const { data } = supabase.storage.from('avatars').getPublicUrl(path)
-    const { error: updateError } = await supabase.from('profiles').update({ avatar_url: data.publicUrl }).eq('id', profile.id)
-    setUploading(false)
-    if (updateError) { setError(updateError.message); return }
-    await refreshProfile()
+    try {
+      const token = localStorage.getItem('provisit_access_token') || ''
+      await provisitUpload('/api/profile/avatar', file, file.name || 'avatar', {}, token)
+      setUploading(false)
+      await refreshProfile()
+    } catch (uploadError) {
+      setUploading(false)
+      setError(uploadError instanceof Error ? uploadError.message : 'Envoi de la photo impossible.')
+      return
+    }
     if (fileRef.current) fileRef.current.value = ''
   }
 
