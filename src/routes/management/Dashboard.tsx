@@ -132,28 +132,31 @@ export default function ManagementDashboard() {
 
   async function exporterEvaluations() {
     setExporting(true)
-    const { data: vms } = await supabase.from('profiles').select('id, full_name').eq('role', 'vm').order('full_name')
-    const lignes: string[][] = [['Visiteur médical', 'Mois', 'Taux couverture (%)', 'Ponctualité (%)', 'Exécution planning (%)', 'Discipline clôtures (%)', 'Score global (%)']]
-
-    for (const vm of vms ?? []) {
-      const { data } = await supabase.rpc('score_mensuel_vm', { p_vm_id: vm.id, p_mois: moisExport }).single()
-      const s = data as { taux_couverture?: number; ponctualite?: number; execution_planning?: number; discipline_clotures?: number; score_global?: number } | null
-      lignes.push([
-        vm.full_name, dayjs(moisExport).format('MMMM YYYY'),
-        String(s?.taux_couverture ?? 0), String(s?.ponctualite ?? 0),
-        String(s?.execution_planning ?? 0), String(s?.discipline_clotures ?? 0), String(s?.score_global ?? 0)
-      ])
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit introuvable.')
+      const result = await provisitApi<{
+        evaluations: { id: string; full_name: string; taux_couverture: number; ponctualite: number; execution_planning: number; discipline_clotures: number; score_global: number }[]
+      }>(`/api/management/evaluations/monthly?month=${encodeURIComponent(moisExport)}`, { token })
+      const lignes: string[][] = [['Visiteur médical', 'Mois', 'Taux couverture (%)', 'Ponctualité (%)', 'Exécution planning (%)', 'Discipline clôtures (%)', 'Score global (%)']]
+      for (const vm of result.evaluations ?? []) {
+        lignes.push([
+          vm.full_name, dayjs(moisExport).format('MMMM YYYY'),
+          String(vm.taux_couverture), String(vm.ponctualite),
+          String(vm.execution_planning), String(vm.discipline_clotures), String(vm.score_global)
+        ])
+      }
+      const csv = lignes.map((l) => l.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\\r\\n')
+      const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `evaluations-${dayjs(moisExport).format('YYYY-MM')}.csv`
+      a.click()
+      URL.revokeObjectURL(url)
+    } finally {
+      setExporting(false)
     }
-
-    const csv = lignes.map((l) => l.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n')
-    const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `evaluations-${dayjs(moisExport).format('YYYY-MM')}.csv`
-    a.click()
-    URL.revokeObjectURL(url)
-    setExporting(false)
   }
 
   async function voirPhoto(path: string, id: string) {
