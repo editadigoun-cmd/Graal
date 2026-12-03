@@ -84,12 +84,6 @@ export default function ManagementDashboard() {
           superviseur_visites: number
         }>('/api/management/dashboard/overview', { token })
       ])
-      // Requête volontairement sans embed equipes(nom) : cette combinaison précise
-      // (filtre role=eq.vm + jointure) ne renvoyait jamais de réponse observable dans les
-      // logs Supabase (uniquement le préflight CORS, jamais le GET), laissant `profiles`
-      // à null et donc TOUTES les statistiques du dashboard à zéro en permanence. On
-      // reconstruit le nom d'équipe côté client à partir de la liste `equipes` déjà chargée
-      // séparément (nécessaire de toute façon pour le filtre), ce qui évite l'embed fragile.
       const visibleProfiles = cloudProgress.progress ?? []
       const visibleEquipes = cloudProgress.equipes ?? []
 
