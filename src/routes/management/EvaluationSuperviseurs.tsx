@@ -127,7 +127,7 @@ export default function EvaluationSuperviseurs() {
     try {
       await provisitApi('/api/management/supervisor-evaluations',{token:session.access_token,body:{
         superviseur_id:selected.superviseur_id,mois:selected.mois,staffs_realises:staffs,
-        rapport_mensuel_score:rapportScore,appreciation,recommandations
+        rapport_mensuel_score:rapportScore,appreciation,recommandations:recommendations
       }})
       setSelected(null)
       await load()
