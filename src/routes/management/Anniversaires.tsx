@@ -25,11 +25,11 @@ export default function ManagementAnniversaires(){
   if(!session?.access_token)return
   setLoading(true)
   try{
-   const data=await provisitApi<{items:Birthday[]}>('/api/management/anniversaires',{token:session.access_token})
+   const data=await provisitApi<{items:(Birthday & {full_name:string|null;avatar_url:string|null})[]}>('/api/management/anniversaires',{token:session.access_token})
    const rows=(data.items??[]).map(x=>({...x,photo_url:x.photo_url?.startsWith('birthdays/')?'https://provisit-api.ccds22431.workers.dev/api/public/birthday-photo/'+x.id:x.photo_url})) as Birthday[]
    setItems(rows)
    const linked=(data.items??[]).filter(x=>x.profile_id)
-   setMembers(Object.fromEntries(linked.map(x=>[x.profile_id!,{id:x.profile_id!,full_name:x.nom,avatar_url:null}])))
+   setMembers(Object.fromEntries(linked.map(x=>[x.profile_id!,{id:x.profile_id!,full_name:x.full_name||x.nom,avatar_url:x.avatar_url}])))
    setSelectedId(v=>v&&rows.some(x=>x.id===v)?v:rows[0]?.id??'')
   }catch(error){setNotice({ok:false,text:error instanceof Error?error.message:'Chargement impossible.'})}
   finally{setLoading(false)}
