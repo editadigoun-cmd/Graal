@@ -150,7 +150,8 @@ export default function PortefeuilleGrille({ mode }: { mode: Mode }) {
       }})
       setClients(rows=>[...rows,data.client].sort((a,b)=>a.nom.localeCompare(b.nom)))
       setVmLinks(rows=>[...rows,...data.vm_ids.map(vm_id=>({client_id:data.client.id,vm_id}))])
-      if(data.superviseur_id)setSupervisorLinks(rows=>[...rows,{client_id:data.client.id,superviseur_id:data.superviseur_id}])
+      const supervisorId=data.superviseur_id
+      if(supervisorId)setSupervisorLinks(rows=>[...rows,{client_id:data.client.id,superviseur_id:supervisorId}])
       setNewClient({nom:'',centre:'',specialite:'GENERALISTE',potentiel:'MOYEN',secteur:'A',frequence_visite_mensuelle:'1',contacts:'',observations:'',vmIds:[],superviseurId:''})
       setNewClientOpen(false);setNotice('Nouveau client créé.')
     }catch(error){setNotice('Création impossible : '+(error instanceof Error?error.message:'erreur'))}
