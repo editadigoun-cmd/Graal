@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/Button'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { IconChevronLeft, IconChevronRight, IconDownload, IconCheckCircle } from '@/components/ui/icons'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { isoWeekMonday } from '@/lib/time'
 import { ouvrirReportingHebdo } from '@/lib/pdf'
 import type { Database } from '@/types/database'
@@ -41,33 +41,31 @@ export default function Reporting() {
     if (!session) return
     setLoading(true)
     setSaved(false)
-    Promise.all([
-      supabase.from('reporting_hebdomadaire').select('*').eq('vm_id', session.user.id).eq('semaine_debut', semaineDebut).maybeSingle(),
-      supabase.from('v_taux_realisation_hebdomadaire').select('*').eq('vm_id', session.user.id).eq('semaine_debut', semaineDebut),
-      supabase.from('v_score_hebdomadaire_pondere').select('*').eq('vm_id', session.user.id).eq('semaine_debut', semaineDebut).maybeSingle()
-    ]).then(([r, t, s]) => {
-      setReporting(r.data ?? {})
-      setTaux(t.data ?? [])
-      setScorePondere(s.data ?? null)
-      setLoading(false)
-    })
+    provisitApi<{reporting:Partial<Reporting>;taux:TauxHebdo[];scorePondere:ScorePondere|null}>(`/api/vm/reporting?week=${encodeURIComponent(semaineDebut)}`,{token:session.access_token})
+      .then(data=>{
+        setReporting(data.reporting??{})
+        setTaux(data.taux??[])
+        setScorePondere(data.scorePondere??null)
+      })
+      .catch(error=>console.error('VM reporting load failed',error))
+      .finally(()=>setLoading(false))
   }, [session, semaineDebut])
 
   async function enregistrer() {
     if (!session) return
     setSaving(true)
     const payload = {
-      vm_id: session.user.id,
-      semaine_debut: semaineDebut,
-      analyse_generale: reporting.analyse_generale ?? null,
-      points_forts: reporting.points_forts ?? null,
-      veille_concurrentielle: reporting.veille_concurrentielle ?? null,
-      suggestions: reporting.suggestions ?? null,
-      appreciation_personnelle: reporting.appreciation_personnelle ?? null
+      analyse_generale: reporting.analyse_generale ?? '',
+      points_forts: reporting.points_forts ?? '',
+      veille_concurrentielle: reporting.veille_concurrentielle ?? '',
+      suggestions: reporting.suggestions ?? '',
+      appreciation_personnelle: reporting.appreciation_personnelle ?? ''
     }
-    const { error } = await supabase.from('reporting_hebdomadaire').upsert(payload, { onConflict: 'vm_id,semaine_debut' })
-    setSaving(false)
-    if (!error) { setSaved(true); setTimeout(() => setSaved(false), 2000) }
+    try {
+      await provisitApi('/api/vm/reporting?week='+encodeURIComponent(semaineDebut),{token:session.access_token,body:payload})
+      setSaved(true); setTimeout(() => setSaved(false), 2000)
+    } catch(error) { console.error('VM reporting save failed',error) }
+    finally { setSaving(false) }
   }
 
   const totalPrevu = taux.reduce((s, t) => s + (t.prevues ?? 0), 0)
