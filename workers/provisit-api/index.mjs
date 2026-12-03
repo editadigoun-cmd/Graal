@@ -2972,6 +2972,45 @@ async function vmEligibleClients(request, env, origin) {
   return json({ data, portefeuille_ids: portfolioIds }, 200, origin);
 }
 
+
+async function vmClientDetail(request,env,origin,clientId){
+ const session=await authenticatedSession(request,env);
+ if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+ if(session.role!=="vm")return json({error:"role_not_allowed"},403,origin);
+ if(!clientId||clientId.length>128)return json({error:"invalid_client_id"},400,origin);
+ const db=env.PROVISIT_DB;
+ const client=await db.prepare("SELECT c.* FROM clients c JOIN portefeuille pf ON pf.client_id=c.id WHERE c.id=? AND pf.vm_id=? AND c.actif=1 LIMIT 1").bind(clientId,session.id).first();
+ if(!client)return json({error:"client_not_found"},404,origin);
+ const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo",year:"numeric",month:"2-digit"}).formatToParts(new Date());
+ const year=parts.find(x=>x.type==="year")?.value,month=parts.find(x=>x.type==="month")?.value;
+ const monthStart=year+"-"+month+"-01";
+ const [monthCount,lastVisit,visits,justification]=await Promise.all([
+  db.prepare("SELECT COUNT(*) AS total FROM visites WHERE client_id=? AND vm_id=? AND statut='REALISEE' AND jour>=?").bind(clientId,session.id,monthStart).first(),
+  db.prepare("SELECT MAX(jour) AS derniere FROM visites WHERE client_id=? AND vm_id=? AND statut='REALISEE'").bind(clientId,session.id).first(),
+  db.prepare("SELECT * FROM visites WHERE client_id=? AND vm_id=? ORDER BY jour DESC,horodatage DESC LIMIT 20").bind(clientId,session.id).all(),
+  db.prepare("SELECT * FROM justifications_frequence WHERE client_id=? AND vm_id=? AND mois=? LIMIT 1").bind(clientId,session.id,monthStart).first()
+ ]);
+ const count=Number(monthCount?.total||0),target=Number(client.frequence_visite_mensuelle||0);
+ return json({client,freq:{client_id:clientId,visites_mois_courant:count,frequence_visite_mensuelle:target,frequence_respectee:target===0||count>=target,derniere_visite:lastVisit?.derniere||null,prochaine_visite_due:null},visites:visits.results||[],justification:justification||null,mois:monthStart},200,origin);
+}
+async function saveVmClientJustification(request,env,origin,clientId){
+ const session=await authenticatedSession(request,env);
+ if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+ if(session.role!=="vm")return json({error:"role_not_allowed"},403,origin);
+ const body=await requestJson(request),value=typeof body?.justification==="string"?body.justification.trim().slice(0,5000):"";
+ if(!clientId||!value)return json({error:"invalid_justification"},400,origin);
+ const client=await env.PROVISIT_DB.prepare("SELECT c.id FROM clients c JOIN portefeuille pf ON pf.client_id=c.id WHERE c.id=? AND pf.vm_id=? AND c.actif=1 LIMIT 1").bind(clientId,session.id).first();
+ if(!client)return json({error:"client_not_found"},404,origin);
+ const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo",year:"numeric",month:"2-digit"}).formatToParts(new Date());
+ const month=new Date(Date.UTC(Number(parts.find(x=>x.type==="year")?.value),Number(parts.find(x=>x.type==="month")?.value)-1,1)).toISOString().slice(0,10);
+ const existing=await env.PROVISIT_DB.prepare("SELECT id FROM justifications_frequence WHERE client_id=? AND vm_id=? AND mois=? LIMIT 1").bind(clientId,session.id,month).first();
+ const now=new Date().toISOString();
+ if(existing)await env.PROVISIT_DB.prepare("UPDATE justifications_frequence SET justification=?,updated_at=? WHERE id=?").bind(value,now,existing.id).run();
+ else await env.PROVISIT_DB.prepare("INSERT INTO justifications_frequence(id,client_id,vm_id,mois,justification,created_at,updated_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(),clientId,session.id,month,value,now,now).run();
+ const saved=await env.PROVISIT_DB.prepare("SELECT * FROM justifications_frequence WHERE client_id=? AND vm_id=? AND mois=? LIMIT 1").bind(clientId,session.id,month).first();
+ return json({justification:saved},200,origin);
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3010,6 +3049,9 @@ export default {
 
     if (url.pathname.startsWith("/api/public/avatar/") && request.method === "GET") return publicAvatar(request, env);
     if (url.pathname === "/api/profile/avatar" && request.method === "POST") return uploadOwnAvatar(request, env, origin || "");
+    const vmClientMatch = url.pathname.match(/^\/api\/vm\/client\/([^/]+)$/);
+    if (vmClientMatch && request.method === "GET") return vmClientDetail(request,env,origin || "",decodeURIComponent(vmClientMatch[1]));
+    if (vmClientMatch && request.method === "POST") return saveVmClientJustification(request,env,origin || "",decodeURIComponent(vmClientMatch[1]));
     if (url.pathname === "/api/management/team-members" && ["GET","POST","PATCH"].includes(request.method)) return managementTeamMembers(request, env, origin || "");
     if (url.pathname === "/api/management/absences" && ["GET","POST","PATCH"].includes(request.method)) return managementAbsences(request, env, origin || "");
     if (url.pathname === "/api/supervisor/planning" && ["GET","POST"].includes(request.method)) return supervisorPlanningApi(request, env, origin || "");
