@@ -3,7 +3,7 @@ import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 import { IconBell, IconCheckCircle } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 
 type NotificationRow = {
@@ -26,54 +26,46 @@ export default function ManagementNotifications() {
   const [testResult, setTestResult] = useState('')
 
   const load = useCallback(async () => {
-    if (!profile?.id) return
+    const token = localStorage.getItem('provisit_access_token')
+    if (!profile?.id || !token) { setRows([]); setLoading(false); return }
     setLoading(true)
-    const { data: me } = await supabase.from('profiles').select('role').eq('id', profile.id).maybeSingle()
-    const { data, error } = await supabase
-      .from('notifications')
-      .select('id,type,titre,corps,lue,metadata,created_at')
-      .eq('profile_id', profile.id)
-      .order('created_at', { ascending: false })
-      .limit(200)
-    if (error) setError(error.message)
-    else if (me?.role === 'superviseur') {
-      const { data: teamIds, error: teamError } = await supabase.rpc('supervised_equipe_ids')
-      if (teamError || !teamIds?.length) setRows([])
-      else {
-        const { data: members } = await supabase.from('profiles').select('id').eq('role', 'vm').in('equipe_id', teamIds)
-        const memberIds = new Set((members ?? []).map(member => member.id))
-        const allowed = (data ?? []).filter((row: NotificationRow) => {
-          if (row.type === 'ANNIVERSAIRE_J2') return false
-          const meta = row.metadata ?? {}
-          const equipeId = String(meta.equipe_id ?? meta.team_id ?? '')
-          const memberId = String(meta.vm_id ?? meta.profile_id ?? meta.collaborateur_id ?? meta.actor_id ?? '')
-          return teamIds.includes(equipeId) || memberIds.has(memberId)
-        })
-        setRows(allowed as NotificationRow[])
-      }
+    try {
+      const result = await provisitApi<{ data: NotificationRow[] }>('/api/notifications', { token })
+      setRows(Array.isArray(result.data) ? result.data : [])
       setError('')
-    } else { setRows((data ?? []) as NotificationRow[]); setError('') }
-    setLoading(false)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Chargement des notifications impossible.')
+    } finally {
+      setLoading(false)
+    }
   }, [profile?.id])
-
   useEffect(() => { void load() }, [load])
 
   async function markRead(id: string) {
+    const token = localStorage.getItem('provisit_access_token')
+    if (!token) return
     setBusy(true)
-    const { error } = await supabase.from('notifications').update({ lue: true }).eq('id', id)
-    if (error) setError(error.message)
-    else setRows(current => current.map(row => row.id === id ? { ...row, lue: true } : row))
-    setBusy(false)
+    try {
+      await provisitApi('/api/notifications', { token, method: 'PATCH', body: { ids: [id] } })
+      setRows(current => current.map(row => row.id === id ? { ...row, lue: true } : row))
+      setError('')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Mise à jour impossible.')
+    } finally { setBusy(false) }
   }
 
   async function markAllRead() {
     const unread = rows.filter(row => !row.lue)
-    if (!unread.length) return
+    const token = localStorage.getItem('provisit_access_token')
+    if (!unread.length || !token) return
     setBusy(true)
-    const { error } = await supabase.from('notifications').update({ lue: true }).eq('lue', false).in('id', unread.map(row => row.id))
-    if (error) setError(error.message)
-    else setRows(current => current.map(row => ({ ...row, lue: true })))
-    setBusy(false)
+    try {
+      await provisitApi('/api/notifications', { token, method: 'PATCH', body: { all: true } })
+      setRows(current => current.map(row => ({ ...row, lue: true })))
+      setError('')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Mise à jour impossible.')
+    } finally { setBusy(false) }
   }
 
   const unread = rows.filter(row => !row.lue).length
