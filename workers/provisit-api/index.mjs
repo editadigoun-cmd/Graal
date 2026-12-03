@@ -1806,12 +1806,12 @@ async function managementDashboardMetrics(request, env, origin) {
        FROM clients c
        JOIN portefeuille pf ON pf.client_id=c.id
        JOIN profiles p ON p.id=pf.vm_id AND p.role='vm' AND p.actif=1
-       LEFT JOIN visites v ON v.client_id=c.id AND v.vm_id=p.id AND v.statut='REALISEE' AND v.jour>=?
+       LEFT JOIN visites v ON v.client_id=c.id AND v.vm_id=p.id AND v.statut='REALISEE' AND v.jour>=? AND v.jour<?
        WHERE c.actif=1 AND c.frequence_visite_mensuelle>0 ${scopeSql}
        GROUP BY c.id,c.nom,c.potentiel,c.frequence_visite_mensuelle,p.vm_id,p.full_name,p.equipe_id
        HAVING SUM(CASE WHEN v.id IS NOT NULL THEN 1 ELSE 0 END)<c.frequence_visite_mensuelle
        ORDER BY p.full_name,c.nom`
-    ).bind(monthStart,...scopeParams).all(),
+    ).bind(monthStart,new Date(new Date(monthStart + 'T00:00:00Z').setUTCMonth(new Date(monthStart + 'T00:00:00Z').getUTCMonth()+1)).toISOString().slice(0,10),...scopeParams).all(),
     env.PROVISIT_DB.prepare(
       `SELECT jf.client_id,jf.vm_id FROM justifications_frequence jf
        JOIN profiles p ON p.id=jf.vm_id WHERE jf.mois=? ${scopeSql.replaceAll("p.equipe_id","p.equipe_id")}`
@@ -1869,16 +1869,6 @@ async function managementMonthlyEvaluations(request, env, origin) {
         (SELECT COUNT(*) FROM programmes_hebdomadaires ph WHERE ph.vm_id=p.id AND ph.semaine_debut>=? AND ph.semaine_debut<?) AS programmes,
         (SELECT COUNT(*) FROM programmes_hebdomadaires ph WHERE ph.vm_id=p.id AND ph.semaine_debut>=? AND ph.semaine_debut<?
           AND ph.soumis_at IS NOT NULL AND ph.soumis_at <= datetime(ph.semaine_debut, '-4 days', '+21 hours')) AS programmes_a_temps,
-        (SELECT COUNT(*) FROM (
-          SELECT ph.id,pl.jour,
-            SUM(CASE WHEN v.statut='REALISEE' THEN 1 ELSE 0 END)*1.0/COUNT(*) AS taux
-          FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id
-          LEFT JOIN visites v ON v.programme_ligne_id=pl.id AND v.vm_id=ph.vm_id
-          LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour
-          WHERE ph.vm_id=p.id AND ph.semaine_debut>=? AND ph.semaine_debut<?
-            AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE')
-          GROUP BY ph.id,pl.jour
-        )) AS jours_valides,
         (SELECT COALESCE(AVG(taux),1) FROM (
           SELECT ph.id,pl.jour,
             SUM(CASE WHEN v.statut='REALISEE' THEN 1 ELSE 0 END)*1.0/COUNT(*) AS taux
