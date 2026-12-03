@@ -8,7 +8,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { IconCheckCircle, IconChevronRight, IconAlert, IconDownload, IconMoon } from '@/components/ui/icons'
 import { useVisitesDuJour } from '@/features/data/useVisitesDuJour'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { nowBenin, todayBenin } from '@/lib/time'
 import { ouvrirFicheJour } from '@/lib/pdf'
 import dayjs from 'dayjs'
@@ -38,9 +38,12 @@ export default function Visites() {
 
   useEffect(() => {
     if (!session) return
-    supabase.from('clotures_journalieres').select('statut, heure_cloture')
-      .eq('vm_id', session.user.id).eq('jour', todayBenin().format('YYYY-MM-DD')).maybeSingle()
-      .then(({ data }) => setCloture(data ?? null))
+    const token = localStorage.getItem('provisit_access_token')
+    if (!token) { setCloture(null); return }
+    provisitApi<{ data: { statut: string; heure_cloture: string | null } | null }>(
+      `/api/vm/closure?date=${todayBenin().format('YYYY-MM-DD')}`, { token }
+    ).then((result) => setCloture(result.data ?? null))
+      .catch(() => setCloture(null))
   }, [session])
 
   function exporterFiche() {
