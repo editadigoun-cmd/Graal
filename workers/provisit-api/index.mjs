@@ -127,7 +127,8 @@ async function issueEmailOtp(request, env, origin, purpose) {
      WHERE lower(u.email) = ? AND u.deleted_at IS NULL AND p.actif = 1 LIMIT 1`
   ).bind(email).first();
 
-  // Tout compte actif peut confirmer son adresse et définir/réinitialiser son mot de passe.\n  const eligible = Boolean(user);
+  // Tout compte actif peut confirmer son adresse et définir/réinitialiser son mot de passe.
+  const eligible = Boolean(user);
   if (!eligible) return json({ ok: true, message: "Si ce compte est éligible, un code sera envoyé par e-mail." }, 200, origin);
 
   const now = new Date();
