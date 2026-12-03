@@ -2252,7 +2252,7 @@ async function managementActivityPlans(request, env, origin) {
       db.prepare(`SELECT p.*,pr.full_name AS superviseur_nom FROM plans_activites_mensuels p LEFT JOIN profiles pr ON pr.id=p.superviseur_id ${isAdmin?"":"WHERE p.equipe_id IN ("+marks+")"} ORDER BY p.mois DESC,p.created_at DESC LIMIT 300`).bind(...(isAdmin?[]:teamIds)).all(),
       session.role==="superviseur"&&month?db.prepare("SELECT nouvelle_limite FROM delais_supplementaires_mensuels WHERE type_plan='ACTIVITE' AND superviseur_id=? AND mois=? LIMIT 1").bind(session.id,month).first():Promise.resolve(null)
     ]);
-    return json({equipes:equipes.results||[],supervisedIds:teamIds,plans:(plans.results||[]).map(p=>({...p,contenu:parseJson(p.contenu,{})})),deadline:deadline?.nouvelle_limite||null},200,origin);
+    return json({equipes:equipes.results||[],supervisedIds:teamIds,plans:(plans.results||[]).map(p=>({...p,contenu:(()=>{try{return JSON.parse(p.contenu||"{}")}catch{return {}}})()})),deadline:deadline?.nouvelle_limite||null},200,origin);
   }
   if(request.method!=="POST")return json({error:"method_not_allowed"},405,origin);
   const body=await requestJson(request),action=body?.action,now=new Date().toISOString();
@@ -2315,7 +2315,7 @@ async function downloadActivityPlanFile(request,env,origin){
   if(!match)return json({error:"invalid_file_path"},400,origin);
   const [,supervisorId,month]=match;
   const plan=await env.PROVISIT_DB.prepare("SELECT equipe_id,contenu FROM plans_activites_mensuels WHERE superviseur_id=? AND mois=? ORDER BY created_at DESC LIMIT 1").bind(supervisorId,month).first();
-  const parsed=parseJson(plan?.contenu,{});
+  let parsed={};try{parsed=JSON.parse(plan?.contenu||"{}")}catch{}
   const allowedFiles=Array.isArray(parsed?.fichiers)?parsed.fichiers:[];
   if(!plan||!allowedFiles.some(f=>f.path===path))return json({error:"file_not_found"},404,origin);
   if(session.role!=="admin"){
