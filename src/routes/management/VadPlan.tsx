@@ -54,6 +54,7 @@ export default function VadPlan() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
+  const [refreshKey, setRefreshKey] = useState(0)
 
   useEffect(() => {
     if(!profile?.id||!authSession?.access_token)return
@@ -62,7 +63,7 @@ export default function VadPlan() {
       try{
         const data=await provisitApi<{vms:Vm[]}>('/api/supervisor/vad?jour='+jour,{token:authSession.access_token})
         if(!active)return
-        const visible=(data.vms??[]).filter(v=>profile.role==='admin'||v.equipe_id)
+        const visible=(data.vms??[]).filter(v=>(profile.role==='admin'||!!v.equipe_id)&&(profile.id!=='847d0024-7def-45d1-a669-d7276502ca32'||SUD_VM_IDS.has(v.id)))
         setVms(visible)
         if(visible.length)setVmId(current=>current||visible[0].id)
       }catch(error){if(active)setNotice(error instanceof Error?error.message:'Chargement des VM impossible.')}
@@ -111,7 +112,7 @@ export default function VadPlan() {
     }
     void loadDay()
     return()=>{active=false}
-  },[vmId,jour,profile?.id,profile?.role,authSession?.access_token])
+  },[vmId,jour,profile?.id,profile?.role,authSession?.access_token,refreshKey])
 
   useEffect(() => {
     if (session?.statut !== 'EN_COURS' || !session.started_at) return
@@ -137,6 +138,7 @@ export default function VadPlan() {
         action:'start',vm_id:vmId,jour,mode,start_latitude:pos?.latitude??null,start_longitude:pos?.longitude??null
       }})
       setNotice(pos?'VAD démarré. Position GPS enregistrée.':'VAD démarré. Position GPS indisponible sur cet appareil.')
+      setRefreshKey(v=>v+1)
     }catch(error){setNotice(error instanceof Error?error.message:'Démarrage du VAD impossible.')}
     finally{setSaving(false)}
   }
@@ -156,6 +158,7 @@ export default function VadPlan() {
         end_latitude:pos?.latitude??null,end_longitude:pos?.longitude??null
       }})
       setNotice('VAD clôturé et compte rendu enregistré.')
+      setRefreshKey(v=>v+1)
     }catch(error){setNotice(error instanceof Error?error.message:'Clôture du VAD impossible.')}
     finally{setSaving(false)}
   }
