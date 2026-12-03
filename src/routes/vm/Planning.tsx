@@ -457,12 +457,18 @@ export default function Planning() {
     if (!programme) return
     setSubmitting(true)
     setResultat(null)
-    const { data, error } = await supabase.rpc('soumettre_programme_hebdomadaire', { p_programme_id: programme.id })
-    setSubmitting(false)
-    if (error) setError(error.message)
-    else {
-      setResultat(data as { statut: string; message?: string; conformite?: unknown[] })
-      reload()
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit introuvable.')
+      const result = await provisitApi<{ data: { statut: string; message?: string; conformite?: unknown[] } }>('/api/vm/planning/submit-week', {
+        token, method: 'POST', body: { programme_id: programme.id }
+      })
+      setResultat(result.data)
+      await reload()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Impossible de soumettre le programme hebdomadaire.')
+    } finally {
+      setSubmitting(false)
     }
   }
 
