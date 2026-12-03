@@ -373,29 +373,23 @@ export function MedicalFields({ onSubmit, saving, hideCard }: {
   useEffect(() => {
     if (!profile?.id) return
     let active = true
-    async function getTeamIds() {
-      if (profile.role === 'superviseur') {
-        const { data } = await supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id)
-        return (data ?? []).map((x: { equipe_id: string }) => x.equipe_id)
-      }
-      return profile.equipe_id ? [profile.equipe_id] : []
-    }
     async function loadProducts() {
-      const teamIds = await getTeamIds()
-      if (!teamIds.length) { if (active) setProduitsCatalogue([]); return }
-      const key = `produits-equipes:${teamIds.slice().sort().join(',')}`
+      const key = `produits-equipe:${profile.equipe_id ?? profile.role}`
       if (!navigator.onLine) {
         const cached = await getOfflineSnapshot<Produit[]>(profile.id, key)
         if (active) setProduitsCatalogue(cached?.data ?? [])
         return
       }
-      const { data, error } = await supabase.from('produits').select('*').eq('actif', true).in('equipe_id', teamIds).order('nom')
-      if (data) {
-        if (active) setProduitsCatalogue(data)
-        await saveOfflineSnapshot(profile.id, key, data)
-      } else if (error) {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) { if (active) setProduitsCatalogue([]); return }
+      try {
+        const result = await provisitApi<{ data: Produit[] }>('/api/vm/products', { token })
+        if (active) setProduitsCatalogue(result.data ?? [])
+        await saveOfflineSnapshot(profile.id, key, result.data ?? [])
+      } catch (error) {
         const cached = await getOfflineSnapshot<Produit[]>(profile.id, key)
         if (active) setProduitsCatalogue(cached?.data ?? [])
+        console.error('Chargement du catalogue D1 impossible :', error)
       }
     }
     void loadProducts()
@@ -486,14 +480,23 @@ export function PharmacieFields({ onSubmit, saving, hideCard }: {
   useEffect(() => {
     if (!profile?.id) return
     async function loadProducts() {
-      let teamIds: string[] = []
-      if (profile.role === 'superviseur') {
-        const { data } = await supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id)
-        teamIds = (data ?? []).map((x: { equipe_id: string }) => x.equipe_id)
-      } else if (profile.equipe_id) teamIds = [profile.equipe_id]
-      if (!teamIds.length) { setProduitsCatalogue([]); return }
-      const { data } = await supabase.from('produits').select('*').eq('actif', true).in('equipe_id', teamIds).order('nom')
-      setProduitsCatalogue(data ?? [])
+      const key = `produits-equipe:${profile.equipe_id ?? profile.role}`
+      if (!navigator.onLine) {
+        const cached = await getOfflineSnapshot<Produit[]>(profile.id, key)
+        setProduitsCatalogue(cached?.data ?? [])
+        return
+      }
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) { setProduitsCatalogue([]); return }
+      try {
+        const result = await provisitApi<{ data: Produit[] }>('/api/vm/products', { token })
+        setProduitsCatalogue(result.data ?? [])
+        await saveOfflineSnapshot(profile.id, key, result.data ?? [])
+      } catch (error) {
+        const cached = await getOfflineSnapshot<Produit[]>(profile.id, key)
+        setProduitsCatalogue(cached?.data ?? [])
+        console.error('Chargement du catalogue D1 impossible :', error)
+      }
     }
     void loadProducts()
   }, [profile?.id, profile?.equipe_id, profile?.role])
