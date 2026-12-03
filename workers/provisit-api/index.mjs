@@ -2209,9 +2209,12 @@ async function managementProgrammes(request, env, origin) {
         const weak=thursday.filter(x=>x.potentiel==="FAIBLE").length;
         const maxWeak=Number((await db.prepare("SELECT value FROM parametres WHERE key='seuil_faible_jeudi_pourcentage_max'").first())?.value||50);
         if(!p.mode_pharmacie_uniquement&&!fawaz&&!derogPotentiel&&thursday.length&&weak/thursday.length>maxWeak/100)return json({error:"thursday_weak_limit",message:"La part de clients FAIBLES le jeudi dépasse le seuil autorisé ("+maxWeak+" %)."},400,origin);
+        if(p.mode_pharmacie_uniquement&&lines.some(x=>x.type_visite!=="PHARMACIE"))return json({error:"pharmacy_only_violation",message:"Ce programme est en mode pharmacie uniquement : seules les pharmacies sont autorisées."},400,origin);
         const quotas=(await db.prepare("SELECT cible,quota_hebdomadaire FROM quotas_cibles WHERE equipe_id=?").bind(p.equipe_id).all()).results||[];
+        const mappings=(await db.prepare("SELECT cible,specialite FROM cible_specialite_map WHERE equipe_id=?").bind(p.equipe_id).all()).results||[];
+        const map=new Map(mappings.map(x=>[x.specialite,x.cible]));
         const counts={};
-        for(const line of lines){const key=line.specialite==="PHARMACIE"?"PHARMACIE":line.specialite||"AUTRE";counts[key]=(counts[key]||0)+1;}
+        for(const line of lines){const key=map.get(line.specialite);if(key)counts[key]=(counts[key]||0)+1;}
         await db.prepare("DELETE FROM programme_conformite WHERE programme_id=?").bind(id).run();
         for(const q of quotas){const n=Number(counts[q.cible]||0);await db.prepare("INSERT INTO programme_conformite (id,programme_id,cible,quota_attendu,quantite_programmee,statut,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,q.cible,q.quota_hebdomadaire,n,n===q.quota_hebdomadaire?"CONFORME":n<q.quota_hebdomadaire?"SOUS_COUVERT":"SUR_COUVERT",now).run();}
         const sectorExempt=["2aada0be-9c4c-4e00-b366-cc3b7bc4ff7f","96388406-e88e-4146-a372-1df07481c8e4"].includes(p.vm_id)||String(p.full_name||"").toUpperCase().includes("FAWAZ");
