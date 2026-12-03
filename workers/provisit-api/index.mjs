@@ -1410,6 +1410,28 @@ async function vmDashboard(request, env, origin) {
   }, 200, origin);
 }
 
+async function managementPortfolio(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  if (!["superviseur", "admin"].includes(session.role)) return json({ error: "role_not_allowed" }, 403, origin);
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Porto-Novo", year: "numeric", month: "2-digit", day: "2-digit"
+  }).format(new Date());
+  const [clients, visits] = await Promise.all([
+    env.PROVISIT_DB.prepare(
+      `SELECT c.id, c.nom, c.centre, c.specialite, c.potentiel, c.secteur
+       FROM portefeuille_superviseurs ps
+       JOIN clients c ON c.id = ps.client_id
+       WHERE ps.superviseur_id = ? AND c.actif = 1
+       ORDER BY c.nom`
+    ).bind(session.id).all(),
+    env.PROVISIT_DB.prepare(
+      "SELECT COUNT(*) AS count FROM visites WHERE vm_id = ? AND jour = ? AND statut = 'REALISEE'"
+    ).bind(session.id, today).first()
+  ]);
+  return json({ data: clients.results || [], visites: Number(visits?.count || 0), date: today }, 200, origin);
+}
+
 async function vmEligibleClients(request, env, origin) {
   const auth = await requireVm(request, env);
   if (auth.error) return auth.error;
@@ -1498,6 +1520,7 @@ export default {
     if (url.pathname === "/api/push/devices" && ["GET", "POST", "DELETE"].includes(request.method)) return pushDevice(request, env, origin || "");
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
+    if (url.pathname === "/api/management/portfolio" && request.method === "GET") return managementPortfolio(request, env, origin || "");
     if (url.pathname === "/api/vm/planning/eligible-clients" && request.method === "GET") return vmEligibleClients(request, env, origin || "");
     if (url.pathname === "/api/vm/products" && request.method === "GET") return vmProducts(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
