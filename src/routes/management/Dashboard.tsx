@@ -7,6 +7,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { Button } from '@/components/ui/Button'
 import { IconStethoscope, IconCheckCircle, IconAlert, IconUsers, IconDownload, IconCamera } from '@/components/ui/icons'
 import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { todayBenin, nowBenin, isoWeekMonday } from '@/lib/time'
 import dayjs from 'dayjs'
@@ -72,6 +73,12 @@ export default function ManagementDashboard() {
     async function load() {
       const today = todayBenin().format('YYYY-MM-DD')
       const semaineProchaine = isoWeekMonday(nowBenin().add(7, 'day')).format('YYYY-MM-DD')
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit introuvable.')
+      const cloudProgress = await provisitApi<{
+        progress: VmProgress[]
+        equipes: { id: string; nom: string }[]
+      }>('/api/management/dashboard/progress', { token })
       // Requête volontairement sans embed equipes(nom) : cette combinaison précise
       // (filtre role=eq.vm + jointure) ne renvoyait jamais de réponse observable dans les
       // logs Supabase (uniquement le préflight CORS, jamais le GET), laissant `profiles`
@@ -79,7 +86,6 @@ export default function ManagementDashboard() {
       // reconstruit le nom d'équipe côté client à partir de la liste `equipes` déjà chargée
       // séparément (nécessaire de toute façon pour le filtre), ce qui évite l'embed fragile.
       const [{ data: taux }, { data: profiles }, { data: notifs }, { data: clo }, { data: eq }, { data: progSemaine }, { data: staffBirthday }, { data: supervisorLinks }] = await Promise.all([
-        supabase.from('v_taux_realisation_journalier').select('*').eq('jour', today),
         supabase.from('profiles').select('id, full_name, equipe_id').eq('role', 'vm'),
         supabase.from('notifications').select('id, titre, corps, created_at').order('created_at', { ascending: false }).limit(8),
         supabase.from('clotures_journalieres').select('id, vm_id, statut, heure_cloture, photo_path, en_retard, profiles(full_name)').eq('jour', today),
@@ -100,10 +106,10 @@ export default function ManagementDashboard() {
         : (eq ?? [])
 
       const equipeNomById = Object.fromEntries(visibleEquipes.map((e) => [e.id, e.nom]))
-      const merged: VmProgress[] = visibleProfiles.map((p) => {
-        const t = taux?.find((x) => x.vm_id === p.id)
-        return { vm_id: p.id, full_name: p.full_name, equipe: p.equipe_id ? equipeNomById[p.equipe_id] ?? null : null, equipe_id: p.equipe_id ?? null, prevues: t?.visites_prevues ?? 0, realisees: t?.visites_realisees ?? 0, conforme: t?.conforme ?? null }
-      })
+      const merged: VmProgress[] = (cloudProgress.progress ?? []).map((p) => ({
+        ...p,
+        equipe: p.equipe_id ? equipeNomById[p.equipe_id] ?? p.equipe ?? null : null
+      }))
       setProgress(merged)
       setAlertes(notifs ?? [])
       setClotures((clo as unknown as ClotureRow[]) ?? [])
