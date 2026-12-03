@@ -1410,6 +1410,26 @@ async function vmDashboard(request, env, origin) {
   }, 200, origin);
 }
 
+async function managementClients(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  if (session.role !== "admin") return json({ error: "role_not_allowed" }, 403, origin);
+  const [clients, assignments, supervisorAssignments, vms, supervisors] = await Promise.all([
+    env.PROVISIT_DB.prepare("SELECT * FROM clients ORDER BY nom, id").all(),
+    env.PROVISIT_DB.prepare("SELECT client_id, vm_id FROM portefeuille ORDER BY client_id").all(),
+    env.PROVISIT_DB.prepare("SELECT client_id, superviseur_id FROM portefeuille_superviseurs ORDER BY client_id").all(),
+    env.PROVISIT_DB.prepare("SELECT id, full_name, role, secteur, equipe_id, phone, avatar_url, actif, created_at, updated_at, email, zone_id, date_anniversaire FROM profiles WHERE role = 'vm' ORDER BY full_name").all(),
+    env.PROVISIT_DB.prepare("SELECT id, full_name, role, secteur, equipe_id, phone, avatar_url, actif, created_at, updated_at, email, zone_id, date_anniversaire FROM profiles WHERE role = 'superviseur' ORDER BY full_name").all()
+  ]);
+  return json({
+    clients: clients.results || [],
+    portefeuille: assignments.results || [],
+    superviseurAssignments: supervisorAssignments.results || [],
+    vms: (vms.results || []).map(safeProfile),
+    superviseurs: (supervisors.results || []).map(safeProfile)
+  }, 200, origin);
+}
+
 async function managementPortfolio(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
@@ -1521,6 +1541,7 @@ export default {
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
     if (url.pathname === "/api/management/portfolio" && request.method === "GET") return managementPortfolio(request, env, origin || "");
+    if (url.pathname === "/api/management/clients" && request.method === "GET") return managementClients(request, env, origin || "");
     if (url.pathname === "/api/vm/planning/eligible-clients" && request.method === "GET") return vmEligibleClients(request, env, origin || "");
     if (url.pathname === "/api/vm/products" && request.method === "GET") return vmProducts(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
