@@ -229,15 +229,12 @@ export function usePlanning() {
       // La dérogation de zone autorise des fiches hors portefeuille :
       // cette liste reste lue depuis la source historique tant que l'API
       // D1 n'expose pas encore ce périmètre avec les mêmes contrôles.
-      const { data, error: clientsError } = await supabase
-        .from('clients').select('id, nom, centre, specialite, potentiel, secteur, actif, frequence_visite_mensuelle').eq('actif', true).order('nom')
-      if (clientsError) {
-        setError(clientsError.message)
-        hasLoaded.current = true
-        setLoading(false)
-        return
-      }
-      clientsData = data ?? []
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous pour actualiser le portefeuille.')
+      const result = await provisitApi<{ data: ClientRow[]; portefeuille_ids: string[] }>(
+        `/api/vm/planning/eligible-clients?week=${semaineDebut}`, { token }
+      )
+      clientsData = result.data ?? []
     } else {
       // Hors dérogation de zone, l'API renvoie les fiches actives du VM
       // ainsi que tous les IDs assignés (y compris les fiches inactives).
