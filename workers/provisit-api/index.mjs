@@ -1041,6 +1041,129 @@ async function vmNotifications(request, env, origin) {
   return json({ error: "method_not_allowed" }, 405, origin);
 }
 
+async function vmDashboard(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const vmId = auth.session.id;
+  const now = new Date();
+  const beninParts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Porto-Novo", year: "numeric", month: "2-digit", day: "2-digit"
+  }).formatToParts(now);
+  const part = key => beninParts.find(item => item.type === key)?.value || "";
+  const today = part("year") + "-" + part("month") + "-" + part("day");
+  const monthStart = today.slice(0, 7) + "-01";
+  const monthDate = new Date(monthStart + "T00:00:00Z");
+  monthDate.setUTCMonth(monthDate.getUTCMonth() - 1);
+  const previousMonth = monthDate.toISOString().slice(0, 7) + "-01";
+  const weekStart = new Date(today + "T00:00:00Z");
+  weekStart.setUTCDate(weekStart.getUTCDate() - 6);
+  const weekFrom = weekStart.toISOString().slice(0, 10);
+  const [daily, coverage, frequency, punctuality, closure, thresholdRow] = await Promise.all([
+    env.PROVISIT_DB.prepare(
+      `SELECT date(ph.semaine_debut, CASE pl.jour
+         WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days'
+         WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days'
+         WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days'
+         ELSE '+0 days' END) AS jour,
+       COUNT(*) AS visites_prevues,
+       SUM(CASE WHEN v.statut = 'REALISEE' THEN 1 ELSE 0 END) AS visites_realisees
+       FROM programme_lignes pl
+       JOIN programmes_hebdomadaires ph ON ph.id = pl.programme_id
+       LEFT JOIN visites v ON v.programme_ligne_id = pl.id
+       WHERE ph.vm_id = ? AND ph.statut IN ('VALIDE','VERROUILLE')
+         AND date(ph.semaine_debut, CASE pl.jour
+           WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days'
+           WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days'
+           WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days'
+           ELSE '+0 days' END) BETWEEN ? AND ?
+       GROUP BY jour ORDER BY jour`
+    ).bind(vmId, weekFrom, today).all(),
+    env.PROVISIT_DB.prepare(
+      `WITH visits AS (
+         SELECT c.potentiel, COUNT(*) AS n
+         FROM visites v JOIN clients c ON c.id = v.client_id
+         WHERE v.vm_id = ? AND v.statut = 'REALISEE' GROUP BY c.potentiel
+       ), gross AS (
+         SELECT COUNT(*) AS n FROM portefeuille p JOIN clients c ON c.id = p.client_id
+         WHERE p.vm_id = ? AND c.potentiel = 'GROS' AND c.actif = 1
+       )
+       SELECT COALESCE((SELECT n FROM visits WHERE potentiel='GROS'),0) AS nb_gros_visites,
+         COALESCE((SELECT n FROM gross),0) AS nb_gros_portefeuille,
+         COALESCE((SELECT n*4.0 FROM visits WHERE potentiel='GROS'),0)
+         + COALESCE((SELECT n*1.5 FROM visits WHERE potentiel='MOYEN'),0)
+         + COALESCE((SELECT n*0.5 FROM visits WHERE potentiel='FAIBLE'),0) AS score_brut,
+         COALESCE((SELECT n*1.5 FROM visits WHERE potentiel='MOYEN'),0)
+         + COALESCE((SELECT n*0.5 FROM visits WHERE potentiel='FAIBLE'),0) AS points_moyen_faible,
+         COALESCE((SELECT n*4.0 FROM visits WHERE potentiel='GROS'),0) AS points_gros`
+    ).bind(vmId, vmId).first(),
+    env.PROVISIT_DB.prepare(
+      `SELECT COUNT(*) AS total,
+         SUM(CASE WHEN COALESCE(v.n,0) >= MAX(COALESCE(c.frequence_visite_mensuelle,1),1) THEN 1 ELSE 0 END) AS conformes
+       FROM portefeuille p JOIN clients c ON c.id = p.client_id AND c.actif = 1
+       LEFT JOIN (SELECT client_id, COUNT(*) AS n FROM visites
+         WHERE vm_id = ? AND statut = 'REALISEE' AND jour >= ? AND jour < date(?, '+1 month')
+         GROUP BY client_id) v ON v.client_id = c.id
+       WHERE p.vm_id = ?`
+    ).bind(vmId, monthStart, monthStart, vmId).first(),
+    env.PROVISIT_DB.prepare(
+      `SELECT COUNT(*) AS total,
+         SUM(CASE WHEN soumis_at IS NOT NULL AND datetime(soumis_at) <= datetime(date(semaine_debut, '-4 days') || ' 21:00:00') THEN 1 ELSE 0 END) AS a_temps
+       FROM programmes_hebdomadaires
+       WHERE vm_id = ? AND semaine_debut >= ? AND semaine_debut < date(?, '+1 month')`
+    ).bind(vmId, monthStart, monthStart).first(),
+    env.PROVISIT_DB.prepare(
+      `SELECT COUNT(*) AS total,
+         SUM(CASE WHEN statut = 'CLOTUREE' AND en_retard = 0 THEN 1 ELSE 0 END) AS conformes
+       FROM clotures_journalieres WHERE vm_id = ? AND jour >= ? AND jour < date(?, '+1 month')`
+    ).bind(vmId, monthStart, monthStart).first(),
+    env.PROVISIT_DB.prepare("SELECT value FROM parametres WHERE key = 'score_mensuel_minimal' LIMIT 1").first()
+  ]);
+  const dailyRows = daily.results || [];
+  const todayRow = dailyRows.find(row => row.jour === today);
+  const pct = (a, b) => b ? (Number(a || 0) / Number(b)) : 1;
+  const tauxCouverture = pct(frequency?.conformes, frequency?.total) * 100;
+  const ponctualite = pct(punctuality?.a_temps, punctuality?.total) * 100;
+  const execution = dailyRows.length
+    ? dailyRows.reduce((sum, row) => sum + pct(row.visites_realisees, row.visites_prevues), 0) / dailyRows.length * 100
+    : 100;
+  const discipline = pct(closure?.conformes, closure?.total) * 100;
+  const scoreMensuel = tauxCouverture * .30 + ponctualite * .15 + execution * .30 + discipline * .25;
+  const grossCount = Number(coverage?.nb_gros_portefeuille || 0);
+  const grossVisits = Number(coverage?.nb_gros_visites || 0);
+  const grossRatio = grossCount ? grossVisits / grossCount : null;
+  const penaltyRow = await env.PROVISIT_DB.prepare(
+    "SELECT key, value FROM parametres WHERE key IN ('ratio_gros_minimum','penalite_desequilibre_pourcentage')"
+  ).all();
+  const settings = Object.fromEntries((penaltyRow.results || []).map(row => {
+    let value = row.value; try { value = JSON.parse(value); } catch {}
+    return [row.key, Number(value)];
+  }));
+  const ratioMinimum = Number.isFinite(settings.ratio_gros_minimum) ? settings.ratio_gros_minimum : .5;
+  const penalty = Number.isFinite(settings.penalite_desequilibre_pourcentage) ? settings.penalite_desequilibre_pourcentage : 20;
+  let scoreCouverture = Number(coverage?.score_brut || 0);
+  if (grossCount > 0 && grossRatio < ratioMinimum &&
+      Number(coverage?.points_moyen_faible || 0) > Number(coverage?.points_gros || 0)) {
+    scoreCouverture = Math.round(scoreCouverture * (1 - penalty / 100) * 100) / 100;
+  }
+  let threshold = thresholdRow?.value ?? 90;
+  try { threshold = JSON.parse(threshold); } catch {}
+  return json({
+    visitesPrevues: Number(todayRow?.visites_prevues || 0),
+    visitesRealisees: Number(todayRow?.visites_realisees || 0),
+    tauxRealisation: Math.round(pct(todayRow?.visites_realisees, todayRow?.visites_prevues) * 100),
+    scoreCouverture,
+    scoreMensuel: Math.round(scoreMensuel * 100) / 100,
+    scoreDetail: {
+      taux_couverture: Math.round(tauxCouverture * 100) / 100,
+      ponctualite: Math.round(ponctualite * 100) / 100,
+      execution_planning: Math.round(execution * 100) / 100,
+      discipline_clotures: Math.round(discipline * 100) / 100
+    },
+    tendance: dailyRows.map(row => ({ jour: row.jour, taux: Math.round(pct(row.visites_realisees, row.visites_prevues) * 100) })),
+    seuilMinimal: Number(threshold) || 90
+  }, 200, origin);
+}
+
 async function vmEligibleClients(request, env, origin) {
   const auth = await requireVm(request, env);
   if (auth.error) return auth.error;
@@ -1124,6 +1247,7 @@ export default {
 
     if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env, origin || "");
     if (url.pathname === "/api/vm/notifications/unread" && request.method === "GET") return vmUnreadNotifications(request, env, origin || "");
+    if (url.pathname === "/api/vm/dashboard" && request.method === "GET") return vmDashboard(request, env, origin || "");
     if (url.pathname === "/api/notifications" && ["GET", "PATCH"].includes(request.method)) return vmNotifications(request, env, origin || "");
     if (url.pathname === "/api/push/devices" && ["GET", "POST", "DELETE"].includes(request.method)) return pushDevice(request, env, origin || "");
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
