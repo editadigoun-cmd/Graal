@@ -4,17 +4,14 @@ import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { IconStethoscope } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
-import type { Database } from '@/types/database'
 import dayjs from 'dayjs'
 
-type Equipe = Database['public']['Tables']['equipes']['Row']
-type Profile = Database['public']['Tables']['profiles']['Row']
-type TypeAnimation = Database['public']['Enums']['type_animation']
-type Activite = Database['public']['Tables']['activites_animation']['Row'] & {
-  profiles: { full_name: string } | null
-}
+type Equipe = { id:string; nom:string; actif:number; created_at:string }
+type Profile = { id:string; full_name:string; role:string; equipe_id:string|null; actif:number }
+type TypeAnimation = 'POINT_QUOTIDIEN'|'REUNION_LUNDI'|'REUNION_MERCREDI'|'CHALLENGE'|'FORMATION_CONTINUE'|'COACHING_TERRAIN'|'ARGUMENTAIRE_VM'
+type Activite = { id:string; superviseur_id:string; equipe_id:string; vm_id:string|null; type:TypeAnimation; jour:string; notes:string|null; created_at:string; vm_name:string|null }
 
 const TYPE_LABEL: Record<TypeAnimation, string> = {
   POINT_QUOTIDIEN: 'Point quotidien',
@@ -27,7 +24,7 @@ const TYPE_LABEL: Record<TypeAnimation, string> = {
 }
 
 export default function ManagementAnimationEquipe() {
-  const { profile } = useAuth()
+  const { profile, session } = useAuth()
   const [equipes, setEquipes] = useState<Equipe[]>([])
   const [supervisedIds, setSupervisedIds] = useState<string[]>([])
   const [vms, setVms] = useState<Profile[]>([])
@@ -44,24 +41,20 @@ export default function ManagementAnimationEquipe() {
   const isAdmin = profile?.role === 'admin'
 
   async function load() {
-    const [{ data: eq }, { data: vm }, { data: act }, se] = await Promise.all([
-      supabase.from('equipes').select('*').order('nom'),
-      supabase.from('profiles').select('*').eq('role', 'vm').order('full_name'),
-      supabase.from('activites_animation').select('*, profiles!activites_animation_vm_id_fkey(full_name)')
-        .order('jour', { ascending: false }).limit(30),
-      (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs')
-        ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id)
-        : Promise.resolve({ data: [] as { equipe_id: string }[] })
-    ])
-    setEquipes(eq ?? [])
-    setVms(vm ?? [])
-    const teamIds=(se.data ?? []).map((s) => s.equipe_id)
-    setActivites(((act as unknown as Activite[]) ?? []).filter((a) => isAdmin || teamIds.includes(a.equipe_id)))
-    setSupervisedIds((se.data ?? []).map((s) => s.equipe_id))
-    setLoading(false)
+    if (!session?.access_token) return
+    setLoading(true)
+    try {
+      const data = await provisitApi<{equipes:Equipe[];vms:Profile[];activites:Activite[];supervisedIds:string[]}>('/api/management/animation', { token: session.access_token })
+      setEquipes(data.equipes ?? [])
+      setVms(data.vms ?? [])
+      setActivites(data.activites ?? [])
+      setSupervisedIds(data.supervisedIds ?? [])
+    } catch (error) {
+      setErreur(error instanceof Error ? error.message : 'Chargement impossible.')
+    } finally { setLoading(false) }
   }
 
-  useEffect(() => { load() }, [profile?.id])
+  useEffect(() => { void load() }, [profile?.id, session?.access_token])
 
   const equipesVisibles = useMemo(
     () => isAdmin ? equipes : equipes.filter((e) => supervisedIds.includes(e.id)),
@@ -76,20 +69,22 @@ export default function ManagementAnimationEquipe() {
   const besoinVm = type === 'COACHING_TERRAIN' || type === 'ARGUMENTAIRE_VM'
 
   async function enregistrer() {
-    if (!profile || !equipeId) return
+    if (!profile || !session?.access_token || !equipeId) return
     if (besoinVm && !vmId) return
     setSaving(true)
     setErreur(null)
-    const { error } = await supabase.from('activites_animation').insert({
-      superviseur_id: profile.id, equipe_id: equipeId, vm_id: besoinVm ? vmId : null,
-      type, notes: notes || null
-    })
+    try {
+      await provisitApi('/api/management/animation', { token: session?.access_token, body: {
+        equipe_id: equipeId, vm_id: besoinVm ? vmId : null, type, notes
+      } })
+      setNotes('')
+      setVmId('')
+      setFormOpen(false)
+      await load()
+    } catch (error) {
+      setErreur(error instanceof Error ? error.message : 'Enregistrement impossible.')
+    }
     setSaving(false)
-    if (error) { setErreur(error.message); return }
-    setNotes('')
-    setVmId('')
-    setFormOpen(false)
-    load()
   }
 
   if (loading) return <div className="space-y-3"><Skeleton className="h-64" /><Skeleton className="h-40" /></div>
@@ -157,7 +152,7 @@ export default function ManagementAnimationEquipe() {
               <Card key={a.id} className="flex items-center gap-3">
                 <div className="rounded-xl bg-royal-50 p-2 text-royal-600"><IconStethoscope className="h-4 w-4" /></div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs font-semibold text-ink-800">{TYPE_LABEL[a.type]}{a.profiles?.full_name ? ` · ${a.profiles.full_name}` : ''}</p>
+                  <p className="text-xs font-semibold text-ink-800">{TYPE_LABEL[a.type]}{a.vm_name ? ` · ${a.profiles.full_name}` : ''}</p>
                   <p className="text-[10px] text-ink-400">{dayjs(a.jour).format('DD/MM/YYYY')}</p>
                   {a.notes && <p className="text-[11px] text-ink-500 mt-1">{a.notes}</p>}
                 </div>
