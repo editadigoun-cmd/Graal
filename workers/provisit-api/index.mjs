@@ -2250,7 +2250,7 @@ async function managementProgrammes(request, env, origin) {
       const week=typeof body.semaine_debut==="string"?body.semaine_debut:"";
       const vmId=body.vm_id||null,teamId=body.equipe_id||null;
       const d=new Date(week+"T00:00:00Z");
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(week)||!Number.isFinite(d.getTime())||d.getUTCDay()!==1||(!!vmId===!!teamId)||(!body.lever_zone&&!body.lever_potentiel))return json({error:"invalid_derogation",message:"Sélectionnez un lundi, un seul VM ou une équipe, et au moins une contrainte à lever."},400,origin);
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(week)||!Number.isFinite(d.getTime())||d.getUTCDay()!==1||(!!vmId===!!teamId)||(!body.lever_zone&&!body.lever_potentiel&&!(body.specialite_autorisee==="GENERALISTE"&&vmId)))return json({error:"invalid_derogation",message:"Sélectionnez un lundi, un seul VM ou une équipe, et au moins une contrainte à lever."},400,origin);
       const id=crypto.randomUUID();
       const specialiteAutorisee=body.specialite_autorisee==="GENERALISTE"&&vmId?"GENERALISTE":null;
       if(!body.lever_zone&&!body.lever_potentiel&&!specialiteAutorisee)return json({error:"invalid_derogation",message:"Sélectionnez au moins une contrainte à lever."},400,origin);
