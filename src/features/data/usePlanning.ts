@@ -106,45 +106,41 @@ export function usePlanning() {
     let prog = semaineDebut === semaineActuelle ? programmeActuel : programmeSuivant
 
     if (!prog) {
-      const { data: created, error: createError } = await supabase
-        .from('programmes_hebdomadaires').insert({ vm_id: vmId, semaine_debut: semaineDebut, secteur: estTilNord || estTilSud || estOdypharm2 || estFawaz || estFagbede ? null : profile?.secteur ?? null }).select('*').maybeSingle()
-      if (createError) {
-        if (createError.code === '23505') {
-          const { data: existing, error: refetchError } = await supabase
-            .from('programmes_hebdomadaires').select('*')
-            .eq('vm_id', vmId).eq('semaine_debut', semaineDebut).maybeSingle()
-          if (refetchError || !existing) {
-            setError(refetchError?.message ?? 'Le programme de cette semaine n’a pas pu être relu. Les programmes enregistrés ne sont pas supprimés ; recharge la page ou contacte un administrateur.')
-            setLoading(false)
-            return
+      try {
+        const token = localStorage.getItem('provisit_access_token')
+        if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous pour créer le programme.')
+        const result = await provisitApi<{ data: Programme }>('/api/vm/programmes', {
+          token,
+          method: 'POST',
+          body: {
+            semaine_debut: semaineDebut,
+            secteur: estTilNord || estTilSud || estOdypharm2 || estFawaz || estFagbede ? null : profile?.secteur ?? null
           }
-          prog = existing
-        } else {
-          setError(createError.message)
-          setLoading(false)
-          return
-        }
-      } else if (created) {
-        prog = created
-      } else {
-        const { data: existing, error: refetchError } = await supabase
-          .from('programmes_hebdomadaires').select('*')
-          .eq('vm_id', vmId).eq('semaine_debut', semaineDebut).maybeSingle()
-        if (refetchError || !existing) {
-          setError(refetchError?.message ?? 'La création du programme n’a pas renvoyé de résultat. Les programmes déjà enregistrés sont conservés ; recharge la page.')
-          setLoading(false)
-          return
-        }
-        prog = existing
+        })
+        prog = result.data
+      } catch (cause) {
+        const apiError = cause instanceof Error ? cause : new Error('Impossible de créer le programme via Provisit.')
+        setError(apiError.message)
+        setLoading(false)
+        return
       }
     }
     // Les équipes classiques programment sur le secteur actif du VM.
     // TIL Nord utilise la fréquence et les équipes à régime spécial gardent leur configuration.
     if (prog!.statut === 'BROUILLON' && prog!.secteur === null && !estTilNord && !estOdypharm2 && !estFawaz && !estFagbede && profile?.secteur) {
-      const { data: secteurCorrige, error: erreurSecteur } = await supabase
-        .from('programmes_hebdomadaires').update({ secteur: profile.secteur }).eq('id', prog!.id).select('*').maybeSingle()
-      if (erreurSecteur) { setError(erreurSecteur.message); setLoading(false); return }
-      if (secteurCorrige) prog = secteurCorrige
+      try {
+        const token = localStorage.getItem('provisit_access_token')
+        if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous pour corriger le secteur.')
+        const result = await provisitApi<{ data: Programme }>(`/api/vm/programmes/${encodeURIComponent(prog!.id)}/sector`, {
+          token, method: 'PATCH', body: { secteur: profile.secteur }
+        })
+        prog = result.data
+      } catch (cause) {
+        const apiError = cause instanceof Error ? cause : new Error('Impossible de mettre à jour le secteur du programme.')
+        setError(apiError.message)
+        setLoading(false)
+        return
+      }
     }
     setProgramme(prog)
 
