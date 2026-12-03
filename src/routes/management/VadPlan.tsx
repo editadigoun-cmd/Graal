@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import dayjs from 'dayjs'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { todayBenin } from '@/lib/time'
 
@@ -35,7 +35,7 @@ function getPosition(): Promise<{ latitude: number; longitude: number } | null> 
 }
 
 export default function VadPlan() {
-  const { profile } = useAuth()
+  const { profile, session:authSession } = useAuth()
   const [vms, setVms] = useState<Vm[]>([])
   const [vmId, setVmId] = useState('')
   const [jour, setJour] = useState(todayBenin().format('YYYY-MM-DD'))
@@ -56,67 +56,62 @@ export default function VadPlan() {
   const [notice, setNotice] = useState('')
 
   useEffect(() => {
-    async function init() {
-      if (!profile?.id) return
-      const [{ data: vmRows }, { data: teamRows }] = await Promise.all([
-        supabase.from('profiles').select('id,full_name,equipe_id').eq('role', 'vm').eq('actif', true).order('full_name'),
-        supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id)
-      ])
-      const teamIds = (teamRows ?? []).map(x => x.equipe_id)
-      const visible = (vmRows ?? []).filter(v => profile.role === 'admin' || (v.equipe_id && teamIds.includes(v.equipe_id) && (profile.id !== '847d0024-7def-45d1-a669-d7276502ca32' || SUD_VM_IDS.has(v.id)))) as Vm[]
-      setVms(visible)
-      if (visible.length) setVmId(current => current || visible[0].id)
-      setLoading(false)
+    if(!profile?.id||!authSession?.access_token)return
+    let active=true
+    async function init(){
+      try{
+        const data=await provisitApi<{vms:Vm[]}>('/api/supervisor/vad?jour='+jour,{token:authSession.access_token})
+        if(!active)return
+        const visible=(data.vms??[]).filter(v=>profile.role==='admin'||v.equipe_id)
+        setVms(visible)
+        if(visible.length)setVmId(current=>current||visible[0].id)
+      }catch(error){if(active)setNotice(error instanceof Error?error.message:'Chargement des VM impossible.')}
+      finally{if(active)setLoading(false)}
     }
     void init()
-  }, [profile?.id, profile?.role])
+    return()=>{active=false}
+  },[profile?.id,profile?.role,authSession?.access_token])
 
   useEffect(() => {
-    if (!vmId) return
-    async function loadDay() {
+    if(!vmId||!authSession?.access_token)return
+    let active=true
+    async function loadDay(){
       setNotice('')
-      const debutMois = dayjs(jour).startOf('month').format('YYYY-MM-DD')
-      const finMois = dayjs(jour).add(1, 'month').startOf('month').format('YYYY-MM-DD')
-      if (profile?.role === 'admin' || profile?.role === 'superviseur_obs') {
-        const [{ data: monthly }, { data: quotas }] = await Promise.all([
-          (supabase.from('vad_duo_journaliers' as any).select('*, supervisor:profiles!vad_duo_journaliers_superviseur_id_fkey(full_name)').eq('vm_id', vmId).gte('jour', debutMois).lt('jour', finMois).order('jour', { ascending: false }) as any),
-          (supabase.from('vad_duo_quotas_mensuels' as any).select('id,superviseur_id,vm_id,jours,statut,supervisor:profiles!vad_duo_quotas_mensuels_superviseur_id_fkey(full_name)').eq('vm_id', vmId).eq('mois', debutMois).order('created_at') as any)
-        ])
-        setLignes([]); setClients([]); setSession(null); setSelection([])
-        setObservations(''); setCompteRendu(''); setEvaluation({ preparation_commentaire: '', argumentaire_commentaire: '', objections_commentaire: '', engagement_commentaire: '', posture_commentaire: '', presence_terrain_commentaire: '' })
-        setSessionsMois((monthly ?? []) as Session[])
-        setAdminQuotas((quotas ?? []) as AdminQuota[])
-        setApprovedQuota(null); setElapsed(0)
-        return
-      }
-      const [{ data: program }, { data: current }, { data: monthly }, { data: quotaRow }] = await Promise.all([
-        supabase.from('v_lignes_avec_statut').select('*').eq('vm_id', vmId).eq('date_visite', jour).order('type_visite'),
-        (supabase.from('vad_duo_journaliers' as any).select('*').eq('superviseur_id', profile?.id).eq('vm_id', vmId).eq('jour', jour).maybeSingle() as any),
-        (supabase.from('vad_duo_journaliers' as any).select('*').eq('superviseur_id', profile?.id).eq('vm_id', vmId).gte('jour', debutMois).lt('jour', finMois) as any),
-        (supabase.from('vad_duo_quotas_mensuels' as any).select('jours').eq('superviseur_id', profile?.id).eq('vm_id', vmId).eq('mois', debutMois).eq('statut', 'VALIDE').maybeSingle() as any)
-      ])
-      const medicalLines = ((program ?? []) as unknown as Ligne[]).filter(l => l.type_visite === 'MEDICAL' && l.client_id)
-      setLignes(medicalLines)
-      const ids = [...new Set(medicalLines.map(l => l.client_id))]
-      if (ids.length) {
-        const { data } = await supabase.from('clients').select('id,nom,centre,specialite').in('id', ids)
-        setClients((data ?? []) as Client[])
-      } else setClients([])
-      const found = current as Session | null
-      setSession(found)
-      setSelection(found?.medecins_vus_ids ?? [])
-      setObservations(found?.observations ?? '')
-      setCompteRendu(found?.compte_rendu ?? '')
-      setEvaluation({ preparation_commentaire: found?.preparation_commentaire ?? '', argumentaire_commentaire: found?.argumentaire_commentaire ?? '', objections_commentaire: found?.objections_commentaire ?? '', engagement_commentaire: found?.engagement_commentaire ?? '', posture_commentaire: found?.posture_commentaire ?? '', presence_terrain_commentaire: found?.presence_terrain_commentaire ?? '' })
-      setSessionsMois((monthly ?? []) as Session[])
-      setAdminQuotas([])
-      setApprovedQuota(quotaRow?.jours ?? null)
-      if (found?.statut === 'EN_COURS' && found.started_at) {
-        setElapsed(Math.max(0, Math.floor((Date.now() - new Date(found.started_at).getTime()) / 1000)))
-      } else setElapsed(0)
+      try{
+        const data=await provisitApi<{sessions:Session[];quotas:AdminQuota[];current:Session|null;lines:Ligne[];clients:Client[];approvedQuota:number|null}>(
+          '/api/supervisor/vad?vm_id='+encodeURIComponent(vmId)+'&jour='+jour,
+          {token:authSession.access_token}
+        )
+        if(!active)return
+        if(profile?.role==='admin'||profile?.role==='superviseur_obs'){
+          setLignes([]);setClients([]);setSession(null);setSelection([])
+          setObservations('');setCompteRendu('')
+          setEvaluation({preparation_commentaire:'',argumentaire_commentaire:'',objections_commentaire:'',engagement_commentaire:'',posture_commentaire:'',presence_terrain_commentaire:''})
+          setSessionsMois(data.sessions??[]);setAdminQuotas(data.quotas??[]);setApprovedQuota(null);setElapsed(0)
+          return
+        }
+        const medical=(data.lines??[]).filter(l=>l.type_visite==='MEDICAL'&&l.client_id)
+        setLignes(medical);setClients(data.clients??[])
+        const found=data.current as Session|null
+        setSession(found)
+        setSelection(found?.medecins_vus_ids??[])
+        setObservations(found?.observations??'');setCompteRendu(found?.compte_rendu??'')
+        setEvaluation({
+          preparation_commentaire:found?.preparation_commentaire??'',
+          argumentaire_commentaire:found?.argumentaire_commentaire??'',
+          objections_commentaire:found?.objections_commentaire??'',
+          engagement_commentaire:found?.engagement_commentaire??'',
+          posture_commentaire:found?.posture_commentaire??'',
+          presence_terrain_commentaire:found?.presence_terrain_commentaire??''
+        })
+        setSessionsMois(data.sessions??[]);setAdminQuotas([]);setApprovedQuota(data.approvedQuota??null)
+        if(found?.statut==='EN_COURS'&&found.started_at)setElapsed(Math.max(0,Math.floor((Date.now()-new Date(found.started_at).getTime())/1000)))
+        else setElapsed(0)
+      }catch(error){if(active)setNotice(error instanceof Error?error.message:'Chargement du VAD impossible.')}
     }
     void loadDay()
-  }, [vmId, jour, profile?.id])
+    return()=>{active=false}
+  },[vmId,jour,profile?.id,profile?.role,authSession?.access_token])
 
   useEffect(() => {
     if (session?.statut !== 'EN_COURS' || !session.started_at) return
@@ -133,40 +128,36 @@ export default function VadPlan() {
   const clientMap = useMemo(() => Object.fromEntries(clients.map(c => [c.id, c])), [clients])
   const formatDuration = (n: number) => [Math.floor(n / 3600), Math.floor(n % 3600 / 60), n % 60].map(x => String(x).padStart(2, '0')).join(':')
 
-  async function start() {
-    if (!profile?.id || !vmId) return
-    setSaving(true); setNotice('')
-    const pos = await getPosition()
-    const payload = {
-      superviseur_id: profile.id, vm_id: vmId, jour, mode, statut: 'EN_COURS',
-      programme_ligne_ids: mode === 'COTONOU' ? lignes.map(l => l.programme_ligne_id) : [],
-      medecins_vus_ids: [], started_at: new Date().toISOString(),
-      start_latitude: pos?.latitude ?? null, start_longitude: pos?.longitude ?? null
-    }
-    const { data, error } = await (supabase.from('vad_duo_journaliers' as any).upsert(payload, { onConflict: 'superviseur_id,vm_id,jour' }).select('*').single() as any)
-    setSaving(false)
-    if (error) { setNotice(error.message); return }
-    setSession(data as Session); setElapsed(0)
-    setNotice(pos ? 'VAD démarré. Position GPS enregistrée.' : 'VAD démarré. Position GPS indisponible sur cet appareil.')
+  async function start(){
+    if(!profile?.id||!vmId||!authSession?.access_token)return
+    setSaving(true);setNotice('')
+    const pos=await getPosition()
+    try{
+      await provisitApi('/api/supervisor/vad',{token:authSession.access_token,body:{
+        action:'start',vm_id:vmId,jour,mode,start_latitude:pos?.latitude??null,start_longitude:pos?.longitude??null
+      }})
+      setNotice(pos?'VAD démarré. Position GPS enregistrée.':'VAD démarré. Position GPS indisponible sur cet appareil.')
+    }catch(error){setNotice(error instanceof Error?error.message:'Démarrage du VAD impossible.')}
+    finally{setSaving(false)}
   }
 
-  async function finish() {
-    if (!session || !profile?.id) return
-    if (!compteRendu.trim()) { setNotice('Ajoutez le compte rendu avant de clôturer le VAD.'); return }
-    const critereManquant = VAD_CRITERES.find(c => !evaluation[c.key].trim())
-    if (critereManquant) { setNotice(`Renseignez le commentaire du critère : ${critereManquant.label}.`); return }
-    setSaving(true); setNotice('')
-    const pos = await getPosition()
-    const { data, error } = await (supabase.from('vad_duo_journaliers' as any).update({
-      statut: 'TERMINE', ended_at: new Date().toISOString(),
-      medecins_vus_ids: mode === 'COTONOU' ? selection : [],
-      observations: observations || null, compte_rendu: compteRendu,
-      ...evaluation,
-      end_latitude: pos?.latitude ?? null, end_longitude: pos?.longitude ?? null
-    }).eq('id', session.id).select('*').single() as any)
-    setSaving(false)
-    if (error) { setNotice(error.message); return }
-    setSession(data as Session); setNotice('VAD clôturé et compte rendu enregistré.')
+  async function finish(){
+    if(!session||!profile?.id||!authSession?.access_token)return
+    if(!compteRendu.trim()){setNotice('Ajoutez le compte rendu avant de clôturer le VAD.');return}
+    const missing=VAD_CRITERES.find(c=>!evaluation[c.key].trim())
+    if(missing){setNotice('Renseignez le commentaire du critère : '+missing.label+'.');return}
+    setSaving(true);setNotice('')
+    const pos=await getPosition()
+    try{
+      await provisitApi('/api/supervisor/vad',{token:authSession.access_token,body:{
+        action:'finish',id:session.id,vm_id:vmId,jour,
+        medecins_vus_ids:mode==='COTONOU'?selection:[],
+        observations,compte_rendu,...evaluation,
+        end_latitude:pos?.latitude??null,end_longitude:pos?.longitude??null
+      }})
+      setNotice('VAD clôturé et compte rendu enregistré.')
+    }catch(error){setNotice(error instanceof Error?error.message:'Clôture du VAD impossible.')}
+    finally{setSaving(false)}
   }
 
   if (loading) return <div className="py-10 text-center text-sm text-ink-400">Chargement des VM…</div>
