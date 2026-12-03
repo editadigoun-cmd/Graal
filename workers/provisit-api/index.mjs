@@ -3160,6 +3160,22 @@ async function managementMonthlyCoverage(request,env,origin){
  },200,origin);
 }
 
+
+async function managementClientFrequency(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(!["admin","superviseur","superviseur_obs"].includes(s.role))return json({error:"role_not_allowed"},403,origin);
+ const db=env.PROVISIT_DB;
+ const teamIds=s.role==="admin"?[]:((await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(s.id).all()).results||[]).map(x=>x.equipe_id);
+ const now=new Date(),parts=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo",year:"numeric",month:"2-digit"}).formatToParts(now);
+ const year=parts.find(x=>x.type==="year").value,month=parts.find(x=>x.type==="month").value,monthStart=year+"-"+month+"-01";
+ const rows=await db.prepare(`SELECT pl.client_id,ph.vm_id,c.nom AS client_nom,p.full_name AS vm_nom,? AS mois,COUNT(*) AS nb_programmations_mois,c.frequence_visite_mensuelle,CASE WHEN COUNT(*)>c.frequence_visite_mensuelle THEN 'DÉPASSEMENT' ELSE 'À SURVEILLER' END AS niveau FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id JOIN clients c ON c.id=pl.client_id JOIN profiles p ON p.id=ph.vm_id LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour WHERE date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END)>=? AND date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END)<date(?,'+1 month') AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE') AND c.frequence_visite_mensuelle>0 GROUP BY pl.client_id,ph.vm_id HAVING COUNT(*)>c.frequence_visite_mensuelle ORDER BY nb_programmations_mois DESC,c.nom`).bind(monthStart,monthStart,monthStart).all();
+ const data=(rows.results||[]).filter(r=>s.role==="admin"||teamIds.includes((r.vm_id && (r.vm_equipe_id||""))));
+ if(s.role==="admin")return json({data:rows.results||[]},200,origin);
+ const scoped=await db.prepare("SELECT id FROM profiles WHERE role='vm' AND equipe_id IN ("+(teamIds.length?teamIds.map(()=>"?").join(","):"NULL")+")").bind(...teamIds).all();
+ const ids=new Set((scoped.results||[]).map(x=>x.id));
+ return json({data:(rows.results||[]).filter(r=>ids.has(r.vm_id))},200,origin);
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3236,6 +3252,7 @@ export default {
     if (url.pathname === "/api/management/forums" && ["GET","POST","PATCH","DELETE"].includes(request.method)) return managementForums(request,env,origin || "");
     if (url.pathname === "/api/management/weekly-activity-reports" && ["GET","POST"].includes(request.method)) return managementWeeklyActivityReports(request,env,origin || "");
     if (url.pathname === "/api/management/monthly-coverage" && request.method === "GET") return managementMonthlyCoverage(request,env,origin || "");
+    if (url.pathname === "/api/management/client-frequency" && request.method === "GET") return managementClientFrequency(request,env,origin || "");
     if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
     if (url.pathname === "/api/management/monthly-deadlines" && ["GET","POST"].includes(request.method)) return managementMonthlyDeadlines(request, env, origin || "");
     if (url.pathname === "/api/management/activity-plans" && ["GET","POST"].includes(request.method)) return managementActivityPlans(request, env, origin || "");
