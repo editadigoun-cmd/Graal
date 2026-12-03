@@ -170,13 +170,23 @@ export function usePlanning() {
     } catch (cause) {
       lignesError = cause instanceof Error ? cause : new Error('Impossible de charger les lignes du planning via Provisit.')
     }
-    const [{ data: portefeuilleData, error: portefeuilleError }, { data: visitesData, error: visitesError }, { data: vmSecteursData, error: vmSecteursError }] = await Promise.all([
-      supabase.from('portefeuille').select('client_id').eq('vm_id', vmId),
+    let portefeuilleApi: { data: ClientRow[]; portefeuille_ids: string[] }
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous pour actualiser le portefeuille.')
+      portefeuilleApi = await provisitApi<{ data: ClientRow[]; portefeuille_ids: string[] }>('/api/vm/portfolio', { token })
+    } catch (cause) {
+      const apiError = cause instanceof Error ? cause : new Error('Impossible de charger le portefeuille via Provisit.')
+      setError(apiError.message)
+      setLoading(false)
+      return
+    }
+    const [{ data: visitesData, error: visitesError }, { data: vmSecteursData, error: vmSecteursError }] = await Promise.all([
       supabase.from('visites').select('client_id, jour').eq('vm_id', vmId).in('statut', ['REALISEE', 'HORS_PROGRAMME']).gte('jour', debutMois).lt('jour', finMois),
       supabase.from('vm_secteurs').select('secteur').eq('vm_id', vmId)
     ])
-    if (lignesError || portefeuilleError || visitesError || vmSecteursError) {
-      setError(lignesError?.message ?? portefeuilleError?.message ?? visitesError?.message ?? vmSecteursError?.message ?? 'Impossible de charger les clients.')
+    if (lignesError || visitesError || vmSecteursError) {
+      setError(lignesError?.message ?? visitesError?.message ?? vmSecteursError?.message ?? 'Impossible de charger les clients.')
       setLoading(false)
       return
     }
@@ -200,13 +210,16 @@ export function usePlanning() {
     setDerogationGeneralisteActive(generalisteLibre)
 
     // Charger le portefeuille du VM ; une dérogation de zone peut aussi ouvrir les fiches externes.
-    const idsPortefeuille = new Set((portefeuilleData ?? []).map((item) => item.client_id))
+    const idsPortefeuille = new Set(portefeuilleApi.portefeuille_ids ?? [])
     const secteursAutorises = new Set<string>(
       [prog!.secteur ?? profile?.secteur, ...(vmSecteursData ?? []).map((item) => item.secteur)]
         .filter((secteur): secteur is string => typeof secteur === 'string' && secteur.length > 0)
     )
     let clientsData: ClientRow[] = []
     if (zoneLibre && !prog!.mode_pharmacie_uniquement) {
+      // La dérogation de zone autorise des fiches hors portefeuille :
+      // cette liste reste lue depuis la source historique tant que l'API
+      // D1 n'expose pas encore ce périmètre avec les mêmes contrôles.
       const { data, error: clientsError } = await supabase
         .from('clients').select('id, nom, centre, specialite, potentiel, secteur, actif, frequence_visite_mensuelle').eq('actif', true).order('nom')
       if (clientsError) {
@@ -216,16 +229,10 @@ export function usePlanning() {
         return
       }
       clientsData = data ?? []
-    } else if (idsPortefeuille.size > 0) {
-      const { data, error: clientsError } = await supabase
-        .from('clients').select('id, nom, centre, specialite, potentiel, secteur, actif, frequence_visite_mensuelle').eq('actif', true).in('id', Array.from(idsPortefeuille)).order('nom')
-      if (clientsError) {
-        setError(clientsError.message)
-        hasLoaded.current = true
-        setLoading(false)
-        return
-      }
-      clientsData = data ?? []
+    } else {
+      // Hors dérogation de zone, l'API renvoie les fiches actives du VM
+      // ainsi que tous les IDs assignés (y compris les fiches inactives).
+      clientsData = portefeuilleApi.data ?? []
     }
 
     const compteVisites: Record<string, number> = {}
