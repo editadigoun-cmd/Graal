@@ -516,6 +516,120 @@ async function vmPlanningMetrics(request, env, origin, from, to) {
   }, 200, origin);
 }
 
+async function vmPlanningConfig(request, env, origin, programmeId) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const [params, individual, team] = await Promise.all([
+    env.PROVISIT_DB.prepare(
+      "SELECT key, value FROM parametres WHERE key IN ('visites_minimum_medical_jour','visites_minimum_pharmacie_jour','seuil_faible_jeudi_pourcentage_max','nb_max_moyen_lun_mar_mer_jour','poids_visite_moyen_reduit_pourcentage','max_visites_jour','max_gros_jeudi','max_gros_vendredi','max_faible_jeudi','max_faible_vendredi','heure_limite_soumission_programme','jour_limite_soumission_programme')"
+    ).all(),
+    env.PROVISIT_DB.prepare(
+      "SELECT cible, libelle, quota_hebdomadaire, ordre FROM vm_quotas_cibles WHERE vm_id=? ORDER BY ordre"
+    ).bind(auth.session.id).all(),
+    auth.session.equipe_id ? env.PROVISIT_DB.prepare(
+      "SELECT cible, libelle, quota_hebdomadaire, ordre FROM quotas_cibles WHERE equipe_id=? ORDER BY ordre"
+    ).bind(auth.session.equipe_id).all() : Promise.resolve({ results: [] })
+  ]);
+  let jours = [];
+  if (programmeId) {
+    const programme = await env.PROVISIT_DB.prepare(
+      "SELECT id FROM programmes_hebdomadaires WHERE id=? AND vm_id=? LIMIT 1"
+    ).bind(programmeId, auth.session.id).first();
+    if (!programme) return json({ error: "programme_not_found" }, 404, origin);
+    const rows = await env.PROVISIT_DB.prepare(
+      "SELECT jour, statut, date_limite, soumis_at FROM programme_jours_validation WHERE programme_id=?"
+    ).bind(programmeId).all();
+    jours = rows.results || [];
+  }
+  return json({
+    parametres: (params.results || []).map(row => ({ key: row.key, value: row.value })),
+    objectifs: (individual.results || []).length ? individual.results : (team.results || []),
+    jours
+  }, 200, origin);
+}
+
+async function addVmPlanningLines(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const body = await requestJson(request);
+  const programmeId = typeof body?.programme_id === "string" ? body.programme_id : "";
+  const jour = body?.jour;
+  const type = body?.type_visite;
+  const ids = Array.isArray(body?.client_ids) ? [...new Set(body.client_ids.filter(id => typeof id === "string"))] : [];
+  const allowedDays = ["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"];
+  if (!programmeId || !allowedDays.includes(jour) || !["MEDICAL","PHARMACIE"].includes(type) || !ids.length || ids.length > 22) {
+    return json({ error: "invalid_planning_lines" }, 400, origin);
+  }
+  const programme = await env.PROVISIT_DB.prepare(
+    "SELECT id, statut, mode_pharmacie_uniquement FROM programmes_hebdomadaires WHERE id=? AND vm_id=? LIMIT 1"
+  ).bind(programmeId, auth.session.id).first();
+  if (!programme) return json({ error: "programme_not_found" }, 404, origin);
+  if (programme.statut !== "BROUILLON") return json({ error: "programme_locked" }, 409, origin);
+  const validation = await env.PROVISIT_DB.prepare(
+    "SELECT statut FROM programme_jours_validation WHERE programme_id=? AND jour=? LIMIT 1"
+  ).bind(programmeId, jour).first();
+  if (["SOUMIS","VALIDE"].includes(validation?.statut)) return json({ error: "planning_day_locked" }, 409, origin);
+  const placeholders = ids.map(() => "?").join(",");
+  const clients = await env.PROVISIT_DB.prepare(
+    `SELECT id, specialite FROM clients WHERE actif=1 AND id IN (${placeholders})`
+  ).bind(...ids).all();
+  if ((clients.results || []).length !== ids.length) return json({ error: "client_unavailable" }, 400, origin);
+  if ((clients.results || []).some(client => type === "PHARMACIE" ? client.specialite !== "PHARMACIE" : client.specialite === "PHARMACIE")) {
+    return json({ error: "visit_type_mismatch" }, 400, origin);
+  }
+  if (programme.mode_pharmacie_uniquement && type !== "PHARMACIE") return json({ error: "pharmacy_only_programme" }, 400, origin);
+  const existing = await env.PROVISIT_DB.prepare(
+    "SELECT COUNT(*) AS n, COALESCE(MAX(ordre),-1) AS max_ordre FROM programme_lignes WHERE programme_id=? AND jour=?"
+  ).bind(programmeId, jour).first();
+  if (Number(existing?.n || 0) + ids.length > 22) return json({ error: "daily_visit_limit" }, 400, origin);
+  const now = new Date().toISOString();
+  const statements = ids.map((clientId, i) => env.PROVISIT_DB.prepare(
+    "INSERT INTO programme_lignes (id, programme_id, client_id, jour, type_visite, ordre, created_at) VALUES (?,?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(), programmeId, clientId, jour, type, Number(existing?.max_ordre ?? -1) + i + 1, now));
+  try {
+    await env.PROVISIT_DB.batch(statements);
+    return json({ ok: true, inserted: ids.length }, 201, origin);
+  } catch (error) {
+    console.error("VM_PLANNING_LINES_INSERT_FAILED", String(error));
+    return json({ error: "planning_lines_insert_failed" }, 500, origin);
+  }
+}
+
+async function submitVmPlanningDay(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const body = await requestJson(request);
+  const programmeId = typeof body?.programme_id === "string" ? body.programme_id : "";
+  const jour = body?.jour;
+  if (!programmeId || !["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"].includes(jour)) {
+    return json({ error: "invalid_planning_day" }, 400, origin);
+  }
+  const programme = await env.PROVISIT_DB.prepare(
+    "SELECT id, statut FROM programmes_hebdomadaires WHERE id=? AND vm_id=? LIMIT 1"
+  ).bind(programmeId, auth.session.id).first();
+  if (!programme) return json({ error: "programme_not_found" }, 404, origin);
+  if (programme.statut !== "BROUILLON") return json({ error: "programme_locked" }, 409, origin);
+  const count = await env.PROVISIT_DB.prepare(
+    "SELECT COUNT(*) AS n FROM programme_lignes WHERE programme_id=? AND jour=?"
+  ).bind(programmeId, jour).first();
+  if (!Number(count?.n || 0)) return json({ error: "empty_planning_day" }, 400, origin);
+  const existing = await env.PROVISIT_DB.prepare(
+    "SELECT id, statut FROM programme_jours_validation WHERE programme_id=? AND jour=? LIMIT 1"
+  ).bind(programmeId, jour).first();
+  if (existing?.statut === "VALIDE") return json({ error: "planning_day_already_validated" }, 409, origin);
+  const now = new Date().toISOString();
+  if (existing) {
+    await env.PROVISIT_DB.prepare(
+      "UPDATE programme_jours_validation SET statut='SOUMIS', soumis_at=?, updated_at=? WHERE id=?"
+    ).bind(now, now, existing.id).run();
+  } else {
+    await env.PROVISIT_DB.prepare(
+      "INSERT INTO programme_jours_validation (id, programme_id, jour, statut, soumis_at, updated_at) VALUES (?,?,?,'SOUMIS',?,?)"
+    ).bind(crypto.randomUUID(), programmeId, jour, now, now).run();
+  }
+  return json({ data: { statut: "SOUMIS", message: "Journée soumise avec succès." } }, 200, origin);
+}
+
 async function vmPlanning(request, env, origin, date) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -1641,6 +1755,9 @@ export default {
     if (url.pathname === "/api/vm/planning/eligible-clients" && request.method === "GET") return vmEligibleClients(request, env, origin || "");
     if (url.pathname === "/api/vm/products" && request.method === "GET") return vmProducts(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
+    if (url.pathname === "/api/vm/planning/config" && request.method === "GET") return vmPlanningConfig(request, env, origin || "", url.searchParams.get("programme_id"));
+    if (url.pathname === "/api/vm/planning/lines" && request.method === "POST") return addVmPlanningLines(request, env, origin || "");
+    if (url.pathname === "/api/vm/planning/submit-day" && request.method === "POST") return submitVmPlanningDay(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/programmes" && request.method === "POST") return createVmProgramme(request, env, origin || "");
     const vmProgrammeSectorMatch = url.pathname.match(/^\/api\/vm\/programmes\/([^/]+)\/sector$/);
