@@ -24,6 +24,12 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+      - name: Apply Provisit D1 migrations
+        working-directory: workers/provisit-api
+        run: npm install --no-audit --no-fund && npx wrangler d1 migrations apply provisit-db --remote --config wrangler.jsonc
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
       - name: Deploy Provisit API Worker
         working-directory: workers/provisit-api
         run: npm install --no-audit --no-fund && npx wrangler deploy --config wrangler.jsonc
