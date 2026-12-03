@@ -125,7 +125,7 @@ export default function PortefeuilleGrille({ mode }: { mode: Mode }) {
         else setSupervisorLinks(rows=>rows.filter(x=>!(x.client_id===c.id&&x.superviseur_id===targetSupervisor)))
         setNotice('Client retiré du portefeuille de '+label+'. Sa fiche et son historique sont conservés.')
       }else{
-        await provisitApi('/api/management/portfolio-assignments',{token:session!.access_token,method:'DELETE',body:{action:'delete_client',client_id:c.id}})
+        await provisitApi('/api/management/portfolio-assignments',{token:session!.access_token,method:'DELETE',body:{action:'delete_client',client_id:c.id,kind:mode==='vm'?'vm':'superviseur',value:mode==='vm'?targetVm:targetSupervisor}})
         setClients(rows=>rows.filter(x=>x.id!==c.id));setVmLinks(rows=>rows.filter(x=>x.client_id!==c.id));setSupervisorLinks(rows=>rows.filter(x=>x.client_id!==c.id))
         setNotice('Client supprimé définitivement.')
       }
