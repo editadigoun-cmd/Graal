@@ -322,7 +322,7 @@ export default function ManagementProgrammes() {
   async function enregistrerDerogationPlanning(){
     if((!derogVmId&&derogCibleType==='vm')||(!derogEquipeId&&derogCibleType==='equipe')||(!derogZone&&!derogPotentiel&&!derogGeneralistes)||(derogGeneralistes&&derogCibleType!=='vm'))return
     setDerogPlanningBusy(true);setForceMsg(null)
-    try{await programmeAction({action:'save_planning_derogation',semaine_debut:derogSemaine,vm_id:derogCibleType==='vm'?derogVmId:null,equipe_id:derogCibleType==='equipe'?derogEquipeId:null,lever_zone:derogZone,lever_potentiel:derogPotentiel});setForceMsg({type:'success',text:'Dérogation de planning enregistrée pour la semaine sélectionnée.'});setDerogZone(false);setDerogPotentiel(false);setDerogGeneralistes(false);await load()}
+    try{await programmeAction({action:'save_planning_derogation',semaine_debut:derogSemaine,vm_id:derogCibleType==='vm'?derogVmId:null,equipe_id:derogCibleType==='equipe'?derogEquipeId:null,lever_zone:derogZone,lever_potentiel:derogPotentiel,specialite_autorisee:derogGeneralistes?'GENERALISTE':null});setForceMsg({type:'success',text:'Dérogation de planning enregistrée pour la semaine sélectionnée.'});setDerogZone(false);setDerogPotentiel(false);setDerogGeneralistes(false);await load()}
     catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Enregistrement impossible.'})}
     finally{setDerogPlanningBusy(false)}
   }
@@ -780,6 +780,12 @@ export default function ManagementProgrammes() {
               <input type="checkbox" checked={derogPotentiel} onChange={(e) => setDerogPotentiel(e.target.checked)} />
               Lever les contraintes GROS / MOYEN / FAIBLE
             </label>
+            {derogCibleType === 'vm' && (
+              <label className="flex items-center gap-2 rounded-xl border border-ink-100 p-3 text-xs text-ink-700">
+                <input type="checkbox" checked={derogGeneralistes} onChange={(e) => setDerogGeneralistes(e.target.checked)} />
+                Autoriser exceptionnellement les généralistes
+              </label>
+            )}
           </div>
           <div className="mt-3"><Button size="sm" loading={derogPlanningBusy}
             disabled={(!derogVmId && derogCibleType === 'vm') || (!derogEquipeId && derogCibleType === 'equipe') || (!derogZone && !derogPotentiel && !derogGeneralistes) || (derogGeneralistes && derogCibleType !== 'vm')}
