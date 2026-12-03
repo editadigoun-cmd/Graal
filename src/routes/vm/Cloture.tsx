@@ -8,7 +8,8 @@ import { useGeolocation } from '@/hooks/useGeolocation'
 import { useVisitesDuJour } from '@/features/data/useVisitesDuJour'
 import { useOfflineClotureSync } from '@/hooks/useOfflineClotureSync'
 import { savePendingCloture, getPendingCloture, type MotifLocal } from '@/lib/offlineCloture'
-import { supabase } from '@/lib/supabase'
+import { supabase } from '@/lib/supabase' // Lecture transitoire des référentiels
+import { provisitApi, provisitUpload } from '@/lib/provisitApi'
 import { compresserPhoto } from '@/lib/imageCompression'
 import { todayBenin, isoWeekMonday } from '@/lib/time'
 import type { Database } from '@/types/database'
@@ -67,20 +68,8 @@ export default function Cloture() {
   async function enregistrerMotif(ligneId: string) {
     if (!motifChoisi[ligneId] || !session) return
     setSaving(ligneId)
-    if (!navigator.onLine) {
-      setMotifsLocaux((m) => ({ ...m, [ligneId]: { programmeLigneId: ligneId, motifId: motifChoisi[ligneId], commentaire: commentaires[ligneId] || null } }))
-      setSaving(null)
-      return
-    }
-    const { error } = await supabase.from('visite_manquante_motifs').insert({
-      programme_ligne_id: ligneId, motif_id: motifChoisi[ligneId], commentaire: commentaires[ligneId] || null,
-      cree_par: session.user.id
-    })
+    setMotifsLocaux((m) => ({ ...m, [ligneId]: { programmeLigneId: ligneId, motifId: motifChoisi[ligneId], commentaire: commentaires[ligneId] || null } }))
     setSaving(null)
-    if (error) {
-      if (!navigator.onLine) { setMotifsLocaux((m) => ({ ...m, [ligneId]: { programmeLigneId: ligneId, motifId: motifChoisi[ligneId], commentaire: commentaires[ligneId] || null } })); return }
-      setError(error.message)
-    } else reload()
   }
 
   function handlePhoto(e: React.ChangeEvent<HTMLInputElement>) {
@@ -137,35 +126,33 @@ export default function Cloture() {
       return
     }
 
-    const { error: reportError } = await (supabase as any).from('rapports_journaliers_vm').upsert({ vm_id: session.user.id, jour, ...rapportPayload }, { onConflict: 'vm_id,jour' })
-    if (reportError) { setError(reportError.message); setCloturing(false); return }
-
-    const paths: string[] = []
-    for (let i = 0; i < photos.length; i++) {
-      const photo = await compresserPhoto(photos[i])
-      const extension = 'jpg'
-      const path = `${session.user.id}/${jour}-${Date.now()}-${i + 1}.${extension}`
-      const { error: uploadError } = await supabase.storage.from('fiches-papier').upload(path, photo, { contentType: photo.type || 'image/jpeg' })
-      if (uploadError) {
-        if (!navigator.onLine) {
-          await savePendingCloture({ jour, photoBlobs: photos, photoTypes: photos.map((p) => p.type), latitude, longitude, motifsLocaux: Object.values(motifsLocaux), reports: reportsSelectionnes.map(([programme_ligne_id, jour_report]) => ({ programme_ligne_id, jour_report })), createdAt: new Date().toISOString() })
-          setCloturing(false)
-          setDoneOffline(true)
-          return
-        }
-        setError(uploadError.message); setCloturing(false); return
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Cloudflare introuvable. Reconnecte-toi avant de clôturer.')
+      const paths: string[] = []
+      for (let i = 0; i < photos.length; i++) {
+        const photo = await compresserPhoto(photos[i])
+        const uploaded = await provisitUpload<{ path: string }>(
+          '/api/vm/closure/photos', photo, `fiche-${i + 1}.jpg`, { jour }, token
+        )
+        if (!uploaded.path) throw new Error('Le stockage Cloudflare n’a pas retourné le chemin de la photo.')
+        paths.push(uploaded.path)
       }
-      paths.push(path)
+      await provisitApi('/api/vm/closure/sync', {
+        token, method: 'POST',
+        body: {
+          jour, latitude, longitude, photo_paths: paths,
+          motifsLocaux: Object.values(motifsLocaux),
+          reports: reportsSelectionnes.map(([programme_ligne_id, jour_report]) => ({ programme_ligne_id, jour_report })),
+          rapport: rapportPayload
+        }
+      })
+      setCloturing(false)
+      setDone(true)
+    } catch (err) {
+      setCloturing(false)
+      setError(err instanceof Error ? err.message : 'La clôture Cloudflare a échoué.')
     }
-
-    const { data, error: rpcError } = await (supabase as any).rpc('cloturer_journee_multi', {
-      p_photo_paths: paths, p_photo_latitude: latitude, p_photo_longitude: longitude,
-      p_reports: reportsSelectionnes.map(([programme_ligne_id, jour_report]) => ({ programme_ligne_id, jour_report }))
-    })
-
-    setCloturing(false)
-    if (rpcError) setError(rpcError.message)
-    else { void data; setDone(true) }
   }
 
   if (loading) return null
