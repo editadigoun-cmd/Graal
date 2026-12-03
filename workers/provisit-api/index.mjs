@@ -776,8 +776,13 @@ async function vmPlanning(request, env, origin, date) {
 
 
 async function uploadOrderProof(request, env, origin) {
-  const auth = await requireVm(request, env);
-  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "unauthorized" }, 401, origin);
+  if (!["vm","superviseur"].includes(session.role)) return json({ error: "role_not_allowed" }, 403, origin);
+  if (session.role === "superviseur") {
+    const team = await env.PROVISIT_DB.prepare("SELECT 1 ok FROM superviseur_equipes WHERE superviseur_id=? LIMIT 1").bind(session.id).first();
+    if (!team) return json({ error: "no_supervised_team" }, 403, origin);
+  }
   if (!env.PROVISIT_FILES) return json({ error: "file_storage_unavailable" }, 503, origin);
   const form = await request.formData();
   const file = form.get("file");
