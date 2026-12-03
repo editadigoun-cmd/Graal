@@ -1544,7 +1544,7 @@ async function vmDashboard(request, env, origin) {
            WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days'
            WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days'
            ELSE '+0 days' END) BETWEEN ? AND ?
-       GROUP BY jour ORDER BY jour`
+       GROUP BY 1 ORDER BY 1`
     ).bind(vmId, weekFrom, today).all(),
     env.PROVISIT_DB.prepare(
       `WITH visits AS (
@@ -1607,7 +1607,7 @@ async function vmDashboard(request, env, origin) {
            WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days'
            WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days'
            ELSE '+0 days' END) < date(?, '+1 month')
-       GROUP BY jour`
+       GROUP BY 1`
     ).bind(vmId, monthStart, monthStart).all(),
     env.PROVISIT_DB.prepare("SELECT value FROM parametres WHERE key = 'score_mensuel_minimal' LIMIT 1").first()
   ]);
