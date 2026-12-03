@@ -6,7 +6,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { IconChevronLeft, IconCamera, IconCheckCircle, IconMoon, IconPlus, IconMapPin } from '@/components/ui/icons'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { useGeolocation } from '@/hooks/useGeolocation'
-import { supabase } from '@/lib/supabase'
+import { provisitApi, provisitUpload } from '@/lib/provisitApi'
 import { compresserPhoto } from '@/lib/imageCompression'
 import { todayBenin } from '@/lib/time'
 import { GeoHeader, FieldLabel, ErrorBanner, selectClass, MedicalFields, PharmacieFields } from '@/routes/vm/VisiteDetail'
@@ -31,40 +31,33 @@ export default function Garde() {
   const [clotureFaite, setClotureFaite] = useState(false)
   const [garde, setGarde] = useState<GardeRow | null>(null)
   const [visites, setVisites] = useState<VisiteAvecClient[]>([])
+  const [clientsGarde, setClientsGarde] = useState<ClientRow[]>([])
   const [ecran, setEcran] = useState<'liste' | 'nouvelle' | 'terminer'>('liste')
 
   const charger = useCallback(async () => {
-    if (!session) return
+    if (!session?.access_token) return
     setLoading(true)
-    const { data: cloture } = await supabase.from('clotures_journalieres').select('statut')
-      .eq('vm_id', session.user.id).eq('jour', jour).maybeSingle()
-    const estCloturee = cloture?.statut === 'CLOTUREE' || cloture?.statut === 'CLOTUREE_FORCEE'
-    setClotureFaite(estCloturee)
-
-    if (!estCloturee) {
+    try {
+      const token = localStorage.getItem('provisit_access_token') || session.access_token
+      const result = await provisitApi<{ available: boolean; garde: GardeRow | null; clients: ClientRow[]; visites: any[] }>(
+        '/api/vm/garde?date=' + encodeURIComponent(jour), { token }
+      )
+      setClotureFaite(result.available)
+      setGarde(result.garde)
+      setVisites((result.visites || []).map((v: any) => ({
+        ...v,
+        clients: v.client_nom ? { nom: v.client_nom, centre: v.client_centre, potentiel: v.client_potentiel } : null
+      })) as VisiteAvecClient[])
+      setClientsGarde(result.clients || [])
+    } catch (error) {
+      setClotureFaite(false)
       setGarde(null)
       setVisites([])
+      console.error('Chargement de la garde impossible', error)
+    } finally {
       setLoading(false)
-      return
     }
-
-    let { data: g } = await supabase.from('gardes').select('*').eq('vm_id', session.user.id).eq('jour', jour).maybeSingle()
-    if (!g) {
-      await supabase.from('gardes').upsert({ vm_id: session.user.id, jour }, { onConflict: 'vm_id,jour', ignoreDuplicates: true })
-      const { data: fetched } = await supabase.from('gardes').select('*').eq('vm_id', session.user.id).eq('jour', jour).maybeSingle()
-      g = fetched ?? null
-    }
-    setGarde(g)
-
-    if (g) {
-      const { data: v } = await supabase.from('visites').select('*, clients(nom, centre, potentiel)')
-        .eq('garde_id', g.id).order('horodatage', { ascending: false })
-      setVisites((v as unknown as VisiteAvecClient[]) ?? [])
-    } else {
-      setVisites([])
-    }
-    setLoading(false)
-  }, [session, jour])
+  }, [session?.access_token, jour])
 
   useEffect(() => { charger() }, [charger])
 
@@ -83,11 +76,11 @@ export default function Garde() {
   }
 
   if (ecran === 'nouvelle' && garde) {
-    return <NouvelleVisiteGarde gardeId={garde.id} jour={jour} onCancel={() => setEcran('liste')} onDone={() => { setEcran('liste'); charger() }} />
+    return <NouvelleVisiteGarde gardeId={garde.id} jour={jour} clients={clientsGarde} onCancel={() => setEcran('liste')} onDone={() => { setEcran('liste'); charger() }} />
   }
 
   if (ecran === 'terminer') {
-    return <TerminerGarde onCancel={() => setEcran('liste')} onDone={() => { setEcran('liste'); charger() }} />
+    return <TerminerGarde jour={jour} onCancel={() => setEcran('liste')} onDone={() => { setEcran('liste'); charger() }} />
   }
 
   if (garde?.statut === 'TERMINEE') {
@@ -160,20 +153,15 @@ function VisiteGardeCard({ v }: { v: VisiteAvecClient }) {
   )
 }
 
-function NouvelleVisiteGarde({ gardeId, jour, onDone, onCancel }: { gardeId: string; jour: string; onDone: () => void; onCancel: () => void }) {
+function NouvelleVisiteGarde({ gardeId, jour, clients, onDone, onCancel }: { gardeId: string; jour: string; clients: ClientRow[]; onDone: () => void; onCancel: () => void }) {
   const { session } = useAuth()
   const geo = useGeolocation()
-  const [clients, setClients] = useState<ClientRow[]>([])
   const [clientId, setClientId] = useState('')
   const [typeVisite, setTypeVisite] = useState<'MEDICAL' | 'PHARMACIE'>('MEDICAL')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (!session) return
-    supabase.from('portefeuille').select('clients(*)').eq('vm_id', session.user.id)
-      .then(({ data }) => setClients(((data ?? []).map((p: any) => p.clients).filter(Boolean) as ClientRow[]).sort((a, b) => a.nom.localeCompare(b.nom))))
-  }, [session])
+
 
   const client = clients.find((c) => c.id === clientId)
 
@@ -184,18 +172,19 @@ function NouvelleVisiteGarde({ gardeId, jour, onDone, onCancel }: { gardeId: str
     setError(null)
 
     const payload = {
-      client_id: clientId, vm_id: session.user.id, jour, type_visite: typeVisite,
-      garde_id: gardeId, latitude: geo.latitude, longitude: geo.longitude,
+      client_id: clientId, jour, type_visite: typeVisite, garde_id: gardeId,
+      latitude: geo.latitude, longitude: geo.longitude,
       ...fields
     }
-
-    const { data: visite, error: insertError } = await supabase.from('visites').insert(payload).select('id').single()
-    if (insertError) { setError(insertError.message); setSaving(false); return }
-    if (produitsIds.length && visite) {
-      await supabase.from('visite_produits').insert(produitsIds.map((pid) => ({ visite_id: visite.id, produit_id: pid })))
+    try {
+      const token = localStorage.getItem('provisit_access_token') || session.access_token
+      await provisitApi('/api/vm/visits', { token, method: 'POST', body: { ...payload, produits_ids: produitsIds } })
+      setSaving(false)
+      onDone()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Enregistrement de la visite impossible.')
+      setSaving(false)
     }
-    setSaving(false)
-    onDone()
   }
 
   return (
@@ -234,7 +223,7 @@ function NouvelleVisiteGarde({ gardeId, jour, onDone, onCancel }: { gardeId: str
   )
 }
 
-function TerminerGarde({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
+function TerminerGarde({ jour, onDone, onCancel }: { jour: string; onDone: () => void; onCancel: () => void }) {
   const { session } = useAuth()
   const geo = useGeolocation()
   const [photos, setPhotos] = useState<File[]>([])
@@ -298,21 +287,19 @@ function TerminerGarde({ onDone, onCancel }: { onDone: () => void; onCancel: () 
     setError(null)
 
     try {
-      const jour = todayBenin().format('YYYY-MM-DD')
       const paths: string[] = []
+      const token = localStorage.getItem('provisit_access_token') || session.access_token
       for (const [index, originalPhoto] of photos.entries()) {
         const photo = await compresserPhoto(originalPhoto)
-        const extension = 'jpg'
-        const path = session.user.id + '/garde-' + jour + '-' + Date.now() + '-' + (index + 1) + '.' + extension
-        const { error: uploadError } = await supabase.storage.from('fiches-papier').upload(path, photo, { contentType: photo.type || 'image/jpeg' })
-        if (uploadError) throw new Error('Envoi de la photo ' + (index + 1) + ' impossible : ' + uploadError.message)
-        paths.push(path)
+        const uploaded = await provisitUpload<{ path: string }>(
+          '/api/vm/garde/photos', photo, 'garde-' + jour + '-' + (index + 1) + '.jpg', { jour }, token
+        )
+        paths.push(uploaded.path)
       }
-
-      const { error: rpcError } = await supabase.rpc('terminer_garde', {
-        p_photo_paths: paths, p_photo_latitude: geo.latitude, p_photo_longitude: geo.longitude
+      await provisitApi('/api/vm/garde/finish', {
+        token, method: 'POST',
+        body: { jour, photo_paths: paths, latitude: geo.latitude, longitude: geo.longitude }
       })
-      if (rpcError) throw new Error('Photo envoyée, mais enregistrement de la fin de garde impossible : ' + rpcError.message)
 
       setSaving(false)
       onDone()
