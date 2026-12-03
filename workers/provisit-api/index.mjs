@@ -1899,7 +1899,7 @@ async function managementMonthlyEvaluations(request, env, origin) {
           AND (SELECT COUNT(*) FROM visites v WHERE v.vm_id=p.id AND v.client_id=c.id AND v.statut='REALISEE' AND v.jour>=? AND v.jour<?) >= c.frequence_visite_mensuelle) AS clients_frequence_ok,
         (SELECT COUNT(*) FROM programmes_hebdomadaires ph WHERE ph.vm_id=p.id AND ph.semaine_debut>=? AND ph.semaine_debut<?) AS programmes,
         (SELECT COUNT(*) FROM programmes_hebdomadaires ph WHERE ph.vm_id=p.id AND ph.semaine_debut>=? AND ph.semaine_debut<?
-          AND ph.soumis_at IS NOT NULL AND ph.soumis_at <= datetime(ph.semaine_debut, '-4 days', '+21 hours')) AS programmes_a_temps,
+          AND ph.soumis_at IS NOT NULL AND julianday(ph.soumis_at) <= julianday(ph.semaine_debut, '-4 days', '+20 hours')) AS programmes_a_temps,
         (SELECT COALESCE(AVG(taux),1) FROM (
           SELECT ph.id,pl.jour,
             SUM(CASE WHEN v.statut='REALISEE' THEN 1 ELSE 0 END)*1.0/COUNT(*) AS taux
