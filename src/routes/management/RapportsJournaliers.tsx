@@ -6,7 +6,8 @@ import { Badge } from '@/components/ui/Badge'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatCard } from '@/components/ui/StatCard'
 import { IconCalendar, IconClipboard, IconCheckCircle } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
+import { useAuth } from '@/features/auth/AuthProvider'
 import { todayBenin } from '@/lib/time'
 
 dayjs.locale('fr')
@@ -27,6 +28,7 @@ type VM = { id: string; full_name: string; equipe_id: string | null }
 type Equipe = { id: string; nom: string }
 
 export default function RapportsJournaliers() {
+  const { session } = useAuth()
   const [jour, setJour] = useState(() => todayBenin().format('YYYY-MM-DD'))
   const [rapports, setRapports] = useState<Rapport[]>([])
   const [vms, setVms] = useState<Record<string, VM>>({})
@@ -36,23 +38,16 @@ export default function RapportsJournaliers() {
   const [error, setError] = useState('')
 
   const load = useCallback(async () => {
-    setLoading(true)
-    setError('')
-    const [{ data, error: reportError }, { data: people, error: peopleError }, { data: teams }] = await Promise.all([
-      (supabase as any).from('rapports_journaliers_vm').select('*').eq('jour', jour).order('created_at', { ascending: false }),
-      supabase.from('profiles').select('id, full_name, equipe_id').eq('role', 'vm'),
-      supabase.from('equipes').select('id, nom').order('nom')
-    ])
-    if (reportError || peopleError) {
-      setError(reportError?.message || peopleError?.message || 'Impossible de charger les rapports.')
-    } else {
-      setRapports((data ?? []) as Rapport[])
-      setVms(Object.fromEntries(((people ?? []) as VM[]).map((vm) => [vm.id, vm])))
-      setEquipes((teams ?? []) as Equipe[])
-    }
-    setLoading(false)
-  }, [jour])
-
+    if(!session?.access_token)return
+    setLoading(true);setError('')
+    try {
+      const data=await provisitApi<{rapports:Rapport[];vms:VM[];equipes:Equipe[]}>(`/api/management/daily-reports?date=${encodeURIComponent(jour)}`,{token:session.access_token})
+      setRapports(data.rapports??[])
+      setVms(Object.fromEntries((data.vms??[]).map(vm=>[vm.id,vm])))
+      setEquipes(data.equipes??[])
+    } catch(error) { setError(error instanceof Error?error.message:'Impossible de charger les rapports.') }
+    finally { setLoading(false) }
+  }, [jour,session?.access_token])
   useEffect(() => { void load() }, [load])
 
   const rapportsFiltres = rapports.filter((r) => !equipe || vms[r.vm_id]?.equipe_id === equipe)
