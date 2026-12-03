@@ -26,7 +26,6 @@ jobs:
   android:
     runs-on: ubuntu-latest
     env:
-      VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_yw_ecNheum1JSgS56g_PKTuAuFK
       VITE_APP_TIMEZONE: Africa/Porto-Novo
     steps:
       - name: Checkout main
