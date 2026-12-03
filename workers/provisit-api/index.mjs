@@ -2098,6 +2098,9 @@ export default {
       }
     }
 
+    if (url.pathname === "/api/profile/summary" && request.method === "GET") return profileSummary(request, env, origin || "");
+    if (url.pathname === "/api/profile" && request.method === "PATCH") return updateOwnProfile(request, env, origin || "");
+    if (url.pathname === "/api/profile/password" && request.method === "POST") return changeOwnPassword(request, env, origin || "");
     if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env, origin || "");
     if (url.pathname === "/api/vm/notifications/unread" && request.method === "GET") return vmUnreadNotifications(request, env, origin || "");
     if (url.pathname === "/api/vm/dashboard" && request.method === "GET") return vmDashboard(request, env, origin || "");
@@ -2149,6 +2152,59 @@ export default {
     if ((url.pathname === "/api/auth/first-login" || url.pathname === "/api/auth/recovery") && request.method === "POST") {
       return json({ error: "use_request_and_verify_routes" }, 400, origin || "");
     }
+
+
+async function profileSummary(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  const start = new Intl.DateTimeFormat("en-CA", { timeZone:"Africa/Porto-Novo", year:"numeric", month:"2-digit", day:"2-digit" }).format(new Date(Date.now() - 13 * 86400000));
+  const monthStart = new Intl.DateTimeFormat("en-CA", { timeZone:"Africa/Porto-Novo", year:"numeric", month:"2-digit", day:"2-digit" }).format(new Date(new Date().toLocaleString("en-US", { timeZone:"Africa/Porto-Novo" }).replace(/,/, "")));
+  const month = monthStart.slice(0,7) + "-01";
+  const [team, supervised, history, monthCount] = await Promise.all([
+    session.equipe_id ? env.PROVISIT_DB.prepare("SELECT nom FROM equipes WHERE id=? LIMIT 1").bind(session.equipe_id).first() : Promise.resolve(null),
+    ["superviseur","superviseur_obs"].includes(session.role)
+      ? env.PROVISIT_DB.prepare("SELECT e.nom FROM superviseur_equipes se JOIN equipes e ON e.id=se.equipe_id WHERE se.superviseur_id=? ORDER BY e.nom").bind(session.id).all()
+      : Promise.resolve({ results: [] }),
+    env.PROVISIT_DB.prepare("SELECT jour, COUNT(*) AS visites_realisees FROM visites WHERE vm_id=? AND jour>=? AND statut='REALISEE' GROUP BY jour ORDER BY jour DESC LIMIT 14").bind(session.id,start).all(),
+    env.PROVISIT_DB.prepare("SELECT COUNT(*) AS total FROM visites WHERE vm_id=? AND jour>=? AND statut='REALISEE'").bind(session.id,month).first()
+  ]);
+  return json({
+    team_name: team?.nom || null,
+    supervised_teams: (supervised.results || []).map(x => x.nom),
+    history: (history.results || []).map(x => ({ jour:x.jour, visites_realisees:Number(x.visites_realisees || 0) })),
+    realisees_mois: Number(monthCount?.total || 0)
+  }, 200, origin);
+}
+
+async function updateOwnProfile(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  const body = await requestJson(request);
+  const fullName = typeof body?.full_name === "string" ? body.full_name.trim() : "";
+  const phone = typeof body?.phone === "string" ? body.phone.trim() : "";
+  if (fullName.length < 2 || fullName.length > 120) return json({ error:"invalid_full_name" },400,origin);
+  if (phone.length > 40) return json({ error:"invalid_phone" },400,origin);
+  await env.PROVISIT_DB.prepare("UPDATE profiles SET full_name=?, phone=?, updated_at=? WHERE id=?")
+    .bind(fullName, phone || null, new Date().toISOString(), session.id).run();
+  const profile = await env.PROVISIT_DB.prepare("SELECT * FROM profiles WHERE id=?").bind(session.id).first();
+  sessionCache.clear();
+  return json({ profile: safeProfile(profile) },200,origin);
+}
+
+async function changeOwnPassword(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  const body = await requestJson(request);
+  const password = typeof body?.password === "string" ? body.password : "";
+  if (password.length < 8 || password.length > 1024) return json({ error:"weak_password", message:"Le mot de passe doit contenir au moins 8 caractères." },400,origin);
+  const hash = await bcrypt.hash(password, 12);
+  const now = new Date().toISOString();
+  await env.PROVISIT_DB.prepare("UPDATE auth_users SET encrypted_password=?, updated_at=? WHERE id=?")
+    .bind(hash,now,session.id).run();
+  await env.PROVISIT_DB.prepare("UPDATE auth_sessions SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL")
+    .bind(now,session.id,session.session_id).run();
+  return json({ ok:true, message:"Mot de passe mis à jour. Les autres sessions ont été déconnectées." },200,origin);
+}
 
     if (url.pathname.startsWith("/api/")) {
       return json({ error: "migration_in_progress", message: "Les routes métier restent désactivées jusqu'à migration et validation des autorisations et workflows." }, 503, origin || "");
