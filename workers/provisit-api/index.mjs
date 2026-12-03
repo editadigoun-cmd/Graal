@@ -1514,6 +1514,60 @@ async function pushConfig(request, env, origin) {
   return json({ publicKey: typeof publicKey === "string" ? publicKey : null }, 200, origin);
 }
 
+
+async function sendFcmNotification(request,env,origin){
+  const session=await authenticatedSession(request,env);
+  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+  if(session.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+  const serviceAccountRaw=env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if(!serviceAccountRaw)return json({error:"push_provider_not_configured",message:"La clé de service Firebase doit être ajoutée aux secrets du Worker Cloudflare."},503,origin);
+  const body=await requestJson(request);
+  const title=typeof body?.title==="string"?body.title.trim().slice(0,120):"";
+  const message=typeof body?.body==="string"?body.body.trim().slice(0,1000):"";
+  if(!title||!message)return json({error:"invalid_notification_payload"},400,origin);
+  let targetId=typeof body?.profile_id==="string"?body.profile_id:"";
+  if(!targetId&&typeof body?.target_name==="string"){
+    const name=body.target_name.trim().toLowerCase();
+    if(!name||name.length>100)return json({error:"invalid_target"},400,origin);
+    const matches=await env.PROVISIT_DB.prepare("SELECT id,full_name FROM profiles WHERE role='vm' AND actif=1 AND lower(full_name) LIKE ? ORDER BY full_name LIMIT 3").bind("%"+name+"%").all();
+    const rows=matches.results||[];
+    if(!rows.length)return json({error:"target_not_found"},404,origin);
+    if(rows.length>1)return json({error:"target_ambiguous",message:"Plusieurs VM correspondent au nom fourni. Utilisez l'identifiant du compte."},409,origin);
+    targetId=rows[0].id;
+  }
+  if(!targetId)return json({error:"target_required"},400,origin);
+  const devices=await env.PROVISIT_DB.prepare("SELECT id,token FROM push_devices WHERE profile_id=?").bind(targetId).all();
+  const deviceRows=devices.results||[];
+  if(!deviceRows.length)return json({sent:0,total:0,message:"Aucun appareil Android enregistré pour ce compte."},200,origin);
+  let account;
+  try{account=JSON.parse(serviceAccountRaw);}catch{return json({error:"invalid_firebase_service_account"},500,origin);}
+  if(!account.project_id||!account.client_email||!account.private_key)return json({error:"invalid_firebase_service_account"},500,origin);
+  let keyBytes;
+  try{
+    const pem=String(account.private_key).replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\\s/g,"");
+    const binary=atob(pem);keyBytes=Uint8Array.from(binary,c=>c.charCodeAt(0));
+  }catch{return json({error:"invalid_firebase_private_key"},500,origin);}
+  let signingKey;
+  try{signingKey=await crypto.subtle.importKey("pkcs8",keyBytes,{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["sign"]);}catch{return json({error:"firebase_private_key_import_failed"},500,origin);}
+  const now=Math.floor(Date.now()/1000);
+  const unsigned=base64url(new TextEncoder().encode(JSON.stringify({alg:"RS256",typ:"JWT"})))+"."+base64url(new TextEncoder().encode(JSON.stringify({iss:account.client_email,scope:"https://www.googleapis.com/auth/firebase.messaging",aud:"https://oauth2.googleapis.com/token",iat:now,exp:now+3600})));
+  const signature=await crypto.subtle.sign("RSASSA-PKCS1-v1_5",signingKey,new TextEncoder().encode(unsigned));
+  const assertion=unsigned+"."+base64url(new Uint8Array(signature));
+  const tokenResponse=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({grant_type:"urn:ietf:params:oauth:grant-type:jwt-bearer",assertion})});
+  const tokenData=await tokenResponse.json().catch(()=>({}));
+  if(!tokenResponse.ok||!tokenData.access_token)return json({error:"firebase_oauth_failed"},502,origin);
+  let sent=0;const invalid=[];
+  for(const device of deviceRows){
+    const response=await fetch("https://fcm.googleapis.com/v1/projects/"+encodeURIComponent(account.project_id)+"/messages:send",{method:"POST",headers:{authorization:"Bearer "+tokenData.access_token,"content-type":"application/json"},body:JSON.stringify({message:{token:device.token,notification:{title,body:message},data:Object.fromEntries(Object.entries(body?.data||{}).filter(([k,v])=>typeof k==="string"&&typeof v==="string")),android:{priority:"high",notification:{channel_id:"provisit-general"}}}})});
+    if(response.ok){sent++;continue;}
+    const error=await response.json().catch(()=>({}));
+    if(error?.error?.details?.some?.(item=>["UNREGISTERED","INVALID_ARGUMENT"].includes(item.errorCode)))invalid.push(device.id);
+    console.error("PROVISIT_FCM_REJECTED",response.status);
+  }
+  if(invalid.length)await env.PROVISIT_DB.prepare("DELETE FROM push_devices WHERE id IN ("+invalid.map(()=>"?").join(",")+")").bind(...invalid).run();
+  return json({sent,total:deviceRows.length,removed_invalid_tokens:invalid.length},200,origin);
+}
+
 async function pushSubscription(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
@@ -2803,6 +2857,7 @@ export default {
     if (url.pathname === "/api/notifications" && ["GET", "PATCH"].includes(request.method)) return vmNotifications(request, env, origin || "");
     if (url.pathname === "/api/push/devices" && ["GET", "POST", "DELETE"].includes(request.method)) return pushDevice(request, env, origin || "");
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
+    if (url.pathname === "/api/push/send-fcm" && request.method === "POST") return sendFcmNotification(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
     if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
     if (url.pathname === "/api/management/monthly-deadlines" && ["GET","POST"].includes(request.method)) return managementMonthlyDeadlines(request, env, origin || "");
