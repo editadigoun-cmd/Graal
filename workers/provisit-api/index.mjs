@@ -3586,6 +3586,79 @@ async function supervisorVadApi(request,env,origin){
  return json({error:"unknown_vad_action"},400,origin);
 }
 
+
+async function managementPortfolioAssignments(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ const db=env.PROVISIT_DB,now=new Date().toISOString(),body=await requestJson(request),action=String(body?.action||"");
+ const teamIds=s.role==="admin"?[]:((await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(s.id).all()).results||[]).map(x=>x.equipe_id);
+ const vmAllowed=async id=>{const p=await db.prepare("SELECT id FROM profiles WHERE id=? AND role='vm' AND actif=1").bind(id).first();if(!p)return false;if(s.role==="admin")return true;const row=await db.prepare("SELECT equipe_id FROM profiles WHERE id=?").bind(id).first();return teamIds.includes(row?.equipe_id);};
+ if(request.method==="POST"&&action==="assignment"){
+  const client=String(body.client_id||""),kind=body.kind==="superviseur"?"superviseur":"vm",value=String(body.value||"");
+  if(!client||!value)return json({error:"invalid_assignment"},400,origin);
+  if(kind==="vm"){
+   if(!["admin","superviseur"].includes(s.role)||!await vmAllowed(value))return json({error:"vm_forbidden"},403,origin);
+   const exists=await db.prepare("SELECT id FROM clients WHERE id=?").bind(client).first();if(!exists)return json({error:"client_not_found"},404,origin);
+   await db.prepare("INSERT OR IGNORE INTO portefeuille(client_id,vm_id) VALUES(?,?)").bind(client,value).run();
+  }else{
+   if(s.role!=="admin"&&value!==s.id)return json({error:"supervisor_forbidden"},403,origin);
+   const exists=await db.prepare("SELECT id FROM clients WHERE id=?").bind(client).first();if(!exists)return json({error:"client_not_found"},404,origin);
+   await db.prepare("INSERT OR IGNORE INTO portefeuille_superviseurs(id,client_id,superviseur_id,created_at) VALUES(?,?,?,?)").bind(crypto.randomUUID(),client,value,now).run();
+  }
+  return json({ok:true},200,origin);
+ }
+ if(request.method==="DELETE"&&action==="assignment"){
+  const client=String(body.client_id||""),kind=body.kind==="superviseur"?"superviseur":"vm",value=String(body.value||"");
+  if(!client||!value)return json({error:"invalid_assignment"},400,origin);
+  if(kind==="vm"){
+   if(!["admin","superviseur"].includes(s.role)||!await vmAllowed(value))return json({error:"vm_forbidden"},403,origin);
+   await db.prepare("DELETE FROM portefeuille WHERE client_id=? AND vm_id=?").bind(client,value).run();
+  }else{
+   if(s.role!=="admin"&&value!==s.id)return json({error:"supervisor_forbidden"},403,origin);
+   await db.prepare("DELETE FROM portefeuille_superviseurs WHERE client_id=? AND superviseur_id=?").bind(client,value).run();
+  }
+  return json({ok:true},200,origin);
+ }
+ if(request.method==="POST"&&action==="create_client"){
+  if(!["admin","superviseur"].includes(s.role))return json({error:"role_not_allowed"},403,origin);
+  const p=body.client||{},name=String(p.nom||"").trim(),sector=String(p.secteur||"");
+  const frequency=Number(p.frequence_visite_mensuelle);
+  if(!name||name.length>200||!p.specialite||!p.potentiel||!["A","B"].includes(sector)||!Number.isFinite(frequency)||frequency<0||frequency>31)return json({error:"invalid_client_data"},400,origin);
+  const vmIds=Array.isArray(body.vm_ids)?[...new Set(body.vm_ids.filter(x=>typeof x==="string"))]:[];
+  for(const id of vmIds)if(!await vmAllowed(id))return json({error:"vm_out_of_scope"},403,origin);
+  const supervisorId=s.role==="superviseur"?s.id:String(body.superviseur_id||"");
+  if(supervisorId){const sp=await db.prepare("SELECT id FROM profiles WHERE id=? AND role='superviseur' AND actif=1").bind(supervisorId).first();if(!sp)return json({error:"supervisor_not_found"},400,origin);}
+  const id=crypto.randomUUID();
+  const statements=[db.prepare("INSERT INTO clients(id,nom,centre,specialite,potentiel,secteur,frequence_visite_mensuelle,contacts,observations,actif,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,1,?,?)").bind(id,name,p.centre||null,p.specialite,p.potentiel,sector,frequency,p.contacts||null,p.observations||null,now,now)];
+  if(supervisorId)statements.push(db.prepare("INSERT INTO portefeuille_superviseurs(id,client_id,superviseur_id,created_at) VALUES(?,?,?,?)").bind(crypto.randomUUID(),id,supervisorId,now));
+  for(const vm of vmIds)statements.push(db.prepare("INSERT INTO portefeuille(client_id,vm_id) VALUES(?,?)").bind(id,vm));
+  await db.batch(statements);
+  const client=await db.prepare("SELECT id,nom,centre,specialite,potentiel,secteur,frequence_visite_mensuelle,contacts,observations,actif FROM clients WHERE id=?").bind(id).first();
+  return json({client,vm_ids:vmIds,superviseur_id:supervisorId||null},201,origin);
+ }
+ if(request.method==="DELETE"&&action==="delete_client"){
+  if(s.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+  const id=String(body.client_id||"");if(!id)return json({error:"invalid_client"},400,origin);
+  const [vms,sups]=await Promise.all([
+   db.prepare("SELECT COUNT(*) AS n FROM portefeuille WHERE client_id=?").bind(id).first(),
+   db.prepare("SELECT COUNT(*) AS n FROM portefeuille_superviseurs WHERE client_id=?").bind(id).first()
+  ]);
+  if(Number(vms?.n||0)+Number(sups?.n||0)>0)return json({error:"client_still_assigned"},409,origin);
+  const checks=await Promise.all([
+   db.prepare("SELECT COUNT(*) AS n FROM visites WHERE client_id=?").bind(id).first(),
+   db.prepare("SELECT COUNT(*) AS n FROM programme_lignes WHERE client_id=?").bind(id).first(),
+   db.prepare("SELECT COUNT(*) AS n FROM programme_visites_superviseur_lignes WHERE client_id=?").bind(id).first(),
+   db.prepare("SELECT COUNT(*) AS n FROM tournee_programmations WHERE client_id=?").bind(id).first(),
+   db.prepare("SELECT COUNT(*) AS n FROM tournee_decouvertes WHERE client_id=?").bind(id).first(),
+   db.prepare("SELECT COUNT(*) AS n FROM tournee_rencontres WHERE client_id=?").bind(id).first()
+  ]);
+  const total=checks.reduce((a,x)=>a+Number(x?.n||0),0);
+  if(total)return json({error:"client_has_history",counts:checks.map(x=>Number(x?.n||0))},409,origin);
+  await db.prepare("DELETE FROM clients WHERE id=?").bind(id).run();
+  return json({ok:true},200,origin);
+ }
+ return json({error:"unknown_portfolio_action"},400,origin);
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3683,6 +3756,7 @@ export default {
     if (url.pathname === "/api/management/closure-photo" && request.method === "GET") return managementClosurePhoto(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/progress" && request.method === "GET") return managementDashboardProgress(request, env, origin || "");
     if (url.pathname === "/api/management/portfolio" && request.method === "GET") return managementPortfolio(request, env, origin || "");
+    if (url.pathname === "/api/management/portfolio-assignments" && ["POST","DELETE"].includes(request.method)) return managementPortfolioAssignments(request,env,origin || "");
     if (url.pathname === "/api/management/portfolio-import" && ["GET","POST"].includes(request.method)) return managementPortfolioImport(request,env,origin || "");
     if (url.pathname === "/api/management/clients" && request.method === "GET") return managementClients(request, env, origin || "");
     if (url.pathname === "/api/management/clients" && request.method === "PATCH") return updateManagementClient(request, env, origin || "");
