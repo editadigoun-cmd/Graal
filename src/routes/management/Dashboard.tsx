@@ -6,7 +6,6 @@ import { StatCard } from '@/components/ui/StatCard'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { Button } from '@/components/ui/Button'
 import { IconStethoscope, IconCheckCircle, IconAlert, IconUsers, IconDownload, IconCamera } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
 import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { todayBenin, nowBenin, isoWeekMonday } from '@/lib/time'
@@ -118,34 +117,12 @@ export default function ManagementDashboard() {
       )
 
       const moisCourant = nowBenin().format('YYYY-MM-01')
-      const [{ data: freq }, { data: justifs }] = await Promise.all([
-        supabase.from('v_client_frequence').select('client_id, nom, potentiel, vm_id, visites_mois_courant, frequence_visite_mensuelle')
-          .eq('frequence_respectee', false).not('vm_id', 'is', null),
-        supabase.from('justifications_frequence').select('client_id, vm_id').eq('mois', moisCourant)
-      ])
-      const vmNomById = Object.fromEntries(visibleProfiles.map((p: any) => [p.vm_id, p.full_name]))
-      setSousVisites(
-        (freq ?? [])
-          .filter((f): f is typeof f & { client_id: string; nom: string; potentiel: string; vm_id: string } =>
-            !!f.client_id && !!f.nom && !!f.potentiel && !!f.vm_id)
-          .map((f) => ({
-            client_id: f.client_id, nom: f.nom, potentiel: f.potentiel, vm_id: f.vm_id,
-            vm_nom: vmNomById[f.vm_id] ?? '—',
-            equipe_id: vmEquipeMap[f.vm_id] ?? null,
-            visites_mois_courant: f.visites_mois_courant ?? 0,
-            frequence_visite_mensuelle: f.frequence_visite_mensuelle ?? 0,
-            justifie: (justifs ?? []).some((j) => j.client_id === f.client_id && j.vm_id === f.vm_id)
-          }))
-      )
-
-      const semaineCouranteScore = isoWeekMonday().format('YYYY-MM-DD')
-      const { data: scores } = await supabase.from('v_score_hebdomadaire_pondere').select('vm_id, score_pondere_pourcentage').eq('semaine_debut', semaineCouranteScore)
-      setScoresPonderes(
-        (scores ?? [])
-          .filter((s): s is typeof s & { vm_id: string; score_pondere_pourcentage: number } => !!s.vm_id && s.score_pondere_pourcentage != null)
-          .map((s) => ({ vm_id: s.vm_id, vm_nom: vmNomById[s.vm_id] ?? '—', equipe_id: vmEquipeMap[s.vm_id] ?? null, score: s.score_pondere_pourcentage }))
-          .sort((a, b) => a.score - b.score)
-      )
+      const cloudMetrics = await provisitApi<{
+        sous_visites: SousVisiteRow[]
+        scores_ponderes: ScorePondereRow[]
+      }>('/api/management/dashboard/metrics', { token })
+      setSousVisites(cloudMetrics.sous_visites ?? [])
+      setScoresPonderes((cloudMetrics.scores_ponderes ?? []).sort((a, b) => a.score - b.score))
 
       setLoading(false)
     }
