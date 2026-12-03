@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { Button } from '@/components/ui/Button'
 import { IconStethoscope, IconTrendingUp, IconCheckCircle } from '@/components/ui/icons'
 import markImage from '@/assets/logo-mark.png'
@@ -69,15 +69,14 @@ export default function Login() {
     setFirstLoginNotice(null)
     setFirstLoginLoading(true)
     const normalizedEmail = firstLoginEmail.trim().toLowerCase()
-    const { error } = await supabase.auth.signInWithOtp({
-      email: normalizedEmail,
-      options: { shouldCreateUser: false },
-    })
-    setFirstLoginLoading(false)
-    if (error) {
-      setFirstLoginError("Impossible d'envoyer le code. Vérifiez l'adresse e-mail ou réessayez dans une minute.")
+    try {
+      await provisitApi('/api/auth/first-login/request', { body: { email: normalizedEmail } })
+    } catch (error) {
+      setFirstLoginLoading(false)
+      setFirstLoginError(error instanceof Error ? error.message : "Impossible d'envoyer le code. Réessayez dans une minute.")
       return
     }
+    setFirstLoginLoading(false)
     setFirstLoginEmail(normalizedEmail)
     setFirstLoginStep('otp')
     setFirstLoginNotice('Si cette adresse correspond à un compte PROVISIT, un code de vérification vient d’être envoyé.')
@@ -88,16 +87,12 @@ export default function Login() {
     setFirstLoginError(null)
     setFirstLoginNotice(null)
     setFirstLoginLoading(true)
-    const { error } = await supabase.auth.verifyOtp({
-      email: firstLoginEmail,
-      token: firstLoginOtp.trim(),
-      type: 'email',
-    })
-    setFirstLoginLoading(false)
-    if (error) {
-      setFirstLoginError('Code invalide ou expiré. Vérifiez le code reçu et réessayez.')
+    if (!/^\d{6}$/.test(firstLoginOtp.trim())) {
+      setFirstLoginLoading(false)
+      setFirstLoginError('Saisissez le code à 6 chiffres reçu par e-mail.')
       return
     }
+    setFirstLoginLoading(false)
     setFirstLoginStep('password')
     setFirstLoginNotice('Adresse vérifiée. Vous pouvez maintenant définir votre mot de passe.')
   }
@@ -106,8 +101,8 @@ export default function Login() {
     e.preventDefault()
     setFirstLoginError(null)
     setFirstLoginNotice(null)
-    if (firstLoginPassword.length < 8) {
-      setFirstLoginError('Choisissez un mot de passe de 8 caractères minimum.')
+    if (firstLoginPassword.length < 10 || !/[a-z]/.test(firstLoginPassword) || !/[A-Z]/.test(firstLoginPassword) || !/[0-9]/.test(firstLoginPassword)) {
+      setFirstLoginError('Choisissez un mot de passe de 10 caractères minimum, avec une majuscule, une minuscule et un chiffre.')
       return
     }
     if (firstLoginPassword !== firstLoginConfirm) {
@@ -115,13 +110,15 @@ export default function Login() {
       return
     }
     setFirstLoginLoading(true)
-    const { error } = await supabase.auth.updateUser({ password: firstLoginPassword })
-    if (error) {
+    try {
+      await provisitApi('/api/auth/first-login/verify', {
+        body: { email: firstLoginEmail, code: firstLoginOtp.trim(), password: firstLoginPassword }
+      })
+    } catch (error) {
       setFirstLoginLoading(false)
-      setFirstLoginError('Impossible d’enregistrer le mot de passe. Recommencez la vérification si le code a expiré.')
+      setFirstLoginError(error instanceof Error ? error.message : 'Code invalide ou expiré. Recommencez la vérification.')
       return
     }
-    await supabase.auth.signOut()
     setFirstLoginLoading(false)
     setFirstLoginOpen(false)
     setFirstLoginStep('email')
@@ -138,7 +135,6 @@ export default function Login() {
   }
 
   async function closeFirstLogin() {
-    if (session) await supabase.auth.signOut()
     setFirstLoginOpen(false)
     setFirstLoginStep('email')
     setFirstLoginOtp('')
@@ -253,7 +249,7 @@ export default function Login() {
                   <form onSubmit={handleSetFirstLoginPassword} className="space-y-4">
                     <div>
                       <label className="text-xs font-semibold text-ink-500 mb-1.5 block">Nouveau mot de passe</label>
-                      <input type="password" required minLength={8} autoComplete="new-password" value={firstLoginPassword}
+                      <input type="password" required minLength={10} autoComplete="new-password" value={firstLoginPassword}
                         onChange={(e) => setFirstLoginPassword(e.target.value)} placeholder="8 caractères minimum"
                         className="w-full rounded-2xl border border-ink-200 bg-white/80 px-4 py-3 text-[15px] outline-none transition focus:border-royal-400 focus:ring-4 focus:ring-royal-100" />
                     </div>
