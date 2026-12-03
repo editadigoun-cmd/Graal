@@ -155,8 +155,6 @@ function HorsProgrammeForm() {
     const clientsKey = 'hors-programme-portefeuille'
     const countsKey = `hors-programme-compteurs:${isoWeekMonday().format('YYYY-MM-DD')}`
     const today = todayBenin().format('YYYY-MM-DD')
-    const weekStart = isoWeekMonday().format('YYYY-MM-DD')
-    const weekEnd = isoWeekMonday().add(4, 'day').format('YYYY-MM-DD')
     async function loadData() {
       if (!navigator.onLine) {
         const [cachedClients, cachedCounts] = await Promise.all([
