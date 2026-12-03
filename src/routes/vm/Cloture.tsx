@@ -22,7 +22,7 @@ export default function Cloture() {
   const [odypharm2, setOdypharm2] = useState(false)
   const [rapport, setRapport] = useState({ points_forts: '', constat_prescription: '', points_faibles: '', commandes_obtenues: '', ventes_obtenues: '' })
   const geo = useGeolocation()
-  const { lignes, loading, reload } = useVisitesDuJour()
+  const { lignes, loading } = useVisitesDuJour()
   const { hasPending } = useOfflineClotureSync()
   const [motifs, setMotifs] = useState<Motif[]>([])
   const [motifChoisi, setMotifChoisi] = useState<Record<string, string>>({})
@@ -227,7 +227,7 @@ export default function Cloture() {
                         if (target) {
                           const total = Object.values(reportSelection).filter(Boolean).length
                           const sameDay = Object.entries(reportSelection).filter(([id, date]) => id !== l.programme_ligne_id && date === target).length
-                          if (!reportSelection[l.programme_ligne_id!] && total >= 5) { setError('Maximum 5 visites reportées dans la semaine.'); return }
+                          if (!reportSelection[l.programme_ligne_id!] && total >= 7) { setError('Maximum 7 visites reportées dans la semaine.'); return }
                           if (sameDay >= 2) { setError('Maximum 2 visites reportées vers le même jour.'); return }
                         }
                         setError(null)
