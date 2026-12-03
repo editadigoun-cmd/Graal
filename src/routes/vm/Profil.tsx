@@ -1,20 +1,18 @@
 import { useEffect, useState } from 'react'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
-import { CircularProgress } from '@/components/ui/CircularProgress'
 import { Switch } from '@/components/ui/Switch'
 import { AvatarUpload } from '@/components/ui/AvatarUpload'
 import { IconLogout, IconUsers, IconMapPin, IconLock, IconBell } from '@/components/ui/icons'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
-import { todayBenin } from '@/lib/time'
+import { provisitApi } from '@/lib/provisitApi'
 import { isBiometricAvailable, hasBiometricEnrolled, enrollBiometric, clearBiometricEnrollment } from '@/lib/biometric'
 import { isPushSupported, isSubscribedToPush, subscribeToPush, unsubscribeFromPush } from '@/lib/pushNotifications'
 
 export default function Profil() {
   const { profile, signOut } = useAuth()
   const [equipeNom, setEquipeNom] = useState('')
-  const [scoreMensuel, setScoreMensuel] = useState(0)
+  const [visitesMois, setVisitesMois] = useState(0)
   const [historique, setHistorique] = useState<{ jour: string; realisees: number }[]>([])
   const [bioAvailable, setBioAvailable] = useState(false)
   const [bioEnrolled, setBioEnrolled] = useState(false)
@@ -25,15 +23,14 @@ export default function Profil() {
 
   useEffect(() => {
     if (!profile) return
-    supabase.from('equipes').select('nom').eq('id', profile.equipe_id ?? '').maybeSingle()
-      .then(({ data }) => setEquipeNom(data?.nom ?? '—'))
-
-    supabase.rpc('score_mensuel_vm', { p_vm_id: profile.id, p_mois: todayBenin().startOf('month').format('YYYY-MM-DD') })
-      .then(({ data }) => setScoreMensuel((Array.isArray(data) ? data[0] : data)?.score_global ?? 0))
-
-    supabase.from('v_taux_realisation_journalier').select('jour, visites_realisees')
-      .gte('jour', todayBenin().subtract(13, 'day').format('YYYY-MM-DD')).order('jour', { ascending: false })
-      .then(({ data }) => setHistorique((data ?? []).map((r) => ({ jour: r.jour!, realisees: r.visites_realisees ?? 0 }))))
+    const token = localStorage.getItem('provisit_access_token') || ''
+    provisitApi<{ team_name: string | null; history: { jour: string; visites_realisees: number }[]; realisees_mois: number }>('/api/profile/summary', { token })
+      .then(data => {
+        setEquipeNom(data.team_name || '—')
+        setHistorique((data.history ?? []).map(row => ({ jour: row.jour, realisees: row.visites_realisees })))
+        setVisitesMois(data.realisees_mois ?? 0)
+      })
+      .catch(() => { setEquipeNom('—'); setHistorique([]); setVisitesMois(0) })
 
     isBiometricAvailable().then(setBioAvailable)
     setBioEnrolled(hasBiometricEnrolled())
@@ -76,7 +73,10 @@ export default function Profil() {
         <AvatarUpload size={76} />
         <p className="mt-3 text-lg font-extrabold text-[#163E63]">{profile.full_name}</p>
         <p className="text-xs text-ink-400 capitalize">{profile.role === 'vm' ? 'Visiteur médical' : profile.role}</p>
-        <div className="mt-4"><CircularProgress value={scoreMensuel} label="score mensuel" size={92} tone={scoreMensuel >= 90 ? 'emerald' : 'flame'} /></div>
+        <div className="mt-4 rounded-2xl bg-royal-50 px-6 py-3">
+          <p className="text-2xl font-extrabold tabular-nums text-royal-700">{visitesMois}</p>
+          <p className="text-[11px] font-semibold text-royal-600">visites réalisées ce mois</p>
+        </div>
       </Card>
 
       <div className="grid grid-cols-2 gap-3">
