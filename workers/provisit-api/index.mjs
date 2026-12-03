@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { LOGO_PNG_BASE64 } from "./logo.js";
 
 const REQUIRED_TABLES = [
   "profiles", "auth_users", "auth_identities", "clients",
@@ -620,31 +621,69 @@ function pdfEscape(value) {
   return String(value ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
     .replace(/[^\x20-\x7E]/g, "?").replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
 }
-function buildDailySheetPdf({date,weekday,vmName,sector,medical,pharmacy}) {
+async function decodeLogoPng() {
+  const b64 = LOGO_PNG_BASE64;
+  const binary = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const view = new DataView(binary.buffer, binary.byteOffset, binary.byteLength);
+  let width=0,height=0,bitDepth=0,colorType=0,interlace=0;
+  const idat=[];
+  for(let p=8;p<binary.length;){
+    const len=view.getUint32(p); const type=String.fromCharCode(...binary.slice(p+4,p+8));
+    const data=binary.slice(p+8,p+8+len);
+    if(type==="IHDR"){width=new DataView(data.buffer,data.byteOffset).getUint32(0);height=new DataView(data.buffer,data.byteOffset).getUint32(4);bitDepth=data[8];colorType=data[9];interlace=data[12];}
+    if(type==="IDAT")idat.push(data);
+    p+=12+len;
+    if(type==="IEND")break;
+  }
+  if(!width||!height||bitDepth!==8||colorType!==6||interlace!==0)throw new Error("Unsupported embedded logo PNG");
+  const packed=new Uint8Array(idat.reduce((n,a)=>n+a.length,0));let at=0;for(const a of idat){packed.set(a,at);at+=a.length;}
+  const ds=new DecompressionStream("deflate");
+  const writer=ds.writable.getWriter();writer.write(packed);writer.close();
+  const decoded=new Uint8Array(await new Response(ds.readable).arrayBuffer());
+  const stride=width*4,rgba=new Uint8Array(height*stride);
+  const paeth=(a,b,c)=>{const p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);return pa<=pb&&pa<=pc?a:pb<=pc?b:c;};
+  for(let y=0;y<height;y++){
+    const filter=decoded[y*(stride+1)],src=y*(stride+1)+1,dst=y*stride;
+    for(let x=0;x<stride;x++){
+      const raw=decoded[src+x],left=x>=4?rgba[dst+x-4]:0,up=y?rgba[dst-stride+x]:0,ul=y&&x>=4?rgba[dst-stride+x-4]:0;
+      rgba[dst+x]=(raw+(filter===1?left:filter===2?up:filter===3?Math.floor((left+up)/2):filter===4?paeth(left,up,ul):0))&255;
+    }
+  }
+  const rows=new Uint8Array(height*(width*3+1));
+  for(let y=0;y<height;y++){const o=y*(width*3+1),src=y*stride;rows[o]=0;for(let x=0;x<width;x++){const a=rgba[src+x*4+3]/255;for(let c=0;c<3;c++)rows[o+1+x*3+c]=Math.round(rgba[src+x*4+c]*a+255*(1-a));}}
+  const cs=new CompressionStream("deflate"),w=cs.writable.getWriter();w.write(rows);w.close();
+  const compressed=new Uint8Array(await new Response(cs.readable).arrayBuffer());
+  let hex="";for(let i=0;i<compressed.length;i++)hex+=compressed[i].toString(16).padStart(2,"0");
+  return {width,height,hex};
+}
+async function buildDailySheetPdf({date,weekday,vmName,sector,medical,pharmacy}) {
   const W=841.89,H=595.28,margin=40,cw=W-80,streams=[];
+  const logo=await decodeLogoPng();
   const page=(title,rows)=>{
     const a=[];
     const t=(x,y,size,value,bold=false,color="0.08 0.20 0.38")=>a.push("BT /F"+(bold?2:1)+" "+size+" Tf "+color+" rg "+x+" "+y+" Td ("+pdfEscape(value)+") Tj ET");
     a.push("0.08 0.29 0.68 rg 0 588 842 7 re f");
-    t(40,550,17,"GRAAL MEDICAL SOLUTIONS",true);
+    // Logo officiel, incorporé dans le PDF (aucune ressource externe).
+    a.push("q 82 0 0 "+(82*logo.height/logo.width)+" 40 510 cm /Logo Do Q");
     t(270,550,15,"FICHE JOURNALIERE",true);
     t(270,531,9,weekday+" - "+date);
     a.push("0.96 0.975 0.995 rg 40 465 762 42 re f");
     t(50,489,7,"VISITEUR MEDICAL",true,"0.38 0.42 0.48");t(50,474,10,vmName,true);
     t(430,489,7,"SECTEUR",true,"0.38 0.42 0.48");t(430,474,10,sector,true);
     t(40,442,11,title,true);
-    const headers=title==="VOLET MEDICAL"?["Nom du prospect","Cachet prospect","Cachet centre","Produits presentes","Promesses obtenues","Prescriptions constatees"]:["Pharmacie programmee","Stocks disponibles","Negociations obtenues","Constat de prescription / veille"];
+    const headers=title==="VOLET MEDICAL"?["Nom du prospect","Cachet prospect","Cachet centre","Produits presentes","Promesses obtenues","Prescriptions constatees"]:["Pharmacie programmee","Stocks disponibles","Negociations obtenues","Constat de prescription / veille concurrentielle"];
     const widths=title==="VOLET MEDICAL"?[114,105,105,150,154,cw-628]:[150,180,180,cw-510];
     let x=margin;const top=425,hh=34,rh=64;
-    headers.forEach((h,i)=>{a.push("0.08 0.29 0.68 rg "+x+" "+(top-hh)+" "+widths[i]+" "+hh+" re f");t(x+5,top-21,7,h,true,"1 1 1");x+=widths[i];});
+    headers.forEach((h,i)=>{a.push("0.08 0.29 0.68 rg "+x+" "+(top-hh)+" "+widths[i]+" "+hh+" re f");const fs=7;const approx=Math.max(12,Math.floor((widths[i]-10)/(fs*.52)));const words=h.split(" ");const lines=[];let line="";for(const word of words){if((line+" "+word).trim().length>approx&&line){lines.push(line);line=word;}else line=(line+" "+word).trim();}if(line)lines.push(line);const lh=8,firstY=top-hh/2+((lines.length-1)*lh)/2-2.5;lines.forEach((v,j)=>t(x+5,firstY-j*lh,fs,v,true,"1 1 1"));x+=widths[i];});
     const names=rows.map(r=>r.nom).concat(["",""]);
-    for(let r=0;r<Math.max(5,names.length);r++){let y=top-hh-(r+1)*rh;x=margin;for(let col=0;col<widths.length;col++){a.push("1 1 1 rg 0.25 0.31 0.40 RG "+x+" "+y+" "+widths[col]+" "+rh+" re B");if(col===0&&names[r])t(x+5,y+rh-17,8,names[r]);x+=widths[col];}}
+    for(let r=0;r<Math.max(5,names.length);r++){let y=top-hh-(r+1)*rh;x=margin;for(let col=0;col<widths.length;col++){a.push("1 1 1 rg 0.25 0.31 0.40 RG "+x+" "+y+" "+widths[col]+" "+rh+" re B");if(col===0&&names[r]){const fs=8,approx=Math.max(12,Math.floor((widths[col]-12)/(fs*.52))),words=String(names[r]).split(/\s+/),lines=[];let line="";for(const word of words){if((line+" "+word).trim().length>approx&&line){lines.push(line);line=word;}else line=(line+" "+word).trim();}if(line)lines.push(line);const shown=lines.slice(0,6),lh=10,base=y+rh/2+((shown.length-1)*lh)/2-2.8;shown.forEach((v,j)=>t(x+6,base-j*lh,fs,v));}x+=widths[col];}}
     t(40,28,7,title+" - "+rows.length+" visite(s)",false,"0.38 0.42 0.48");
     streams.push(a.join("\n"));
   };
   page("VOLET MEDICAL",medical);page("VOLET PHARMACIE",pharmacy);
   const objs=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [5 0 R 7 0 R] /Count 2 >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"];
-  for(let i=0;i<2;i++){const p=5+i*2,st=streams[i];objs.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "+W+" "+H+"] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents "+(p+1)+" 0 R >>");objs.push("<< /Length "+new TextEncoder().encode(st).length+" >>\nstream\n"+st+"\nendstream");}
+  for(let i=0;i<2;i++){const p=5+i*2,st=streams[i];objs.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "+W+" "+H+"] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Logo 9 0 R >> >> /Contents "+(p+1)+" 0 R >>");objs.push("<< /Length "+new TextEncoder().encode(st).length+" >>\nstream\n"+st+"\nendstream");}
+  objs.push("<< /Type /XObject /Subtype /Image /Width "+logo.width+" /Height "+logo.height+" /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /FlateDecode] /DecodeParms [null << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns "+logo.width+" >>] /Length "+(logo.hex.length+1)+" >>\nstream\n"+logo.hex+">\nendstream");
   let out="%PDF-1.4\n",offsets=[0];
   objs.forEach((o,i)=>{offsets.push(new TextEncoder().encode(out).length);out+=(i+1)+" 0 obj\n"+o+"\nendobj\n";});
   const xref=new TextEncoder().encode(out).length;out+="xref\n0 "+(objs.length+1)+"\n0000000000 65535 f \n";
@@ -693,13 +732,19 @@ async function vmDailySheet(request, env, origin, date) {
   if(!programme)return json({error:"programme_not_found"},404,origin);
   const validation=await env.PROVISIT_DB.prepare("SELECT statut FROM programme_jours_validation WHERE programme_id=? AND jour=? LIMIT 1").bind(programme.id,weekday).first();
   if(!["VALIDE","VERROUILLE"].includes(programme.statut)&&validation?.statut!=="VALIDE")return json({error:"day_not_validated"},403,origin);
-  const [lines,profile]=await Promise.all([
-    env.PROVISIT_DB.prepare("SELECT c.nom,pl.type_visite,pl.ordre FROM programme_lignes pl JOIN clients c ON c.id=pl.client_id WHERE pl.programme_id=? AND pl.jour=? ORDER BY pl.ordre").bind(programme.id,weekday).all(),
+  const [lines,reports,profile]=await Promise.all([
+    env.PROVISIT_DB.prepare("SELECT pl.id,c.nom,pl.type_visite,pl.ordre FROM programme_lignes pl JOIN clients c ON c.id=pl.client_id WHERE pl.programme_id=? AND pl.jour=? ORDER BY pl.ordre").bind(programme.id,weekday).all(),
+    env.PROVISIT_DB.prepare("SELECT programme_ligne_id FROM visites_reportees WHERE vm_id=? AND jour_report=?").bind(auth.session.id,date).all(),
     env.PROVISIT_DB.prepare("SELECT full_name,secteur FROM profiles WHERE id=? LIMIT 1").bind(auth.session.id).first()
   ]);
   const rows=lines.results||[];
-  const medical=rows.filter(r=>r.type_visite==="MEDICAL"),pharmacy=rows.filter(r=>r.type_visite==="PHARMACIE");
-  const bytes=buildDailySheetPdf({date,weekday,vmName:profile?.full_name||"",sector:profile?.secteur||"",medical,pharmacy});
+  const known=new Set(rows.map(r=>r.id));
+  const reportIds=(reports.results||[]).map(r=>r.programme_ligne_id).filter(id=>id&&!known.has(id));
+  let reported=[];
+  if(reportIds.length){const marks=reportIds.map(()=>"?").join(",");const extra=await env.PROVISIT_DB.prepare("SELECT pl.id,c.nom,pl.type_visite,pl.ordre FROM programme_lignes pl JOIN clients c ON c.id=pl.client_id WHERE pl.id IN ("+marks+") ORDER BY pl.ordre").bind(...reportIds).all();reported=(extra.results||[]).map(r=>({...r,ordre:100000+(r.ordre||0)}));}
+  const allRows=[...rows,...reported];
+  const medical=allRows.filter(r=>r.type_visite==="MEDICAL"),pharmacy=allRows.filter(r=>r.type_visite==="PHARMACIE");
+  const bytes=await buildDailySheetPdf({date,weekday,vmName:profile?.full_name||"",sector:profile?.secteur||"",medical,pharmacy});
   return new Response(bytes,{status:200,headers:{"content-type":"application/pdf","content-disposition":`attachment; filename="fiche-${date}.pdf"`,"cache-control":"no-store","access-control-allow-origin":origin||"*","access-control-allow-headers":"Authorization, Content-Type","access-control-allow-methods":"GET, OPTIONS"}});
 }
 
