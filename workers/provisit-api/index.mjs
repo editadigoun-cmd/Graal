@@ -1310,7 +1310,10 @@ async function vmDashboard(request, env, origin) {
        FROM programme_lignes pl
        JOIN programmes_hebdomadaires ph ON ph.id = pl.programme_id
        LEFT JOIN visites v ON v.programme_ligne_id = pl.id
-       WHERE ph.vm_id = ? AND ph.statut IN ('VALIDE','VERROUILLE')
+       WHERE ph.vm_id = ? AND (ph.statut IN ('VALIDE','VERROUILLE') OR EXISTS (
+           SELECT 1 FROM programme_jours_validation pj
+           WHERE pj.programme_id = ph.id AND pj.jour = pl.jour AND pj.statut = 'VALIDE'
+         ))
          AND date(ph.semaine_debut, CASE pl.jour
            WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days'
            WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days'
@@ -1366,7 +1369,10 @@ async function vmDashboard(request, env, origin) {
        SUM(CASE WHEN v.statut = 'REALISEE' THEN 1 ELSE 0 END) AS realisees
        FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id = pl.programme_id
        LEFT JOIN visites v ON v.programme_ligne_id = pl.id
-       WHERE ph.vm_id = ? AND ph.statut IN ('VALIDE','VERROUILLE')
+       WHERE ph.vm_id = ? AND (ph.statut IN ('VALIDE','VERROUILLE') OR EXISTS (
+           SELECT 1 FROM programme_jours_validation pj
+           WHERE pj.programme_id = ph.id AND pj.jour = pl.jour AND pj.statut = 'VALIDE'
+         ))
          AND date(ph.semaine_debut, CASE pl.jour
            WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days'
            WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days'
