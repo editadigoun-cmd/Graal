@@ -71,7 +71,7 @@ export default function SuiviTerrain() {
   useEffect(() => {
     if(!session?.access_token)return
     let active=true
-    provisitApi<{vms:{id:string;full_name:string;equipe_id:string|null}[];supervisedIds:string[]}>('/api/management/field-tracking?date='+date,{token:session.access_token})
+    provisitApi<{vms:{id:string;full_name:string;equipe_id:string|null}[];supervisedIds:string[]}>('/api/management/field-tracking?date='+date,{token:session!.access_token})
       .then(data=>{if(!active)return;setVms(data.vms??[]);setSupervisedIds(data.supervisedIds??[])})
       .catch(error=>{if(active)console.error(error)})
       .finally(()=>{if(active)setLoading(false)})
