@@ -6,7 +6,7 @@ import { StatCard } from '@/components/ui/StatCard'
 import { Button } from '@/components/ui/Button'
 import { TrajetCarte, type PointTrajet } from '@/components/ui/TrajetCarte'
 import { IconMapPin, IconCheckCircle, IconClock, IconAlert, IconMoon, IconCamera } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi, provisitDownload } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { todayBenin } from '@/lib/time'
 import type { Database } from '@/types/database'
@@ -46,7 +46,7 @@ const STATUT_LABEL: Record<string, string> = {
 }
 
 export default function SuiviTerrain() {
-  const { profile } = useAuth()
+  const { profile, session } = useAuth()
   const [vms, setVms] = useState<{ id: string; full_name: string; equipe_id: string | null }[]>([])
   const [supervisedIds, setSupervisedIds] = useState<string[]>([])
   const [vmId, setVmId] = useState('')
@@ -69,19 +69,14 @@ export default function SuiviTerrain() {
   const isAdmin = profile?.role === 'admin'
 
   useEffect(() => {
-    async function init() {
-      const [{ data: vmList }, se] = await Promise.all([
-        supabase.from('profiles').select('id, full_name, equipe_id').eq('role', 'vm').order('full_name'),
-        (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs')
-          ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id)
-          : Promise.resolve({ data: [] as { equipe_id: string }[] })
-      ])
-      setVms(vmList ?? [])
-      setSupervisedIds((se.data ?? []).map((s) => s.equipe_id))
-      setLoading(false)
-    }
-    init()
-  }, [profile?.id, profile?.role])
+    if(!session?.access_token)return
+    let active=true
+    provisitApi<{vms:{id:string;full_name:string;equipe_id:string|null}[];supervisedIds:string[]}>('/api/management/field-tracking?date='+date,{token:session.access_token})
+      .then(data=>{if(!active)return;setVms(data.vms??[]);setSupervisedIds(data.supervisedIds??[])})
+      .catch(error=>{if(active)console.error(error)})
+      .finally(()=>{if(active)setLoading(false)})
+    return()=>{active=false}
+  },[profile?.id,profile?.role,session?.access_token])
 
   const vmsVisibles = useMemo(
     () => isAdmin ? vms : vms.filter((v) => v.equipe_id && supervisedIds.includes(v.equipe_id)),
@@ -93,52 +88,30 @@ export default function SuiviTerrain() {
   }, [vmsVisibles, vmId])
 
   useEffect(() => {
-    if (!vmId) return
-    async function loadJour() {
+    if(!vmId||!session?.access_token)return
+    let active=true
+    async function loadJour(){
       setLoadingJour(true)
-      const dateChoisie = dayjs(date)
-      const lundi = dateChoisie.subtract((dateChoisie.day() + 6) % 7, 'day').format('YYYY-MM-DD')
-      const vendredi = dayjs(lundi).add(4, 'day').format('YYYY-MM-DD')
-      const [{ data: lignesData }, { data: visitesData }, { data: clotureData }, { data: gardeData }, { data: lignesSemaineData }, { data: visitesSemaineData }] = await Promise.all([
-        supabase.from('v_lignes_avec_statut').select('*').eq('vm_id', vmId).eq('date_visite', date).order('type_visite'),
-        supabase.from('visites').select('*, clients(nom, potentiel, specialite, centre, secteur), visite_produits(produits(nom))')
-          .eq('vm_id', vmId).eq('jour', date),
-        supabase.from('clotures_journalieres').select('*').eq('vm_id', vmId).eq('jour', date).maybeSingle(),
-        supabase.from('gardes').select('*').eq('vm_id', vmId).eq('jour', date).maybeSingle(),
-        supabase.from('v_lignes_avec_statut').select('*').eq('vm_id', vmId).gte('date_visite', lundi).lte('date_visite', vendredi),
-        supabase.from('visites').select('*, clients(nom, potentiel, specialite, centre, secteur), visite_produits(produits(nom))')
-          .eq('vm_id', vmId).gte('jour', lundi).lte('jour', vendredi)
-      ])
-      setLignes(lignesData ?? [])
-      const clientIds = [...new Set((lignesData ?? []).map((ligne) => ligne.client_id).filter((id): id is string => !!id))]
-      if (clientIds.length > 0) {
-        const { data: clientsSpecialites } = await supabase.from('clients').select('id, specialite, centre').in('id', clientIds)
-        setSpecialitesClients(Object.fromEntries((clientsSpecialites ?? []).map((client) => [client.id, client.specialite ?? ''])))
-        setCentresClients(Object.fromEntries((clientsSpecialites ?? []).map((client) => [client.id, client.centre ?? ''])))
-      } else {
-        setSpecialitesClients({})
-        setCentresClients({})
-      }
-      setVisites((visitesData as unknown as Visite[]) ?? [])
-      setLignesSemaine(lignesSemaineData ?? [])
-      setVisitesSemaine((visitesSemaineData as unknown as Visite[]) ?? [])
-      setCloture(clotureData ?? null)
-      setGarde(gardeData ?? null)
-
-      const ligneIds = (lignesData ?? []).map((l) => l.programme_ligne_id).filter((id): id is string => !!id)
-      if (ligneIds.length > 0) {
-        const { data: manquantsData } = await supabase
-          .from('visite_manquante_motifs')
-          .select('programme_ligne_id, commentaire, motifs_non_visite(libelle)')
-          .in('programme_ligne_id', ligneIds)
-        setManquants((manquantsData as unknown as Manquant[]) ?? [])
-      } else {
-        setManquants([])
-      }
-      setLoadingJour(false)
+      try{
+        const data=await provisitApi<{lines:Ligne[];visits:Visite[];closure:ClotureRow|null;guard:GardeRow|null;weeklyLines:Ligne[];weeklyVisits:Visite[];missing:Manquant[]}>(
+          '/api/management/field-tracking?vm_id='+encodeURIComponent(vmId)+'&date='+date,
+          {token:session.access_token}
+        )
+        if(!active)return
+        setLignes(data.lines??[])
+        setSpecialitesClients(Object.fromEntries((data.lines??[]).map(l=>[l.client_id,l.specialite??''])))
+        setCentresClients(Object.fromEntries((data.lines??[]).map(l=>[l.client_id,l.centre??''])))
+        setVisites(data.visits??[])
+        setLignesSemaine(data.weeklyLines??[])
+        setVisitesSemaine(data.weeklyVisits??[])
+        setCloture(data.closure??null);setGarde(data.guard??null)
+        setManquants(data.missing??[])
+      }catch(error){if(active)console.error(error)}
+      finally{if(active)setLoadingJour(false)}
     }
-    loadJour()
-  }, [vmId, date])
+    void loadJour()
+    return()=>{active=false}
+  },[vmId,date,session?.access_token])
 
   if (loading) return <div className="space-y-3"><Skeleton className="h-24" /><Skeleton className="h-64" /></div>
 
@@ -237,27 +210,29 @@ export default function SuiviTerrain() {
     return `https://www.google.com/maps?q=${lat},${lng}`
   }
 
-  async function voirPhotosCloture() {
-    if (!cloture) return
-    const chemins = Array.from(new Set([
-      ...((cloture as ClotureRow & { photo_paths?: string[] | null }).photo_paths ?? []),
-      ...(cloture.photo_path ? [cloture.photo_path] : [])
+  async function voirPhotosCloture(){
+    if(!cloture||!session?.access_token)return
+    const paths=Array.from(new Set([
+      ...((cloture as ClotureRow & {photo_paths?:string[]|null}).photo_paths??[]),
+      ...(cloture.photo_path?[cloture.photo_path]:[])
     ].filter(Boolean)))
-    if (chemins.length === 0) return
+    if(!paths.length)return
     setPhotoBusy(true)
-    const resultats = await Promise.all(
-      chemins.map(async (path) => {
-        const { data, error } = await supabase.storage.from('fiches-papier').createSignedUrl(path, 3600)
-        return !error && data?.signedUrl ? data.signedUrl : null
-      })
-    )
-    setPhotosCloture(resultats.filter((url): url is string => !!url))
-    setPhotoBusy(false)
+    try{
+      const urls=await Promise.all(paths.map(async path=>{
+        try{const blob=await provisitDownload('/api/management/field-files?path='+encodeURIComponent(path),session.access_token);return URL.createObjectURL(blob)}
+        catch{return null}
+      }))
+      setPhotosCloture(urls.filter((url):url is string=>!!url))
+    }finally{setPhotoBusy(false)}
   }
 
-  async function voirPreuveCommande(path: string) {
-    const { data, error } = await supabase.storage.from('preuves-commandes').createSignedUrl(path, 3600)
-    if (!error && data?.signedUrl) window.open(data.signedUrl, '_blank', 'noopener,noreferrer')
+  async function voirPreuveCommande(path:string){
+    if(!session?.access_token)return
+    try{
+      const blob=await provisitDownload('/api/management/field-files?path='+encodeURIComponent(path),session.access_token)
+      const url=URL.createObjectURL(blob);window.open(url,'_blank','noopener,noreferrer')
+    }catch(error){console.error(error)}
   }
 
   function DetailVisite({ v }: { v: Visite }) {
