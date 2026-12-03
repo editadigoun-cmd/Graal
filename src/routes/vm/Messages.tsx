@@ -5,11 +5,8 @@ import { Avatar } from '@/components/ui/Avatar'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { IconChat, IconUsers } from '@/components/ui/icons'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
-import type { Database } from '@/types/database'
+import { provisitApi } from '@/lib/provisitApi'
 import dayjs from 'dayjs'
-
-type Message = Database['public']['Tables']['messages']['Row']
 
 interface ConvSummary {
   id: string
@@ -45,96 +42,19 @@ export default function Messages() {
   }
 
   useEffect(() => {
-    if (!session) return
-    async function load() {
-      const { data: parts } = await supabase.from('conversation_participants').select('conversation_id').eq('profile_id', session!.user.id)
-      let ids = (parts ?? []).map((p) => p.conversation_id)
-
-      // Discussion interne réservée aux managers (superviseurs) et à l'administration.
-      // Elle n'est pas un élément du menu : elle apparaît directement dans Messages.
-      if (profile?.role === 'admin' || profile?.role === 'superviseur') {
-        const { data: forum } = await supabase.from('conversations').select('id').eq('type', 'FORUM_MANAGER').limit(1).maybeSingle()
-        if (forum) {
-          const { data: membership } = await supabase.from('conversation_participants').select('conversation_id').eq('conversation_id', forum.id).eq('profile_id', session!.user.id).maybeSingle()
-          if (!membership) await supabase.from('conversation_participants').insert({ conversation_id: forum.id, profile_id: session!.user.id })
-          ids = ids.includes(forum.id) ? ids : [...ids, forum.id]
-        } else {
-          const { data: created } = await supabase.from('conversations').insert({
-            nom: 'Superviseurs & Administration',
-            type: 'FORUM_MANAGER',
-            created_by: session!.user.id,
-          }).select('id').single()
-          if (created) {
-            const { data: managers } = await supabase.from('profiles').select('id').in('role', ['admin', 'superviseur'])
-            if (managers?.length) await supabase.from('conversation_participants').insert(managers.map((m) => ({ conversation_id: created.id, profile_id: m.id })))
-            ids = [...ids, created.id]
-          }
-        }
-      }
-
-      if (ids.length === 0) { setConvs([]); setLoading(false); return }
-
-      const { data: conversations } = await supabase.from('conversations').select('*, conversation_participants(profile_id, profiles(full_name))').in('id', ids)
-      const { data: allMessages } = await supabase.from('messages').select('*').in('conversation_id', ids).order('created_at', { ascending: false })
-      const messageIds = (allMessages ?? []).map((m) => m.id)
-      const { data: lectures } = messageIds.length
-        ? await supabase.from('message_lectures').select('message_id').eq('profile_id', session!.user.id).in('message_id', messageIds)
-        : { data: [] }
-      const luSet = new Set((lectures ?? []).map((l) => l.message_id))
-
-      const result: ConvSummary[] = (conversations ?? []).map((c: any) => {
-        const messagesConv = (allMessages ?? []).filter((m) => m.conversation_id === c.id)
-        const last = messagesConv[0]
-        const autres = (c.conversation_participants ?? []).filter((p: any) => p.profile_id !== session!.user.id)
-        const autreNom = c.type === 'FORUM_MANAGER' ? 'Superviseurs & Administration' : (c.nom || autres.map((p: any) => p.profiles?.full_name).join(', ') || 'Conversation')
-        const noms: Record<string, string> = Object.fromEntries(
-          (c.conversation_participants ?? []).map((p: any) => [p.profile_id, p.profiles?.full_name ?? 'Utilisateur'])
-        )
-        const nonLus = messagesConv.filter((m) => m.sender_id !== session!.user.id && !luSet.has(m.id)).length
-
-        let dernierMessage: string | null = null
-        if (last) {
-          const apercu = apercuMessage(last.type, last.contenu)
-          if (c.type !== 'DIRECT') {
-            const expediteur = last.sender_id === session!.user.id ? 'Vous' : (noms[last.sender_id] ?? 'Quelqu\'un')
-            dernierMessage = `${expediteur} : ${apercu}`
-          } else {
-            dernierMessage = apercu
-          }
-        }
-
-        return { id: c.id, nom: c.nom, type: c.type, dernierMessage, dernierAt: last?.created_at ?? c.created_at, autreNom, nonLus, noms }
-      })
-      setConvs(trier(result))
-      setLoading(false)
+    if (!session?.access_token) return
+    let active=true
+    const load=async()=>{
+      try{
+        const data=await provisitApi<{conversations:ConvSummary[]}>('/api/messaging',{token:session.access_token})
+        if(active)setConvs(trier(data.conversations??[]))
+      }catch(error){console.error(error)}
+      finally{if(active)setLoading(false)}
     }
-    load()
-
-    const channel = supabase
-      .channel('messages-liste-realtime')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
-        const m = payload.new as Message
-        setConvs((prev) => {
-          if (!prev.some((c) => c.id === m.conversation_id)) return prev
-          const next = prev.map((c) => {
-            if (c.id !== m.conversation_id) return c
-            const apercu = apercuMessage(m.type, m.contenu)
-            const expediteur = m.sender_id === session!.user.id ? 'Vous' : (c.noms[m.sender_id] ?? 'Quelqu\'un')
-            const dernierMessage = c.type !== 'DIRECT' ? `${expediteur} : ${apercu}` : apercu
-            return {
-              ...c,
-              dernierMessage,
-              dernierAt: m.created_at,
-              nonLus: m.sender_id !== session!.user.id ? c.nonLus + 1 : c.nonLus
-            }
-          })
-          return trier(next)
-        })
-      })
-      .subscribe()
-
-    return () => { supabase.removeChannel(channel) }
-  }, [session, profile?.role])
+    void load()
+    const poll=globalThis.setInterval(()=>{void load()},15000)
+    return()=>{active=false;globalThis.clearInterval(poll)}
+  },[session?.access_token,profile?.role])
 
   return (
     <div className="space-y-6 mt-2 pb-4">
