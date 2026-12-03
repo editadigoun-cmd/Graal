@@ -41,3 +41,14 @@ export async function provisitUpload<T = any>(path: string, file: Blob, filename
   }
   return data as T
 }
+
+export async function provisitDownload(path: string, token: string): Promise<Blob> {
+  const response = await fetch(`${API_URL}${path}`, {
+    headers: { authorization: `Bearer ${token}` }
+  })
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw new Error(typeof data.error === 'string' ? data.error : `Erreur API Provisit (${response.status})`)
+  }
+  return response.blob()
+}
