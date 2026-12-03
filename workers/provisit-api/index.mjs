@@ -2125,6 +2125,7 @@ export default {
     if (url.pathname === "/api/profile/avatar" && request.method === "POST") return uploadOwnAvatar(request, env, origin || "");
     if (url.pathname === "/api/management/team-members" && ["GET","POST","PATCH"].includes(request.method)) return managementTeamMembers(request, env, origin || "");
     if (url.pathname === "/api/management/absences" && ["GET","POST","PATCH"].includes(request.method)) return managementAbsences(request, env, origin || "");
+    if (url.pathname === "/api/tournees" && ["GET","POST"].includes(request.method)) return tourneesApi(request, env, origin || "");
     if (url.pathname === "/api/profile/summary" && request.method === "GET") return profileSummary(request, env, origin || "");
     if (url.pathname === "/api/profile" && request.method === "PATCH") return updateOwnProfile(request, env, origin || "");
     if (url.pathname === "/api/profile/password" && request.method === "POST") return changeOwnPassword(request, env, origin || "");
@@ -2184,6 +2185,171 @@ export default {
 
 
 
+
+
+async function tourneesApi(request, env, origin) {
+  const user = await authenticatedSession(request, env);
+  if (!user || !user.actif) return json({ error: "session_invalid" }, 401, origin);
+  const db = env.PROVISIT_DB, now = new Date().toISOString();
+  const isAdmin = user.role === "admin", isVm = user.role === "vm", isSupervisor = user.role === "superviseur";
+  if (!isAdmin && !isVm && !isSupervisor) return json({ error: "forbidden" }, 403, origin);
+  const teams = isSupervisor ? await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(user.id).all() : {results:[]};
+  const teamIds = (teams.results || []).map(x => x.equipe_id);
+  const allowedVm = async (vmId) => {
+    if (isAdmin) return true;
+    if (isVm) return vmId === user.id;
+    if (!teamIds.length) return false;
+    const row = await db.prepare("SELECT 1 ok FROM profiles WHERE id=? AND equipe_id IN ("+teamIds.map(()=>"?").join(",")+")").bind(vmId,...teamIds).first();
+    return Boolean(row);
+  };
+  const notify = async (profileId,type,titre,corps,metadata={}) => db.prepare(
+    "INSERT INTO notifications (id,profile_id,type,titre,corps,lue,metadata,created_at) VALUES (?,?,?,?,?,0,?,?)"
+  ).bind(crypto.randomUUID(),profileId,type,titre,corps,JSON.stringify(metadata),now).run();
+  if (request.method === "GET") {
+    const toursRes = isAdmin
+      ? await db.prepare("SELECT * FROM tournees ORDER BY created_at DESC").all()
+      : isVm
+        ? await db.prepare("SELECT * FROM tournees WHERE demandeur_id=? ORDER BY created_at DESC").bind(user.id).all()
+        : teamIds.length
+          ? await db.prepare("SELECT t.* FROM tournees t JOIN profiles p ON p.id=t.demandeur_id WHERE p.equipe_id IN ("+teamIds.map(()=>"?").join(",")+") ORDER BY t.created_at DESC").bind(...teamIds).all()
+          : {results:[]};
+    const tours = toursRes.results || [], ids = tours.map(t=>t.id);
+    let jours=[], rapports=[], rencontres=[], planifications=[], clients=[], decouvertes=[], noms={};
+    if (ids.length) {
+      const q = ids.map(()=>"?").join(",");
+      jours=(await db.prepare("SELECT * FROM tournee_jours WHERE tournee_id IN ("+q+") ORDER BY jour").bind(...ids).all()).results||[];
+      const dayIds=jours.map(x=>x.id);
+      if(dayIds.length){
+        const dq=dayIds.map(()=>"?").join(",");
+        planifications=(await db.prepare("SELECT p.id,p.tournee_jour_id,p.client_id,c.nom FROM tournee_programmations p LEFT JOIN clients c ON c.id=p.client_id WHERE p.tournee_jour_id IN ("+dq+")").bind(...dayIds).all()).results||[];
+        rapports=(await db.prepare("SELECT * FROM tournee_rapports WHERE tournee_jour_id IN ("+dq+")").bind(...dayIds).all()).results||[];
+      }
+      const reportIds=rapports.map(x=>x.id);
+      if(reportIds.length){const rq=reportIds.map(()=>"?").join(",");rencontres=(await db.prepare("SELECT * FROM tournee_rencontres WHERE rapport_id IN ("+rq+") ORDER BY created_at").bind(...reportIds).all()).results||[];}
+      const vmIds=[...new Set(tours.map(x=>x.demandeur_id))];
+      if(vmIds.length){const vq=vmIds.map(()=>"?").join(",");const rows=(await db.prepare("SELECT id,full_name FROM profiles WHERE id IN ("+vq+")").bind(...vmIds).all()).results||[];noms=Object.fromEntries(rows.map(x=>[x.id,x.full_name]));}
+    }
+    if(isVm){
+      const rows=(await db.prepare("SELECT c.id,c.nom,c.centre,c.specialite,c.potentiel FROM portefeuille p JOIN clients c ON c.id=p.client_id WHERE p.vm_id=? AND c.actif=1 ORDER BY c.nom").bind(user.id).all()).results||[];
+      clients=rows;
+    }
+    if(isAdmin) decouvertes=(await db.prepare("SELECT d.*,r.tournee_jour_id FROM tournee_decouvertes d JOIN tournee_rapports r ON r.id=d.rapport_id WHERE d.statut='EN_ATTENTE' ORDER BY d.created_at DESC").all()).results||[];
+    return json({tours,jours,rapports,rencontres,planifications,clients,decouvertes,noms,hasPortfolio:clients.length>0},200,origin);
+  }
+  if(request.method!=="POST") return json({error:"method_not_allowed"},405,origin);
+  const body=await requestJson(request), action=body?.action;
+  const fail=(message,status=400)=>json({error:"invalid_action",message},status,origin);
+  const getTour=async id=>db.prepare("SELECT * FROM tournees WHERE id=?").bind(id).first();
+  const getJour=async id=>db.prepare("SELECT j.*,t.demandeur_id,t.statut tournee_statut,t.id tournee_id FROM tournee_jours j JOIN tournees t ON t.id=j.tournee_id WHERE j.id=?").bind(id).first();
+  try {
+    if(action==="request"){
+      if(!isVm)return fail("Seuls les visiteurs médicaux peuvent demander une tournée.",403);
+      const zone=String(body.zone||"").trim(), start=String(body.date_debut||""), end=String(body.date_fin||"");
+      const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+      if(zone.length<2||zone.length>160||!/^\d{4}-\d{2}-\d{2}$/.test(start)||!/^\d{4}-\d{2}-\d{2}$/.test(end)||end<start||start<today||(Date.parse(end)-Date.parse(start))/86400000>30)return fail("Vérifiez la zone et les dates de la tournée (31 jours maximum).");
+      const port=await db.prepare("SELECT COUNT(*) n FROM portefeuille WHERE vm_id=?").bind(user.id).first();
+      const id=crypto.randomUUID();
+      await db.prepare("INSERT INTO tournees(id,demandeur_id,zone,date_debut,date_fin,avec_portefeuille,statut,created_at,updated_at) VALUES(?,?,?,?,?,?, 'EN_ATTENTE',?,?)").bind(id,user.id,zone,start,end,port.n>0?1:0,now,now).run();
+      const admins=(await db.prepare("SELECT id FROM profiles WHERE role='admin' AND actif=1").all()).results||[];
+      for(const a of admins) await notify(a.id,"TOURNEE_DEMANDE","Nouvelle demande de tournée",user.full_name+" demande une tournée à "+zone+" du "+start+" au "+end+".",{tournee_id:id,demandeur_id:user.id});
+      return json({ok:true,id},200,origin);
+    }
+    if(action==="decide"){
+      if(!isAdmin)return fail("Action réservée à l’administrateur.",403);
+      const t=await getTour(body.tournee_id);if(!t||t.statut!=="EN_ATTENTE")return fail("Cette demande a déjà été traitée ou n’existe plus.");
+      const approve=body.approuver===true, motif=String(body.motif||"").trim();
+      await db.prepare("UPDATE tournees SET statut=?,decision_admin_id=?,decision_at=?,motif_refus=?,updated_at=? WHERE id=?").bind(approve?"APPROUVEE":"REFUSEE",user.id,now,approve?null:(motif||null),now,t.id).run();
+      if(approve){const start=new Date(t.date_debut+"T00:00:00Z"),end=new Date(t.date_fin+"T00:00:00Z");const stmts=[];for(let d=new Date(start);d<=end;d.setUTCDate(d.getUTCDate()+1)){stmts.push(db.prepare("INSERT OR IGNORE INTO tournee_jours(id,tournee_id,jour,statut) VALUES(?,?,?,'A_DEMARRER')").bind(crypto.randomUUID(),t.id,d.toISOString().slice(0,10)));}if(stmts.length)await db.batch(stmts);}
+      await notify(t.demandeur_id,approve?"TOURNEE_APPROUVEE":"TOURNEE_REFUSEE",approve?"Tournée approuvée":"Tournée refusée",approve?"Votre tournée à "+t.zone+" est approuvée.":"Votre tournée à "+t.zone+" a été refusée."+(motif?" Motif : "+motif:""),{tournee_id:t.id});
+      return json({ok:true},200,origin);
+    }
+    if(action==="add_plan"){
+      const j=await getJour(body.jour_id);if(!j||!await allowedVm(j.demandeur_id)||j.demandeur_id!==user.id||j.statut!=="A_DEMARRER")return fail("Vous ne pouvez pas modifier cette programmation.",403);
+      const client=await db.prepare("SELECT 1 ok FROM portefeuille WHERE vm_id=? AND client_id=?").bind(user.id,body.client_id).first();if(!client)return fail("Client absent de votre portefeuille.");
+      const id=crypto.randomUUID();await db.prepare("INSERT INTO tournee_programmations(id,tournee_jour_id,client_id,created_at) VALUES(?,?,?,?)").bind(id,j.id,body.client_id,now).run();return json({ok:true,id},200,origin);
+    }
+    if(action==="remove_plan"){
+      const p=await db.prepare("SELECT p.id,j.statut,j.tournee_id,t.demandeur_id FROM tournee_programmations p JOIN tournee_jours j ON j.id=p.tournee_jour_id JOIN tournees t ON t.id=j.tournee_id WHERE p.id=?").bind(body.id).first();
+      if(!p||p.demandeur_id!==user.id||p.statut!=="A_DEMARRER")return fail("Suppression non autorisée.",403);
+      await db.prepare("DELETE FROM tournee_programmations WHERE id=?").bind(p.id).run();return json({ok:true},200,origin);
+    }
+    if(action==="start"){
+      if(!isVm)return fail("Action réservée au visiteur.",403);
+      const t=await getTour(body.tournee_id),today=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+      if(!t||t.demandeur_id!==user.id||!["APPROUVEE","EN_COURS"].includes(t.statut)||body.jour!==today||body.jour<t.date_debut||body.jour>t.date_fin)return fail("Tournée non approuvée ou journée ne correspondant pas à la date du jour.");
+      const existing=await db.prepare("SELECT * FROM tournee_jours WHERE tournee_id=? AND jour=?").bind(t.id,today).first();
+      if(existing?.statut==="TERMINEE")return fail("Cette journée est déjà clôturée.");
+      const jid=existing?.id||crypto.randomUUID();
+      await db.prepare("INSERT INTO tournee_jours(id,tournee_id,jour,statut,demarree_at) VALUES(?,?,?,'EN_COURS',?) ON CONFLICT(tournee_id,jour) DO UPDATE SET statut='EN_COURS',demarree_at=COALESCE(tournee_jours.demarree_at,excluded.demarree_at)").bind(jid,t.id,today,now).run();
+      await db.prepare("UPDATE tournees SET statut='EN_COURS',updated_at=? WHERE id=?").bind(now,t.id).run();
+      await db.prepare("INSERT OR IGNORE INTO tournee_rapports(id,tournee_jour_id,resume,created_at,updated_at) VALUES(?,?,'',?,?)").bind(crypto.randomUUID(),jid,now,now).run();
+      return json({ok:true,id:jid},200,origin);
+    }
+    if(action==="save_report"||action==="submit_report"){
+      const j=await getJour(body.jour_id);if(!j||j.demandeur_id!==user.id||!["EN_COURS","EFFECTUEE"].includes(j.statut)||j.tournee_statut!=="EN_COURS")return fail("Rapport non accessible.",403);
+      const report=await db.prepare("SELECT * FROM tournee_rapports WHERE tournee_jour_id=?").bind(j.id).first();if(!report||report.soumis_at)return fail("Rapport déjà soumis.");
+      const resume=String(body.resume??report.resume??""),obs=String(body.observations??report.observations??"");
+      if(action==="submit_report"&&!resume.trim())return fail("Le résumé de la tournée est obligatoire.");
+      await db.prepare("UPDATE tournee_rapports SET resume=?,observations=?,updated_at=? WHERE id=?").bind(resume,obs||null,now,report.id).run();
+      if(action==="submit_report"){
+        await db.prepare("UPDATE tournee_rapports SET soumis_at=? WHERE id=?").bind(now,report.id).run();
+        await db.prepare("UPDATE tournee_jours SET statut='TERMINEE',terminee_at=? WHERE id=?").bind(now,j.id).run();
+        const remaining=await db.prepare("SELECT COUNT(*) n FROM tournee_jours WHERE tournee_id=? AND statut<>'TERMINEE'").bind(j.tournee_id).first();
+        if(remaining.n===0)await db.prepare("UPDATE tournees SET statut='TERMINEE',updated_at=? WHERE id=?").bind(now,j.tournee_id).run();
+      }
+      return json({ok:true},200,origin);
+    }
+    if(action==="add_encounter"){
+      const report=await db.prepare("SELECT r.*,j.statut jour_statut,t.id tour_id,t.demandeur_id,t.statut tour_statut,t.avec_portefeuille FROM tournee_rapports r JOIN tournee_jours j ON j.id=r.tournee_jour_id JOIN tournees t ON t.id=j.tournee_id WHERE r.id=?").bind(body.rapport_id).first();
+      if(!report||report.demandeur_id!==user.id||report.soumis_at||report.tour_statut!=="EN_COURS"||!["EN_COURS","EFFECTUEE"].includes(report.jour_statut))return fail("Ajout de rencontre non autorisé.",403);
+      if(body.nouveau){
+        const nom=String(body.nom||"").trim(),specialite=String(body.specialite||""),potentiel=String(body.potentiel||""),secteur=String(body.secteur||user.secteur||"");
+        if(nom.length<2||!specialite||!potentiel||!secteur)return fail("Nom, spécialité, potentiel et secteur sont obligatoires.");
+        if(user.secteur&&secteur!==user.secteur)return fail("Le secteur doit correspondre à votre secteur.");
+        const id=crypto.randomUUID(),nowIso=now;
+        await db.prepare("INSERT INTO tournee_decouvertes(id,rapport_id,nom,centre,specialite,potentiel,secteur,contacts,notes,statut,created_at) VALUES(?,?,?,?,?,?,?,?,?,'EN_ATTENTE',?)").bind(id,report.id,nom,body.centre||null,specialite,potentiel,secteur,body.telephone||null,body.notes||null,nowIso).run();
+        await db.prepare("INSERT INTO tournee_rencontres(id,rapport_id,client_id,nom,centre,specialite,potentiel,telephone,notes,nouveau_prescripteur,created_at) VALUES(?,?,NULL,?,?,?,?,?,?,1,?)").bind(crypto.randomUUID(),report.id,nom,body.centre||null,specialite,potentiel,body.telephone||null,body.notes||null,nowIso).run();
+        return json({ok:true,id},200,origin);
+      }
+      const nom=String(body.nom||"").trim();if(!nom)return fail("Indiquez le nom de la personne rencontrée.");
+      let client=null;
+      if(report.avec_portefeuille){
+        client=await db.prepare("SELECT c.* FROM portefeuille p JOIN clients c ON c.id=p.client_id WHERE p.vm_id=? AND p.client_id=?").bind(user.id,body.client_id).first();
+        if(!client)return fail("Sélectionnez un client de votre portefeuille.");
+      }
+      await db.prepare("INSERT INTO tournee_rencontres(id,rapport_id,client_id,nom,centre,specialite,potentiel,telephone,notes,nouveau_prescripteur,created_at) VALUES(?,?,?,?,?,?,?,?,?,0,?)").bind(crypto.randomUUID(),report.id,client?.id||null,client?.nom||nom,client?.centre||body.centre||null,client?.specialite||null,client?.potentiel||null,body.telephone||null,body.notes||null,now).run();
+      return json({ok:true},200,origin);
+    }
+    if(action==="start_gps"||action==="finish_gps"){
+      const j=await getJour(body.jour_id);if(!j||j.demandeur_id!==user.id||j.statut!=="EN_COURS")return fail("Journée non accessible.",403);
+      const lat=Number(body.latitude),lon=Number(body.longitude);
+      if(!Number.isFinite(lat)||!Number.isFinite(lon)||lat < -90||lat>90||lon < -180||lon>180)return fail("Coordonnées GPS invalides.");
+      const prefix=action==="start_gps"?"latitude_depart=?,longitude_depart=?":"latitude_cloture=?,longitude_cloture=?";
+      await db.prepare("UPDATE tournee_jours SET "+prefix+" WHERE id=?").bind(lat,lon,j.id).run();return json({ok:true},200,origin);
+    }
+    if(action==="mark_done"){
+      const j=await getJour(body.jour_id);const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+      if(!j||j.demandeur_id!==user.id||j.statut!=="EN_COURS"||j.jour!==today||j.tournee_statut!=="EN_COURS")return fail("Journée non démarrée, hors date ou déjà clôturée.");
+      await db.prepare("UPDATE tournee_jours SET statut='EFFECTUEE',terminee_at=COALESCE(terminee_at,?) WHERE id=?").bind(now,j.id).run();return json({ok:true},200,origin);
+    }
+    if(action==="validate_discovery"){
+      if(!isAdmin)return fail("Action réservée à l’administration.",403);
+      const d=await db.prepare("SELECT * FROM tournee_decouvertes WHERE id=? AND statut='EN_ATTENTE'").bind(body.id).first();if(!d)return fail("Cette découverte a déjà été traitée ou est introuvable.");
+      const report=await db.prepare("SELECT t.demandeur_id FROM tournee_rapports r JOIN tournee_jours j ON j.id=r.tournee_jour_id JOIN tournees t ON t.id=j.tournee_id WHERE r.id=?").bind(d.rapport_id).first();if(!report)return fail("Tournée introuvable.");
+      const clientId=crypto.randomUUID(),freq=d.potentiel==="GROS"?4:d.potentiel==="MOYEN"?2:1;
+      await db.batch([
+        db.prepare("INSERT INTO clients(id,nom,centre,specialite,potentiel,secteur,contacts,observations,frequence_visite_mensuelle,actif,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,1,?,?)").bind(clientId,d.nom,d.centre,d.specialite,d.potentiel,d.secteur,d.contacts,d.notes,freq,now,now),
+        db.prepare("INSERT INTO portefeuille(id,client_id,vm_id,created_at) VALUES(?,?,?,?)").bind(crypto.randomUUID(),clientId,report.demandeur_id,now),
+        db.prepare("UPDATE tournee_decouvertes SET statut='AJOUTE',client_id=?,valide_par=?,valide_at=? WHERE id=?").bind(clientId,user.id,now,d.id)
+      ]);
+      return json({ok:true,id:clientId},200,origin);
+    }
+    return fail("Action de tournée inconnue.");
+  } catch(error) {
+    console.error("TOURNEES_API_ERROR",error);
+    return json({error:"tournees_operation_failed",message:error?.message||"Opération impossible."},500,origin);
+  }
+}
 
 async function managementAbsences(request, env, origin) {
   const session = await authenticatedSession(request, env);
