@@ -683,7 +683,7 @@ async function buildDailySheetPdf({date,weekday,vmName,sector,medical,pharmacy})
     const widths=title==="VOLET MEDICAL"?[114,105,105,150,154,cw-628]:[150,180,180,cw-510];
     let x=margin;const top=425,hh=34,rh=64;
     headers.forEach((h,i)=>{a.push("0.08 0.29 0.68 rg "+x+" "+(top-hh)+" "+widths[i]+" "+hh+" re f");const fs=7;const approx=Math.max(12,Math.floor((widths[i]-10)/(fs*.52)));const words=h.split(" ");const lines=[];let line="";for(const word of words){if((line+" "+word).trim().length>approx&&line){lines.push(line);line=word;}else line=(line+" "+word).trim();}if(line)lines.push(line);const lh=8,firstY=top-hh/2+((lines.length-1)*lh)/2-2.5;lines.forEach((v,j)=>t(x+5,firstY-j*lh,fs,v,true,"1 1 1"));x+=widths[i];});
-    const names=rows.map(r=>r.nom).concat(["",""]);
+    const names=rows.map(r=>String(r.nom ?? "").replace(/\s*#1\s*$/i, "").trim()).concat(["",""]);
     for(let r=0;r<Math.max(5,names.length);r++){let y=top-hh-(r+1)*rh;x=margin;for(let col=0;col<widths.length;col++){a.push("1 1 1 rg 0.25 0.31 0.40 RG "+x+" "+y+" "+widths[col]+" "+rh+" re B");if(col===0&&names[r]){const fs=8,approx=Math.max(12,Math.floor((widths[col]-12)/(fs*.52))),words=String(names[r]).split(/\s+/),lines=[];let line="";for(const word of words){if((line+" "+word).trim().length>approx&&line){lines.push(line);line=word;}else line=(line+" "+word).trim();}if(line)lines.push(line);const shown=lines.slice(0,6),lh=10,base=y+rh/2+((shown.length-1)*lh)/2-2.8;shown.forEach((v,j)=>t(x+6,base-j*lh,fs,v));}x+=widths[col];}}
     t(40,28,7,title+" - "+rows.length+" visite(s)",false,"0.38 0.42 0.48");
     streams.push(a.join("\n"));
