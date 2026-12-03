@@ -2,9 +2,8 @@ import { useEffect, useState } from 'react'
 import { Card } from '@/components/ui/Card'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { IconSearch, IconUsers } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { todayBenin } from '@/lib/time'
 
 type Client = {
   id: string
@@ -23,28 +22,20 @@ export default function ManagementPortefeuille() {
   const [search, setSearch] = useState('')
 
   async function load() {
-    if (!profile?.id) return
-    const { data: links } = await supabase
-      .from('portefeuille_superviseurs')
-      .select('client_id')
-      .eq('superviseur_id', profile.id)
-
-    const ids = (links ?? []).map((x) => x.client_id)
-    if (ids.length) {
-      const { data } = await supabase.from('clients').select('id,nom,centre,specialite,potentiel,secteur').in('id', ids).order('nom')
-      setClients((data ?? []) as Client[])
-    } else {
+    if (!profile?.id) { setLoading(false); return }
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Cloudflare introuvable.')
+      const result = await provisitApi<{ data: Client[]; visites: number }>('/api/management/portfolio', { token })
+      setClients(result.data ?? [])
+      setVisites(result.visites ?? 0)
+    } catch (error) {
+      console.error('Chargement du portefeuille Cloudflare impossible :', error)
       setClients([])
+      setVisites(0)
+    } finally {
+      setLoading(false)
     }
-
-    const { count } = await supabase
-      .from('visites')
-      .select('id', { count: 'exact', head: true })
-      .eq('vm_id', profile.id)
-      .eq('jour', todayBenin().format('YYYY-MM-DD'))
-      .eq('statut', 'REALISEE')
-    setVisites(count ?? 0)
-    setLoading(false)
   }
 
   useEffect(() => { load() }, [profile?.id])
