@@ -172,31 +172,23 @@ function HorsProgrammeForm() {
         setOccasionnelsSemaine((cachedCounts?.data.semaine ?? 0) + pending.length)
         return
       }
-      const [{ data: portfolioRows, error: portfolioError }, { data: visits, error: visitsError }] = await Promise.all([
-        supabase.from('portefeuille').select('clients(*)').eq('vm_id', userId),
-        supabase.from('visites').select('jour').eq('vm_id', userId).eq('hors_programme', true).is('garde_id', null)
-          .gte('jour', weekStart).lte('jour', weekEnd)
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit expirée. Reconnectez-vous.')
+      const [portfolioResult, countsResult] = await Promise.all([
+        provisitApi<{ data: Array<Pick<ClientRow, 'id' | 'nom' | 'centre' | 'specialite' | 'potentiel' | 'secteur' | 'frequence_visite_mensuelle' | 'actif'>> }>(
+          '/api/vm/portfolio', { token }
+        ),
+        provisitApi<{ jour: number; semaine: number }>(
+          `/api/vm/occasionals?date=${encodeURIComponent(today)}`, { token }
+        )
       ])
-      if (portfolioError) {
-        const cached = await getOfflineSnapshot<ClientRow[]>(userId, clientsKey)
-        if (cached) setClients(cached.data)
-        else setError('Impossible de charger votre portefeuille.')
-      } else {
-        const propres = (portfolioRows ?? []).map((row: any) => row.clients).filter(Boolean) as ClientRow[]
-        const rows = propres.filter((client) => client.actif).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'))
-        setClients(rows)
-        await saveOfflineSnapshot(userId, clientsKey, rows)
-      }
-      if (visitsError) {
-        const cached = await getOfflineSnapshot<{ jour: number; semaine: number }>(userId, countsKey)
-        if (cached) { setOccasionnelsJour(cached.data.jour); setOccasionnelsSemaine(cached.data.semaine) }
-      } else {
-        const list = visits ?? []
-        const jour = list.filter((v) => v.jour === today).length
-        setOccasionnelsJour(jour)
-        setOccasionnelsSemaine(list.length)
-        await saveOfflineSnapshot(userId, countsKey, { jour, semaine: list.length, jourDate: today })
-      }
+      const rows = (portfolioResult.data ?? []).filter((client) => client.actif)
+        .sort((a, b) => a.nom.localeCompare(b.nom, 'fr')) as ClientRow[]
+      setClients(rows)
+      await saveOfflineSnapshot(userId, clientsKey, rows)
+      setOccasionnelsJour(countsResult.jour)
+      setOccasionnelsSemaine(countsResult.semaine)
+      await saveOfflineSnapshot(userId, countsKey, { ...countsResult, jourDate: today })
     }
     void loadData()
     window.addEventListener('online', loadData)
