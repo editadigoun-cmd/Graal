@@ -2233,6 +2233,41 @@ async function managementVad(request, env, origin) {
 }
 
 
+
+async function managementMonthlyDeadlines(request,env,origin){
+  const session=await authenticatedSession(request,env);
+  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+  if(session.role!=="admin")return json({error:"admin_required"},403,origin);
+  const db=env.PROVISIT_DB,now=new Date().toISOString();
+  if(request.method==="GET"){
+    const [people,rows]=await Promise.all([
+      db.prepare("SELECT id,full_name FROM profiles WHERE role='superviseur' AND actif=1 ORDER BY full_name").all(),
+      db.prepare("SELECT d.*,s.full_name AS superviseur_nom,a.full_name AS admin_nom FROM delais_supplementaires_mensuels d LEFT JOIN profiles s ON s.id=d.superviseur_id LEFT JOIN profiles a ON a.id=d.accorde_par ORDER BY d.mois DESC,d.created_at DESC").all()
+    ]);
+    return json({supervisors:people.results||[],extensions:rows.results||[]},200,origin);
+  }
+  const body=await requestJson(request);
+  if(body?.action==="grant"){
+    const supervisorId=typeof body.superviseur_id==="string"?body.superviseur_id:"";
+    const type=body.type_plan,month=typeof body.mois==="string"?body.mois:"",until=typeof body.nouvelle_limite==="string"?new Date(body.nouvelle_limite):null,reason=typeof body.motif==="string"?body.motif.trim().slice(0,2000):"";
+    if(!supervisorId||!["VAD","ACTIVITE"].includes(type)||!/^\\d{4}-\\d{2}-01$/.test(month)||!until||!Number.isFinite(until.getTime())||until.getTime()<=Date.now()||!reason)return json({error:"invalid_deadline",message:"Complétez les informations et choisissez une échéance future."},400,origin);
+    const supervisor=await db.prepare("SELECT id FROM profiles WHERE id=? AND role='superviseur' AND actif=1").bind(supervisorId).first();
+    if(!supervisor)return json({error:"supervisor_not_found"},404,origin);
+    const existing=await db.prepare("SELECT id FROM delais_supplementaires_mensuels WHERE type_plan=? AND superviseur_id=? AND mois=? ORDER BY created_at DESC LIMIT 1").bind(type,supervisorId,month).first();
+    if(existing)await db.prepare("UPDATE delais_supplementaires_mensuels SET nouvelle_limite=?,motif=?,accorde_par=?,updated_at=? WHERE id=?").bind(until.toISOString(),reason,session.id,now,existing.id).run();
+    else await db.prepare("INSERT INTO delais_supplementaires_mensuels(id,type_plan,superviseur_id,mois,nouvelle_limite,motif,accorde_par,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),type,supervisorId,month,until.toISOString(),reason,session.id,now,now).run();
+    return json({ok:true},200,origin);
+  }
+  if(body?.action==="revoke"){
+    const id=typeof body.id==="string"?body.id:"";
+    if(!id)return json({error:"id_required"},400,origin);
+    const result=await db.prepare("DELETE FROM delais_supplementaires_mensuels WHERE id=?").bind(id).run();
+    if(!result.meta?.changes)return json({error:"deadline_not_found"},404,origin);
+    return json({ok:true},200,origin);
+  }
+  return json({error:"unknown_action"},400,origin);
+}
+
 async function managementActivityPlans(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({error:"session_invalid"},401,origin);
@@ -2769,6 +2804,7 @@ export default {
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
     if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
+    if (url.pathname === "/api/management/monthly-deadlines" && ["GET","POST"].includes(request.method)) return managementMonthlyDeadlines(request, env, origin || "");
     if (url.pathname === "/api/management/activity-plans" && ["GET","POST"].includes(request.method)) return managementActivityPlans(request, env, origin || "");
     if (url.pathname === "/api/management/activity-plans/files" && request.method === "POST") return uploadActivityPlanFile(request, env, origin || "");
     if (url.pathname === "/api/management/activity-plans/file" && request.method === "GET") return downloadActivityPlanFile(request, env, origin || "");
