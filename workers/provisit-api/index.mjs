@@ -2788,6 +2788,7 @@ export default {
     if (url.pathname === "/api/management/duo-reports" && ["GET","POST"].includes(request.method)) return managementDuoReports(request, env, origin || "");
     if (url.pathname === "/api/management/sales-weekly" && request.method === "GET") return managementSalesWeekly(request, env, origin || "");
     if (url.pathname === "/api/management/anniversaires" && ["GET","POST","PATCH"].includes(request.method)) return managementAnniversaires(request, env, origin || "");
+    if (url.pathname === "/api/vm/reporting/pdf" && request.method === "GET") return vmWeeklyReportingPdf(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/reporting" && ["GET","POST"].includes(request.method)) return vmWeeklyReporting(request, env, origin || "");
     if (url.pathname === "/api/management/reporting" && ["GET","PATCH"].includes(request.method)) return managementWeeklyReporting(request, env, origin || "");
     if (url.pathname === "/api/management/anniversaires/photo" && request.method === "POST") return uploadBirthdayPhoto(request, env, origin || "");
@@ -3035,6 +3036,73 @@ function validWeekStart(value){
   const d=new Date(value+"T00:00:00Z");
   return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===value&&d.getUTCDay()===1;
 }
+
+async function vmWeeklyReportingPdf(request,env,origin,week){
+  const session=await authenticatedSession(request,env);
+  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+  if(session.role!=="vm")return json({error:"role_not_allowed"},403,origin);
+  if(!validWeekStart(week))return json({error:"invalid_week"},400,origin);
+  const profile=await env.PROVISIT_DB.prepare("SELECT full_name,secteur FROM profiles WHERE id=? LIMIT 1").bind(session.id).first();
+  const reportRequest=new Request(new URL("/api/vm/reporting?week="+encodeURIComponent(week),request.url),{method:"GET",headers:request.headers});
+  const reportResponse=await vmWeeklyReporting(reportRequest,env,origin);
+  if(!reportResponse.ok)return reportResponse;
+  const payload=await reportResponse.json();
+  const reporting=payload.reporting||{}, taux=payload.taux||[];
+  let visaName="";
+  if(reporting.visa_superviseur_id){
+    const visa=await env.PROVISIT_DB.prepare("SELECT full_name FROM profiles WHERE id=? LIMIT 1").bind(reporting.visa_superviseur_id).first();
+    visaName=visa?.full_name||"";
+  }
+  const pdf=await PDFDocument.create();
+  pdf.setTitle("Reporting hebdomadaire Provisit - "+week);
+  pdf.setAuthor("Provisit");
+  const font=await pdf.embedFont(StandardFonts.Helvetica);
+  const bold=await pdf.embedFont(StandardFonts.HelveticaBold);
+  let logo=null;
+  try{logo=await pdf.embedPng(Uint8Array.from(atob(LOGO_PNG_BASE64),c=>c.charCodeAt(0)));}catch{}
+  const royal=rgb(0.082,0.294,0.678), emerald=rgb(0.149,0.6,0.463), ink=rgb(0.11,0.13,0.16), grey=rgb(0.55,0.58,0.64), pale=rgb(0.96,0.975,0.995);
+  const wrap=(value,maxChars)=>{const words=String(value||"—").split(/\\s+/);const out=[];let line="";for(const word of words){if((line+" "+word).trim().length>maxChars&&line){out.push(line);line=word;}else line=(line+" "+word).trim();}if(line)out.push(line);return out;};
+  let page=pdf.addPage([595.28,841.89]), y=800;
+  const x0=40;
+  const header=()=>{
+    page.drawRectangle({x:0,y:735,width:595.28,height:106.89,color:pale});
+    page.drawRectangle({x:0,y:735,width:6,height:106.89,color:royal});
+    if(logo)page.drawImage(logo,{x:472,y:762,width:78,height:58});
+    page.drawText("GRAAL MEDICAL SOLUTIONS",{x:x0,y:800,size:16,font:bold,color:royal});
+    page.drawText("REPORTING HEBDOMADAIRE",{x:x0,y:777,size:10,font:bold,color:emerald});
+    page.drawText("Semaine du "+week,{x:x0,y:760,size:10,font,color:ink});
+    page.drawText("VM : "+String(profile?.full_name||"")+"    Secteur : "+String(profile?.secteur||""),{x:x0,y:744,size:9,font,color:grey});
+  };
+  header(); y=710;
+  page.drawText("Synthèse des visites (calculée automatiquement)",{x:x0,y,size:11,font:bold,color:royal}); y-=18;
+  const headers=["Cible","Prévu","Réalisé","Taux"], widths=[220,80,80,80]; let x=x0;
+  headers.forEach((h,i)=>{page.drawRectangle({x,y:y-16,width:widths[i],height:16,color:royal});page.drawText(h,{x:x+4,y:y-12,size:8,font:bold,color:rgb(1,1,1)});x+=widths[i];});
+  y-=16;
+  for(const t of taux){
+    x=x0;const cells=[String(t.libelle||t.cible||"—").replace(/_/g," "),String(t.prevues??0),String(t.realisees??0),Math.round(Number(t.taux||0)*100)+"%"];
+    cells.forEach((cell,i)=>{page.drawRectangle({x,y:y-16,width:widths[i],height:16,borderColor:rgb(0.85,0.87,0.9),borderWidth:0.5});page.drawText(cell,{x:x+4,y:y-12,size:8,font,color:ink});x+=widths[i];});y-=16;
+  }
+  if(payload.scorePondere?.score_pondere_pourcentage!==undefined){y-=8;page.drawText("Score pondéré : "+payload.scorePondere.score_pondere_pourcentage+"%",{x:x0,y,size:9,font:bold,color:emerald});}
+  y-=28;
+  const sections=[
+    ["Analyse générale des visites / marketing",reporting.analyse_generale],
+    ["Points forts de la semaine",reporting.points_forts],
+    ["Veille concurrentielle",reporting.veille_concurrentielle],
+    ["Suggestions / apports",reporting.suggestions],
+    ["Appréciation personnelle",reporting.appreciation_personnelle],
+    ["Appréciations et recommandations du superviseur",reporting.appreciation_superviseur||reporting.recommandations_superviseur]
+  ];
+  for(const [label,value] of sections){
+    if(y<105){page=pdf.addPage([595.28,841.89]);y=790;page.drawRectangle({x:0,y:790,width:595.28,height:51.89,color:pale});page.drawRectangle({x:0,y:790,width:6,height:51.89,color:royal});if(logo)page.drawImage(logo,{x:500,y:799,width:45,height:34});page.drawText("GRAAL MEDICAL SOLUTIONS",{x:x0,y:817,size:11,font:bold,color:royal});page.drawText("Reporting hebdomadaire · Semaine du "+week,{x:x0,y:801,size:8,font,color:grey});y=770;}
+    page.drawText(label,{x:x0,y,size:9.5,font:bold,color:emerald});y-=13;
+    for(const line of wrap(value,95).slice(0,8)){page.drawText(line,{x:x0,y,size:9,font,color:ink});y-=12;}
+    y-=8;
+  }
+  if(y>40)page.drawText(visaName?"Visé électroniquement par "+visaName:"En attente de visa du superviseur",{x:x0,y,size:9,font:bold,color:visaName?emerald:grey});
+  const bytes=await pdf.save();
+  return new Response(bytes,{status:200,headers:{"content-type":"application/pdf","content-disposition":'attachment; filename="reporting-'+week+'.pdf"',"cache-control":"no-store","access-control-allow-origin":origin||"*","access-control-allow-headers":"Authorization, Content-Type","access-control-allow-methods":"GET, OPTIONS"}});
+}
+
 async function vmWeeklyReporting(request,env,origin){
   const session=await authenticatedSession(request,env);
   if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
