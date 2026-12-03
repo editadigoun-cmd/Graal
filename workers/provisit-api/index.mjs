@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { LOGO_PNG_BASE64 } from "./logo.js";
 
 const REQUIRED_TABLES = [
@@ -626,96 +627,80 @@ async function saveVmVisit(request, env, origin) {
 }
 
 
-function pdfEscape(value) {
-  return String(value ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^\x20-\x7E]/g, "?").replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
-}
-async function decodeLogoPng() {
-  const b64 = LOGO_PNG_BASE64;
-  const binary = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-  const view = new DataView(binary.buffer, binary.byteOffset, binary.byteLength);
-  let width=0,height=0,bitDepth=0,colorType=0,interlace=0;
-  const idat=[];
-  for(let p=8;p<binary.length;){
-    const len=view.getUint32(p); const type=String.fromCharCode(...binary.slice(p+4,p+8));
-    const data=binary.slice(p+8,p+8+len);
-    if(type==="IHDR"){width=new DataView(data.buffer,data.byteOffset).getUint32(0);height=new DataView(data.buffer,data.byteOffset).getUint32(4);bitDepth=data[8];colorType=data[9];interlace=data[12];}
-    if(type==="IDAT")idat.push(data);
-    p+=12+len;
-    if(type==="IEND")break;
-  }
-  if(!width||!height||bitDepth!==8||colorType!==6||interlace!==0)throw new Error("Unsupported embedded logo PNG");
-  const packed=new Uint8Array(idat.reduce((n,a)=>n+a.length,0));let at=0;for(const a of idat){packed.set(a,at);at+=a.length;}
-  const ds=new DecompressionStream("deflate");
-  const writer=ds.writable.getWriter();writer.write(packed);writer.close();
-  const decoded=new Uint8Array(await new Response(ds.readable).arrayBuffer());
-  const stride=width*4,rgba=new Uint8Array(height*stride);
-  const paeth=(a,b,c)=>{const p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);return pa<=pb&&pa<=pc?a:pb<=pc?b:c;};
-  for(let y=0;y<height;y++){
-    const filter=decoded[y*(stride+1)],src=y*(stride+1)+1,dst=y*stride;
-    for(let x=0;x<stride;x++){
-      const raw=decoded[src+x],left=x>=4?rgba[dst+x-4]:0,up=y?rgba[dst-stride+x]:0,ul=y&&x>=4?rgba[dst-stride+x-4]:0;
-      rgba[dst+x]=(raw+(filter===1?left:filter===2?up:filter===3?Math.floor((left+up)/2):filter===4?paeth(left,up,ul):0))&255;
-    }
-  }
-  const rows=new Uint8Array(height*(width*3+1));
-  for(let y=0;y<height;y++){const o=y*(width*3+1),src=y*stride;rows[o]=0;for(let x=0;x<width;x++){const a=rgba[src+x*4+3]/255;for(let c=0;c<3;c++)rows[o+1+x*3+c]=Math.round(rgba[src+x*4+c]*a+255*(1-a));}}
-  const cs=new CompressionStream("deflate"),w=cs.writable.getWriter();w.write(rows);w.close();
-  const compressed=new Uint8Array(await new Response(cs.readable).arrayBuffer());
-  let hex="";for(let i=0;i<compressed.length;i++)hex+=compressed[i].toString(16).padStart(2,"0");
-  return {width,height,hex};
+function pdfText(value) {
+  return String(value ?? "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^\\x20-\\x7E]/g, "?");
 }
 async function buildDailySheetPdf({date,weekday,vmName,sector,medical,pharmacy}) {
-  const W=841.89,H=595.28,margin=40,cw=W-80,streams=[];
-  const logo=await decodeLogoPng();
-  const page=(title,rows,pageNo,pageTotal)=>{
-    const a=[];
-    const t=(x,y,size,value,bold=false,color="0.08 0.20 0.38")=>a.push("BT /F"+(bold?2:1)+" "+size+" Tf "+color+" rg "+x+" "+y+" Td ("+pdfEscape(value)+") Tj ET");
-    a.push("0.08 0.29 0.68 rg 0 588 842 7 re f");
-    a.push("q 82 0 0 "+(82*logo.height/logo.width)+" 40 510 cm /Logo Do Q");
-    t(270,550,15,"FICHE JOURNALIERE",true);
-    t(270,531,9,weekday+" - "+date);
-    a.push("0.96 0.975 0.995 rg 40 465 762 42 re f");
-    t(50,489,7,"VISITEUR MEDICAL",true,"0.38 0.42 0.48");t(50,474,10,vmName,true);
-    t(430,489,7,"SECTEUR",true,"0.38 0.42 0.48");t(430,474,10,sector,true);
-    t(40,442,11,title,true);
-    if(pageTotal>1)t(690,442,8,"PAGE "+pageNo+"/"+pageTotal,false,"0.38 0.42 0.48");
-    const headers=title==="VOLET MEDICAL"?["Nom du prospect","Cachet prospect","Cachet centre","Produits presentes","Promesses obtenues","Prescriptions constatees"]:["Pharmacie programmee","Stocks disponibles","Negociations obtenues","Constat de prescription / veille concurrentielle"];
-    const widths=title==="VOLET MEDICAL"?[114,105,105,150,154,cw-628]:[150,180,180,cw-510];
-    let x=margin;const top=425,hh=34,rh=64;
-    headers.forEach((h,i)=>{a.push("0.08 0.29 0.68 rg "+x+" "+(top-hh)+" "+widths[i]+" "+hh+" re f");const fs=7;const approx=Math.max(12,Math.floor((widths[i]-10)/(fs*.52)));const words=h.split(" ");const lines=[];let line="";for(const word of words){if((line+" "+word).trim().length>approx&&line){lines.push(line);line=word;}else line=(line+" "+word).trim();}if(line)lines.push(line);const lh=8,firstY=top-hh/2+((lines.length-1)*lh)/2-2.5;lines.forEach((v,j)=>t(x+5,firstY-j*lh,fs,v,true,"1 1 1"));x+=widths[i];});
-    const names=rows.map(r=>String(r.nom??"").replace(/\\s*#1\\s*$/i,"").trim());
-    for(let r=0;r<rows.length;r++){let y=top-hh-(r+1)*rh;x=margin;for(let col=0;col<widths.length;col++){a.push("1 1 1 rg 0.25 0.31 0.40 RG "+x+" "+y+" "+widths[col]+" "+rh+" re B");if(col===0&&names[r]){const fs=8,approx=Math.max(12,Math.floor((widths[col]-12)/(fs*.52))),words=String(names[r]).split(/\\s+/),lines=[];let line="";for(const word of words){if((line+" "+word).trim().length>approx&&line){lines.push(line);line=word;}else line=(line+" "+word).trim();}if(line)lines.push(line);const shown=lines.slice(0,6),lh=10,base=y+rh/2+((shown.length-1)*lh)/2-2.8;shown.forEach((v,j)=>t(x+6,base-j*lh,fs,v));}x+=widths[col];}}
-    t(40,28,7,title+" - "+rows.length+" visite(s)"+(pageTotal>1?" - page "+pageNo+"/"+pageTotal:""),false,"0.38 0.42 0.48");
-    streams.push(a.join("\n"));
+  const pdf = await PDFDocument.create();
+  pdf.setTitle("Fiche journaliere Provisit - " + date);
+  pdf.setAuthor("Provisit");
+  pdf.setSubject("Fiche de visites journalières");
+  const W=841.89,H=595.28,margin=40,cw=W-80;
+  const regular=await pdf.embedFont(StandardFonts.Helvetica);
+  const bold=await pdf.embedFont(StandardFonts.HelveticaBold);
+  let logo=null;
+  try { logo=await pdf.embedPng(Uint8Array.from(atob(LOGO_PNG_BASE64),c=>c.charCodeAt(0))); } catch {}
+  const color=(r,g,b)=>rgb(r/255,g/255,b/255);
+  const navy=color(20,74,173), ink=color(21,51,88), muted=color(97,107,121), pale=color(245,248,253), grid=color(110,122,139);
+  const wrap=(value,font,size,maxWidth)=>{
+    const words=pdfText(value).split(/\\s+/).filter(Boolean), lines=[]; let line="";
+    for(const word of words){
+      const candidate=line?line+" "+word:word;
+      if(font.widthOfTextAtSize(candidate,size)<=maxWidth){line=candidate;continue;}
+      if(line)lines.push(line);
+      if(font.widthOfTextAtSize(word,size)<=maxWidth){line=word;continue;}
+      let part="";
+      for(const ch of word){if(font.widthOfTextAtSize(part+ch,size)>maxWidth&&part){lines.push(part);part=ch;}else part+=ch;}
+      line=part;
+    }
+    if(line)lines.push(line);
+    return lines;
   };
-  // 5 lignes maximum par page : chaque tableau reste intégralement dans la zone imprimable.
-  const perPage=5;
-  const makeSection=(title,rows)=>{
-    const safeRows=rows.length?rows:[];
-    const chunks=safeRows.length?Array.from({length:Math.ceil(safeRows.length/perPage)},(_,i)=>safeRows.slice(i*perPage,(i+1)*perPage)):[[]];
-    chunks.forEach((chunk,i)=>page(title,chunk,i+1,chunks.length));
-  };
-  makeSection("VOLET MEDICAL",medical);
-  makeSection("VOLET PHARMACIE",pharmacy);
-  const pageCount=streams.length;
-  const pageObjects=[];
-  for(let i=0;i<pageCount;i++)pageObjects.push(5+i*2);
-  const logoObject=5+pageCount*2;
-  const kids=pageObjects.map(n=>n+" 0 R").join(" ");
-  const objs=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids ["+kids+"] /Count "+pageCount+" >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"];
-  for(let i=0;i<pageCount;i++){
-    const p=pageObjects[i],st=streams[i];
-    objs.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "+W+" "+H+"] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Logo "+logoObject+" 0 R >> >> /Contents "+(p+1)+" 0 R >>");
-    objs.push("<< /Length "+new TextEncoder().encode(st).length+" >>\\nstream\\n"+st+"\\nendstream");
+  const sections=[
+    {title:"VOLET MEDICAL",rows:medical||[],headers:["Nom du prospect","Cachet prospect","Cachet centre","Produits presentes","Promesses obtenues","Prescriptions constatees"],widths:[114,105,105,150,154,cw-628]},
+    {title:"VOLET PHARMACIE",rows:pharmacy||[],headers:["Pharmacie programmee","Stocks disponibles","Negociations obtenues","Constat de prescription / veille concurrentielle"],widths:[150,180,180,cw-510]}
+  ];
+  for(const section of sections){
+    const rows=section.rows.length?section.rows:Array.from({length:2},()=>({}));
+    const chunks=Array.from({length:Math.ceil(rows.length/5)},(_,i)=>rows.slice(i*5,(i+1)*5));
+    chunks.forEach((chunk,index)=>{
+      const page=pdf.addPage([W,H]);
+      page.drawRectangle({x:0,y:H-7,width:W,height:7,color:navy});
+      if(logo) page.drawImage(logo,{x:40,y:510,width:82,height:82*logo.height/logo.width});
+      page.drawText("FICHE JOURNALIERE",{x:270,y:550,size:15,font:bold,color:ink});
+      page.drawText(pdfText(weekday+" - "+date),{x:270,y:531,size:9,font:regular,color:muted});
+      page.drawRectangle({x:40,y:465,width:cw,height:42,color:pale});
+      page.drawText("VISITEUR MEDICAL",{x:50,y:489,size:7,font:bold,color:muted});
+      page.drawText(pdfText(vmName),{x:50,y:474,size:10,font:bold,color:ink});
+      page.drawText("SECTEUR",{x:430,y:489,size:7,font:bold,color:muted});
+      page.drawText(pdfText(sector),{x:430,y:474,size:10,font:bold,color:ink});
+      page.drawText(section.title,{x:40,y:442,size:11,font:bold,color:ink});
+      if(chunks.length>1) page.drawText("PAGE "+(index+1)+"/"+chunks.length,{x:690,y:442,size:8,font:regular,color:muted});
+      const top=425,hh=34,rh=64; let x=margin;
+      section.headers.forEach((header,i)=>{
+        const width=section.widths[i];
+        page.drawRectangle({x,y:top-hh,width,height:hh,color:navy,borderColor:navy,borderWidth:0.5});
+        const lines=wrap(header,bold,7,width-10).slice(0,3);
+        const lineHeight=8, firstY=top-hh/2+(lines.length-1)*lineHeight/2-2.5;
+        lines.forEach((line,j)=>page.drawText(line,{x:x+5,y:firstY-j*lineHeight,size:7,font:bold,color:rgb(1,1,1)}));
+        x+=width;
+      });
+      chunk.forEach((row,r)=>{
+        const y=top-hh-(r+1)*rh; x=margin;
+        section.widths.forEach((width,col)=>{
+          page.drawRectangle({x,y,width,height:rh,color:rgb(1,1,1),borderColor:grid,borderWidth:0.6});
+          if(col===0&&row.nom){
+            const lines=wrap(String(row.nom).replace(/\\s*#1\\s*$/i,"").trim(),regular,8,width-12).slice(0,5);
+            const lineHeight=10, base=y+rh/2+(lines.length-1)*lineHeight/2-2.8;
+            lines.forEach((line,j)=>page.drawText(line,{x:x+6,y:base-j*lineHeight,size:8,font:regular,color:ink}));
+          }
+          x+=width;
+        });
+      });
+      page.drawText(section.title+" - "+section.rows.length+" visite(s)"+(chunks.length>1?" - page "+(index+1)+"/"+chunks.length:""),{x:40,y:28,size:7,font:regular,color:muted});
+    });
   }
-  objs.push("<< /Type /XObject /Subtype /Image /Width "+logo.width+" /Height "+logo.height+" /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /FlateDecode] /DecodeParms [null << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns "+logo.width+" >>] /Length "+(logo.hex.length+1)+" >>\\nstream\\n"+logo.hex+">\\nendstream");
-  let out="%PDF-1.4\\n",offsets=[0];
-  objs.forEach((o,i)=>{offsets.push(new TextEncoder().encode(out).length);out+=(i+1)+" 0 obj\\n"+o+"\\nendobj\\n";});
-  const xref=new TextEncoder().encode(out).length;out+="xref\\n0 "+(objs.length+1)+"\\n0000000000 65535 f \\n";
-  for(let i=1;i<offsets.length;i++)out+=String(offsets[i]).padStart(10,"0")+" 00000 n \\n";
-  out+="trailer\\n<< /Size "+(objs.length+1)+" /Root 1 0 R >>\\nstartxref\\n"+xref+"\\n%%EOF";
-  return new TextEncoder().encode(out);
+  return await pdf.save({useObjectStreams:false,addDefaultPage:false});
 }
 
 async function vmOccasionals(request, env, origin, date) {
