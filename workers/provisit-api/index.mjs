@@ -467,6 +467,16 @@ async function saveVmVisit(request, env, origin) {
   }
 }
 
+async function vmDailyClosure(request, env, origin, date) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  if (!validIsoDate(date)) return json({ error: "invalid_date" }, 400, origin);
+  const row = await env.PROVISIT_DB.prepare(
+    "SELECT statut, heure_cloture FROM clotures_journalieres WHERE vm_id = ? AND jour = ? LIMIT 1"
+  ).bind(auth.session.id, date).first();
+  return json({ data: row || null }, 200, origin);
+}
+
 async function vmToday(request, env, origin, date) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -528,6 +538,7 @@ export default {
     if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
+    if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
     if (url.pathname === "/api/vm/today" && request.method === "GET") return vmToday(request, env, origin || "", url.searchParams.get("date"));
     if (url.pathname === "/api/vm/visits" && request.method === "POST") return saveVmVisit(request, env, origin || "");
     if (url.pathname === "/api/vm/order-proof" && request.method === "POST") return uploadOrderProof(request, env, origin || "");
