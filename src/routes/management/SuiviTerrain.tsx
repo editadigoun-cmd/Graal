@@ -95,7 +95,7 @@ export default function SuiviTerrain() {
       try{
         const data=await provisitApi<{lines:Ligne[];visits:Visite[];closure:ClotureRow|null;guard:GardeRow|null;weeklyLines:Ligne[];weeklyVisits:Visite[];missing:Manquant[]}>(
           '/api/management/field-tracking?vm_id='+encodeURIComponent(vmId)+'&date='+date,
-          {token:session.access_token}
+          {token:session!.access_token}
         )
         if(!active)return
         setLignes(data.lines??[])
