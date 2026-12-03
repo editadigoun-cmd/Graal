@@ -2128,6 +2128,7 @@ export default {
     if (url.pathname === "/api/management/absences" && ["GET","POST","PATCH"].includes(request.method)) return managementAbsences(request, env, origin || "");
     if (url.pathname === "/api/management/daily-reports" && request.method === "GET") return managementDailyReports(request, env, origin || "");
     if (url.pathname === "/api/management/duo-reports" && ["GET","POST"].includes(request.method)) return managementDuoReports(request, env, origin || "");
+    if (url.pathname === "/api/management/sales-weekly" && request.method === "GET") return managementSalesWeekly(request, env, origin || "");
     if (url.pathname === "/api/management/anniversaires" && ["GET","POST","PATCH"].includes(request.method)) return managementAnniversaires(request, env, origin || "");
     if (url.pathname === "/api/vm/reporting" && ["GET","POST"].includes(request.method)) return vmWeeklyReporting(request, env, origin || "");
     if (url.pathname === "/api/management/reporting" && ["GET","PATCH"].includes(request.method)) return managementWeeklyReporting(request, env, origin || "");
@@ -2451,6 +2452,32 @@ async function managementWeeklyReporting(request,env,origin){
 }
 
 
+
+
+async function managementSalesWeekly(request,env,origin){
+ const session=await authenticatedSession(request,env);
+ if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+ if(!["admin","superviseur","superviseur_obs"].includes(session.role))return json({error:"role_not_allowed"},403,origin);
+ const url=new URL(request.url),lab=url.searchParams.get("lab")||"",month=url.searchParams.get("month")||"";
+ if(month&&!/^\d{4}-\d{2}$/.test(month))return json({error:"invalid_month"},400,origin);
+ const db=env.PROVISIT_DB;
+ const [labs,grossistes]=await Promise.all([
+  db.prepare("SELECT id,nom FROM laboratoires WHERE actif=1 ORDER BY nom").all(),
+  db.prepare("SELECT id,nom FROM grossistes WHERE actif=1 ORDER BY nom").all()
+ ]);
+ if(!lab)return json({labs:labs.results||[],grossistes:grossistes.results||[],products:[],sales:[],stockRows:[]},200,origin);
+ const products=(await db.prepare("SELECT pp.produit_id AS id,p.nom,pp.pght FROM produits_pilotage pp JOIN produits p ON p.id=pp.produit_id WHERE pp.laboratoire_id=? AND p.actif=1 ORDER BY p.nom").bind(lab).all()).results||[];
+ if(!products.length)return json({labs:labs.results||[],grossistes:grossistes.results||[],products:[],sales:[],stockRows:[]},200,origin);
+ if(!month)return json({labs:labs.results||[],grossistes:grossistes.results||[],products,sales:[],stockRows:[]},200,origin);
+ const start=month+"-01",end=new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7)),0)).toISOString().slice(0,10);
+ const marks=products.map(()=>"?").join(",");
+ const ids=products.map(p=>p.id);
+ const [sales,stockRows]=await Promise.all([
+  db.prepare("SELECT produit_id,grossiste_id,semaine_debut,quantite FROM ventes_hebdomadaires WHERE produit_id IN ("+marks+") AND semaine_debut>=? AND semaine_debut<=? ORDER BY semaine_debut").bind(...ids,start,end).all(),
+  db.prepare("SELECT produit_id,grossiste_id,semaine_debut,quantite FROM stocks_hebdomadaires WHERE produit_id IN ("+marks+") AND semaine_debut<=? ORDER BY semaine_debut DESC").bind(...ids,end).all()
+ ]);
+ return json({labs:labs.results||[],grossistes:grossistes.results||[],products,sales:sales.results||[],stockRows:stockRows.results||[]},200,origin);
+}
 
 async function managementDuoReports(request,env,origin){
  const session=await authenticatedSession(request,env);
