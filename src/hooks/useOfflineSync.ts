@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { peekQueue, queueLength, removeFromQueue } from '@/lib/offlineQueue'
 import { useOnlineStatus } from './useOnlineStatus'
-import type { Database } from '@/types/database'
-
-type VisiteInsert = Database['public']['Tables']['visites']['Insert']
 
 /** Synchronise automatiquement la file de visites saisies hors-ligne dès le retour du réseau. */
 export function useOfflineSync() {
@@ -28,26 +25,21 @@ export function useOfflineSync() {
       for (const item of items) {
         // L'identifiant local stable rend la reprise idempotente après une coupure réseau
         // survenue après l'insertion serveur mais avant la confirmation locale.
+        const token = localStorage.getItem('provisit_access_token')
+        if (!token) break
         const payload = {
           ...item.payload,
           id: item.localId,
-          // Compatibilité avec les visites déjà en file avant l'ajout de horodatage.
-          horodatage: item.payload.horodatage ?? item.createdAt
-        } as VisiteInsert
-        const { error: insertError } = await supabase.from('visites').insert(payload)
-        if (insertError) {
-          const { data: existing, error: lookupError } = await supabase
-            .from('visites').select('id').eq('id', item.localId).maybeSingle()
-          if (lookupError || !existing) continue
+          horodatage: item.payload.horodatage ?? item.createdAt,
+          produits_ids: item.produits
         }
-
-        if (item.produits.length > 0) {
-          const rows = item.produits.map((pid) => ({ visite_id: item.localId, produit_id: pid }))
-          const { error: productsError } = await supabase
-            .from('visite_produits').upsert(rows, { onConflict: 'visite_id,produit_id', ignoreDuplicates: true })
-          if (productsError) continue
+        try {
+          await provisitApi('/api/vm/visits', { token, method: 'POST', body: payload })
+          removeFromQueue(item.localId)
+        } catch (error) {
+          console.warn('Visite hors ligne conservée dans la file :', error)
+          break
         }
-        removeFromQueue(item.localId)
       }
     } catch (error) {
       console.error('Échec de synchronisation des visites hors ligne :', error)
