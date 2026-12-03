@@ -1,4 +1,4 @@
-name: Deploy Provisit/Graal to Cloudflare Workers
+name: Deploy Provisit to Cloudflare
 on:
   push:
     branches: [main]
@@ -12,27 +12,33 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - name: Build production assets
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Build frontend
         run: npm run build
         env:
-          VITE_SUPABASE_URL: https://bjwcsfdvucrwtlheivuu.supabase.co
-          VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_yw_ecNheum1JSgS56I4SSg_PKTuAuFK
           VITE_APP_TIMEZONE: Africa/Porto-Novo
-      - name: Deploy main to Cloudflare Worker
-        run: npx wrangler@4 deploy
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
-      - name: Apply Provisit D1 migrations
+      - name: Install API Worker dependencies
         working-directory: workers/provisit-api
-        run: npm install --no-audit --no-fund && npx wrangler d1 migrations apply provisit-db --remote --config wrangler.jsonc
+        run: npm install --no-audit --no-fund
+      - name: Apply D1 migrations before application deployment
+        working-directory: workers/provisit-api
+        run: npx wrangler d1 migrations apply provisit-db --remote --config wrangler.jsonc
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
       - name: Deploy Provisit API Worker
         working-directory: workers/provisit-api
-        run: npm install --no-audit --no-fund && npx wrangler deploy --config wrangler.jsonc
+        run: npx wrangler deploy --config wrangler.jsonc
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+      - name: Verify API health and D1 readiness
+        run: |
+          curl --fail --silent --show-error https://provisit-api.ccds22431.workers.dev/health
+          curl --fail --silent --show-error https://provisit-api.ccds22431.workers.dev/ready | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s);if(!r.ok)process.exit(1);console.log('D1 readiness OK:',r.checks)})"
+      - name: Deploy frontend Worker and static assets
+        run: npx wrangler@4 deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
