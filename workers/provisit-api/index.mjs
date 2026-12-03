@@ -2099,6 +2099,68 @@ async function supervisorPlanningApi(request, env, origin) {
 }
 
 
+
+async function managementProgrammes(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({error:"session_invalid"},401,origin);
+  if (!["admin","superviseur","superviseur_obs"].includes(session.role)) return json({error:"role_not_allowed"},403,origin);
+  if (request.method !== "GET") return json({error:"method_not_allowed"},405,origin);
+  const db=env.PROVISIT_DB, isAdmin=session.role==="admin";
+  const teams=isAdmin
+    ? await db.prepare("SELECT id,nom FROM equipes ORDER BY nom").all()
+    : await db.prepare("SELECT e.id,e.nom FROM superviseur_equipes se JOIN equipes e ON e.id=se.equipe_id WHERE se.superviseur_id=? ORDER BY e.nom").bind(session.id).all();
+  const teamIds=(teams.results||[]).map(x=>x.id);
+  if(!isAdmin&&!teamIds.length)return json({programmes:[],brouillons:[],fusions:[],vms:[],equipes:[],derogations:[]},200,origin);
+  const scope=isAdmin?"":" AND p.equipe_id IN ("+teamIds.map(()=>"?").join(",")+")";
+  const params=isAdmin?[]:teamIds;
+  const [rows,fusions,vmRows,derogations]=await Promise.all([
+    db.prepare("SELECT ph.*,p.full_name,p.equipe_id FROM programmes_hebdomadaires ph JOIN profiles p ON p.id=ph.vm_id WHERE ph.statut IN ('BROUILLON','SOUMIS','VALIDE','VERROUILLE')"+scope+" ORDER BY ph.semaine_debut DESC LIMIT 100").bind(...params).all(),
+    db.prepare("SELECT id,semaine_debut,potentiels,actif,created_at FROM fusions_secteurs ORDER BY created_at DESC LIMIT 10").all(),
+    isAdmin?db.prepare("SELECT id,full_name FROM profiles WHERE role='vm' AND actif=1 ORDER BY full_name").all():Promise.resolve({results:[]}),
+    isAdmin?db.prepare("SELECT * FROM derogations_planning ORDER BY semaine_debut DESC LIMIT 100").all():Promise.resolve({results:[]})
+  ]);
+  const programmeRows=rows.results||[], programmeIds=programmeRows.map(x=>x.id);
+  let conformities=[];
+  if(programmeIds.length){
+    const marks=programmeIds.map(()=>"?").join(",");
+    conformities=(await db.prepare("SELECT programme_id,cible,quota_attendu,quantite_programmee,statut FROM programme_conformite WHERE programme_id IN ("+marks+")").bind(...programmeIds).all()).results||[];
+  }
+  const programmes=programmeRows.map(p=>({
+    ...p,mode_pharmacie_uniquement:Boolean(p.mode_pharmacie_uniquement),
+    profiles:{full_name:p.full_name,equipe_id:p.equipe_id},
+    programme_conformite:conformities.filter(c=>c.programme_id===p.id)
+  }));
+  const brouillons=programmes.filter(p=>p.statut==="BROUILLON").map(p=>({
+    id:p.id,semaine_debut:p.semaine_debut,mode_pharmacie_uniquement:p.mode_pharmacie_uniquement,
+    vm_id:p.vm_id,delai_supplementaire_jusqu_a:p.delai_supplementaire_jusqu_a,
+    profiles:{full_name:p.profiles.full_name}
+  }));
+  const fusionsData=(fusions.results||[]).map(f=>({...f,potentiels:(()=>{try{return JSON.parse(f.potentiels)}catch{return []}})(),actif:Boolean(f.actif)}));
+  const result={programmes,brouillons,fusions:fusionsData,vms:vmRows.results||[],equipes:teams.results||[],derogations:(derogations.results||[]).map(d=>({...d,lever_zone:Boolean(d.lever_zone),lever_potentiel:Boolean(d.lever_potentiel),actif:Boolean(d.actif)}))};
+  const programmeId=new URL(request.url).searchParams.get("programme_id");
+  const saturdayId=new URL(request.url).searchParams.get("saturday_programme_id");
+  const derogationId=new URL(request.url).searchParams.get("derogation_programme_id");
+  const selectedId=programmeId||saturdayId||derogationId;
+  if(selectedId){
+    const selected=programmeRows.find(p=>p.id===selectedId);
+    if(!selected)return json({error:"programme_not_found"},404,origin);
+    const [lines,validations,quotas,team]=await Promise.all([
+      db.prepare("SELECT pl.id,pl.jour,pl.type_visite,c.id AS client_id,c.nom,c.potentiel,c.specialite,c.centre FROM programme_lignes pl LEFT JOIN clients c ON c.id=pl.client_id WHERE pl.programme_id=? ORDER BY pl.ordre").bind(selectedId).all(),
+      db.prepare("SELECT jour,statut,soumis_at FROM programme_jours_validation WHERE programme_id=?").bind(selectedId).all(),
+      selected.equipe_id?db.prepare("SELECT cible,libelle,quota_hebdomadaire FROM quotas_cibles WHERE equipe_id=? ORDER BY ordre").bind(selected.equipe_id).all():Promise.resolve({results:[]}),
+      selected.equipe_id?db.prepare("SELECT nom FROM equipes WHERE id=?").bind(selected.equipe_id).first():Promise.resolve(null)
+    ]);
+    if(programmeId)result.detail={lignes:(lines.results||[]).map(l=>({id:l.id,jour:l.jour,type_visite:l.type_visite,clients:l.client_id?{id:l.client_id,nom:l.nom,potentiel:l.potentiel,specialite:l.specialite,centre:l.centre}:null})),validations:validations.results||[],quotas:quotas.results||[],equipe_nom:team?.nom||""};
+    if(saturdayId){
+      result.saturday_clients=(await db.prepare("SELECT c.id,c.nom,c.potentiel,c.specialite,c.centre FROM portefeuille pf JOIN clients c ON c.id=pf.client_id WHERE pf.vm_id=? AND c.actif=1 AND c.secteur='A' AND NOT EXISTS(SELECT 1 FROM programme_lignes pl WHERE pl.programme_id=? AND pl.client_id=c.id) ORDER BY c.nom").bind(selected.vm_id,selectedId).all()).results||[];
+    }
+    if(derogationId){
+      result.derogation_clients=(await db.prepare("SELECT c.id,c.nom FROM portefeuille pf JOIN clients c ON c.id=pf.client_id WHERE pf.vm_id=? ORDER BY c.nom").bind(selected.vm_id).all()).results||[];
+    }
+  }
+  return json(result,200,origin);
+}
+
 async function managementActivity(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({error:"session_invalid"},401,origin);
@@ -2321,6 +2383,7 @@ export default {
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
     if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
+    if (url.pathname === "/api/management/programmes" && request.method === "GET") return managementProgrammes(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/overview" && request.method === "GET") return managementDashboardOverview(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/metrics" && request.method === "GET") return managementDashboardMetrics(request, env, origin || "");
     if (url.pathname === "/api/management/evaluations/monthly" && request.method === "GET") return managementMonthlyEvaluations(request, env, origin || "");
