@@ -305,9 +305,16 @@ export default function ManagementClients() {
   }
 
   async function toggleActif(c: Client) {
-    const { error } = await supabase.from('clients').update({ actif: !c.actif }).eq('id', c.id)
-    if (error) setBulkMsg({ type: 'error', text: error.message })
-    load()
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Cloudflare introuvable.')
+      await provisitApi('/api/management/clients', {
+        token, method: 'PATCH', body: { id: c.id, actif: !c.actif }
+      })
+      await load()
+    } catch (error) {
+      setBulkMsg({ type: 'error', text: error instanceof Error ? error.message : 'Modification impossible.' })
+    }
   }
 
   if (loading) return <div className="space-y-3"><Skeleton className="h-24" /><Skeleton className="h-64" /></div>
