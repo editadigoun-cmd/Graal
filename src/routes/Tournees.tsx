@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { IconMapPin, IconCalendar, IconCheckCircle, IconClock, IconPlus } from '@/components/ui/icons'
 
 type Tournee = {
@@ -25,7 +25,8 @@ function datesEntre(a:string,b:string) { const out:string[]=[]; const d=new Date
 function todayLocal(){const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Porto-Novo',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());const v=Object.fromEntries(parts.map(p=>[p.type,p.value]));return v.year+'-'+v.month+'-'+v.day}
 
 export default function Tournees(){
- const {profile}=useAuth()
+ const {profile,session}=useAuth()
+ const api=(action:string,body:Record<string,unknown>={})=>provisitApi('/api/tournees',{token:session?.access_token,body:{action,...body}})
  const location=useLocation()
  const navigate=useNavigate()
  const base=location.pathname.startsWith('/app/')?'/app/tournees':'/admin/tournees'
@@ -67,36 +68,14 @@ export default function Tournees(){
  const [telephone,setTelephone]=useState<Record<string,string>>({})
 
  const load=useCallback(async()=>{
-  if(!profile?.id)return
+  if(!profile?.id||!session?.access_token)return
   setLoading(true);setError('')
-  const {data:td,error:te}=await supabase.from('tournees').select('*').order('created_at',{ascending:false})
-  if(te){setError(te.message);setLoading(false);return}
-  const list=(td??[]) as Tournee[];setTours(list)
-  if(profile.role==='admin'){const {data:dd,error:de}=await supabase.from('tournee_decouvertes').select('*').eq('statut','EN_ATTENTE').order('created_at',{ascending:false});if(de)setError(de.message);setDecouvertes((dd??[]) as Decouverte[])}else setDecouvertes([])
-  if(profile.role==='vm'){
-   const [{data:pf},{count}] = await Promise.all([
-    supabase.from('portefeuille').select('client_id,clients(id,nom,centre,specialite,potentiel)').eq('vm_id',profile.id),
-    supabase.from('portefeuille').select('id',{count:'exact',head:true}).eq('vm_id',profile.id)
-   ])
-   setClients((pf??[]).map((x:any)=>x.clients).filter(Boolean) as Client[])
-   setHasPortfolio((count??0)>0)
-  }
-  const ids=list.map(x=>x.id)
-  if(!ids.length){setJours([]);setRapports([]);setRencontres([]);setPlanifications([]);setNoms({});setLoading(false);return}
-  const {data:jd,error:je}=await supabase.from('tournee_jours').select('*').in('tournee_id',ids).order('jour',{ascending:true})
-  if(je)setError(je.message)
-  const dayList=(jd??[]) as Jour[];setJours(dayList)
-  const dayIds=dayList.map(x=>x.id)
-  if(dayIds.length){const {data:pl,error:ple}=await supabase.from('tournee_programmations').select('id,tournee_jour_id,client_id,clients(nom)').in('tournee_jour_id',dayIds);if(ple)setError(ple.message);setPlanifications((pl??[]) as Planification[])}else setPlanifications([])
-  let reportList:Rapport[]=[]
-  if(dayIds.length){const {data:rd,error:re}=await supabase.from('tournee_rapports').select('*').in('tournee_jour_id',dayIds);if(re)setError(re.message);reportList=(rd??[]) as Rapport[]}
-  setRapports(reportList)
-  const reportIds=reportList.map(x=>x.id)
-  if(reportIds.length){const {data:ed,error:ee}=await supabase.from('tournee_rencontres').select('*').in('rapport_id',reportIds).order('created_at');if(ee)setError(ee.message);setRencontres((ed??[]) as Rencontre[])}else setRencontres([])
-  const userIds=[...new Set(list.map(x=>x.demandeur_id))]
-  if(userIds.length){const {data:pd}=await supabase.from('profiles').select('id,full_name').in('id',userIds);setNoms(Object.fromEntries((pd??[]).map((p:any)=>[p.id,p.full_name])))}
-  setLoading(false)
- },[profile?.id,profile?.role])
+  try{const data=await provisitApi<any>('/api/tournees',{token:session.access_token})
+   setTours((data.tours??[]) as Tournee[]);setJours((data.jours??[]) as Jour[]);setRapports((data.rapports??[]) as Rapport[])
+   setRencontres((data.rencontres??[]) as Rencontre[]);setPlanifications((data.planifications??[]).map((x:any)=>({...x,clients:x.nom?[{nom:x.nom}]:[]})) as Planification[])
+   setClients((data.clients??[]) as Client[]);setHasPortfolio(Boolean(data.hasPortfolio));setDecouvertes((data.decouvertes??[]) as Decouverte[]);setNoms((data.noms??{}) as Record<string,string>)
+  }catch(e:any){setError(e?.message??'Chargement des tournées impossible.')}finally{setLoading(false)}
+ },[profile?.id,profile?.role,session?.access_token])
  useEffect(()=>{void load()},[load])
  useEffect(()=>{const timer=window.setInterval(()=>setNow(Date.now()),1000);return()=>window.clearInterval(timer)},[])
 
@@ -110,29 +89,28 @@ export default function Tournees(){
  const plansByDay=useMemo(()=>{const m:Record<string,Planification[]>={};planifications.forEach(p=>(m[p.tournee_jour_id]??=[]).push(p));return m},[planifications])
 
  async function action(fn:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await fn();}catch(e:any){setError(e?.message??'Une erreur est survenue.')}finally{setBusy(false)}}
- async function demander(){let ok=false;await action(async()=>{const {error:e}=await supabase.rpc('demander_tournee',{p_zone:zone,p_date_debut:dateDebut,p_date_fin:dateFin});if(e)throw e;ok=true;setZone('');setNotice('Votre demande de tournée a été envoyée à l’administration.');await load()});return ok}
- async function decider(id:string,ok:boolean){await action(async()=>{const {error:e}=await supabase.rpc('decider_tournee',{p_tournee_id:id,p_approuver:ok,p_motif:motifs[id]??null});if(e)throw e;setNotice(ok?'Tournée approuvée.':'Demande refusée.');await load()})}
- async function ajouterAuProgramme(jourId:string){await action(async()=>{const clientId=clientAPlanifier[jourId];if(!clientId)throw new Error('Choisissez un client du portefeuille.');const {error:e}=await supabase.from('tournee_programmations').insert({tournee_jour_id:jourId,client_id:clientId});if(e)throw e;setClientAPlanifier(v=>({...v,[jourId]:''}));setNotice('Visite ajoutée au programme de la journée.');await load()})}
- async function retirerDuProgramme(id:string){await action(async()=>{const {error:e}=await supabase.from('tournee_programmations').delete().eq('id',id);if(e)throw e;await load()})}
+ async function demander(){let ok=false;await action(async()=>{await api('request',{zone,date_debut:dateDebut,date_fin:dateFin});ok=true;setZone('');setNotice('Votre demande de tournée a été envoyée à l’administration.');await load()});return ok}
+ async function decider(id:string,ok:boolean){await action(async()=>{await api('decide',{tournee_id:id,approuver:ok,motif:motifs[id]??null});setNotice(ok?'Tournée approuvée.':'Demande refusée.');await load()})}
+ async function ajouterAuProgramme(jourId:string){await action(async()=>{const clientId=clientAPlanifier[jourId];if(!clientId)throw new Error('Choisissez un client du portefeuille.');await api('add_plan',{jour_id:jourId,client_id:clientId});setClientAPlanifier(v=>({...v,[jourId]:''}));setNotice('Visite ajoutée au programme de la journée.');await load()})}
+ async function retirerDuProgramme(id:string){await action(async()=>{await api('remove_plan',{id});await load()})}
  async function positionGPS(){if(!navigator.geolocation)throw new Error('La géolocalisation n’est pas disponible sur cet appareil.');return await new Promise<{latitude:number;longitude:number}>((resolve,reject)=>navigator.geolocation.getCurrentPosition(p=>resolve({latitude:p.coords.latitude,longitude:p.coords.longitude}),()=>reject(new Error('Autorisez la localisation GPS pour démarrer la tournée.')),{enableHighAccuracy:true,timeout:20000,maximumAge:0}))}
- async function demarrer(t:Tournee,j:string){await action(async()=>{const pos=await positionGPS();const {data:id,error:e}=await supabase.rpc('demarrer_journee_tournee',{p_tournee_id:t.id,p_jour:j});if(e)throw e;const jourId=typeof id==='string'?id:jours.find(x=>x.tournee_id===t.id&&x.jour===j)?.id;if(jourId){const {error:ge}=await supabase.rpc('enregistrer_depart_tournee_gps',{p_jour_id:jourId,p_latitude:pos.latitude,p_longitude:pos.longitude});if(ge)throw ge}setNotice('Tournée démarrée. Position GPS enregistrée.');await load()})}
- async function saveReport(r:Rapport){await action(async()=>{const {error:e}=await supabase.from('tournee_rapports').update({resume:resume[r.id]??r.resume,observations:observations[r.id]??r.observations}).eq('id',r.id);if(e)throw e;setNotice('Rapport enregistré.');await load()})}
+ async function demarrer(t:Tournee,j:string){await action(async()=>{const pos=await positionGPS();const started=await api('start',{tournee_id:t.id,jour:j});const jourId=started.id||jours.find(x=>x.tournee_id===t.id&&x.jour===j)?.id;if(jourId)await api('start_gps',{jour_id:jourId,latitude:pos.latitude,longitude:pos.longitude});setNotice('Tournée démarrée. Position GPS enregistrée.');await load()})}
+ async function saveReport(r:Rapport){await action(async()=>{await api('save_report',{jour_id:r.tournee_jour_id,resume:resume[r.id]??r.resume,observations:observations[r.id]??r.observations});setNotice('Rapport enregistré.');await load()})}
  async function addEncounter(r:Rapport,t:Tournee){await action(async()=>{
   if(newPrescriber[r.id]){
-   const {error:e}=await supabase.rpc('ajouter_nouveau_prescripteur_tournee',{p_rapport_id:r.id,p_nom:rencontreNom[r.id]??'',p_centre:rencontreCentre[r.id]??'',p_specialite:specialite[r.id]??null,p_potentiel:potentiel[r.id]??null,p_secteur:profile.secteur??secteur[r.id]??null,p_contacts:telephone[r.id]??'',p_notes:rencontreNotes[r.id]??''});if(e)throw e
+   await api('add_encounter',{rapport_id:r.id,nouveau:true,nom:rencontreNom[r.id]??'',centre:rencontreCentre[r.id]??'',specialite:specialite[r.id]??null,potentiel:potentiel[r.id]??null,secteur:profile.secteur??secteur[r.id]??null,telephone:telephone[r.id]??'',notes:rencontreNotes[r.id]??''})
   }else{
    let c:Client|undefined
    if(t.avec_portefeuille){c=clients.find(x=>x.id===selectedClient[r.id]);if(!c)throw new Error('Sélectionnez un client du portefeuille.')}
    const name=c?.nom??(rencontreNom[r.id]??'').trim()
    if(!name)throw new Error('Indiquez le nom de la personne rencontrée.')
-   const {error:e}=await supabase.from('tournee_rencontres').insert({rapport_id:r.id,client_id:c?.id??null,nom:name,centre:c?.centre??(rencontreCentre[r.id]??null),specialite:c?.specialite??null,potentiel:c?.potentiel??null,telephone:telephone[r.id]??null,notes:rencontreNotes[r.id]??null,nouveau_prescripteur:false})
-   if(e)throw e
+   await api('add_encounter',{rapport_id:r.id,nouveau:false,client_id:c?.id??selectedClient[r.id]??null,nom:name,centre:c?.centre??(rencontreCentre[r.id]??null),telephone:telephone[r.id]??null,notes:rencontreNotes[r.id]??null})
   }
   setRencontreNom(v=>({...v,[r.id]:''}));setRencontreCentre(v=>({...v,[r.id]:''}));setRencontreNotes(v=>({...v,[r.id]:''}));setTelephone(v=>({...v,[r.id]:''}));setNotice('Personne ajoutée au rapport.');await load()
  })}
- async function marquerEffectuee(j:Jour){await action(async()=>{let pos:{latitude:number;longitude:number}|null=null;try{pos=await positionGPS()}catch{};if(pos){const {error:ge}=await supabase.rpc('enregistrer_cloture_tournee_gps',{p_jour_id:j.id,p_latitude:pos.latitude,p_longitude:pos.longitude});if(ge)throw ge}const {error:e}=await supabase.rpc('marquer_tournee_effectuee',{p_jour_id:j.id});if(e)throw e;setNotice('Tournée clôturée. Complétez maintenant le rapport avant sa soumission.');await load()})}
- async function validerDecouverte(id:string){await action(async()=>{const {error:e}=await supabase.rpc('valider_decouverte_tournee',{p_decouverte_id:id});if(e)throw e;setNotice('Nouveau client ajouté au portefeuille du visiteur.');await load()})}
- async function submitReport(j:Jour,r:Rapport){await action(async()=>{const {error:saveError}=await supabase.from('tournee_rapports').update({resume:resume[r.id]??r.resume,observations:observations[r.id]??r.observations}).eq('id',r.id);if(saveError)throw saveError;const {error:e}=await supabase.rpc('soumettre_rapport_tournee',{p_jour_id:j.id});if(e)throw e;setNotice('Rapport soumis. Journée clôturée.');await load()})}
+ async function marquerEffectuee(j:Jour){await action(async()=>{let pos:{latitude:number;longitude:number}|null=null;try{pos=await positionGPS()}catch{};if(pos)await api('finish_gps',{jour_id:j.id,latitude:pos.latitude,longitude:pos.longitude});await api('mark_done',{jour_id:j.id});setNotice('Tournée clôturée. Complétez maintenant le rapport avant sa soumission.');await load()})}
+ async function validerDecouverte(id:string){await action(async()=>{await api('validate_discovery',{id});setNotice('Nouveau client ajouté au portefeuille du visiteur.');await load()})}
+ async function submitReport(j:Jour,r:Rapport){await action(async()=>{await api('submit_report',{jour_id:j.id,resume:resume[r.id]??r.resume,observations:observations[r.id]??r.observations});setNotice('Rapport soumis. Journée clôturée.');await load()})}
 
  if(!profile)return null
  const selectedTour=tours.find(t=>t.id===selectedTourId)
