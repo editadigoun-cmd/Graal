@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "bcryptjs": "^2.4.3"
+    "bcryptjs": "^2.4.3",
+    "pdf-lib": "^1.17.1"
   },
   "devDependencies": {
     "wrangler": "^4.50.0"
