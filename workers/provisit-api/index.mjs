@@ -1150,7 +1150,7 @@ async function vmDashboard(request, env, origin) {
   return json({
     visitesPrevues: Number(todayRow?.visites_prevues || 0),
     visitesRealisees: Number(todayRow?.visites_realisees || 0),
-    tauxRealisation: Math.round(pct(todayRow?.visites_realisees, todayRow?.visites_prevues) * 100),
+    tauxRealisation: todayRow ? Math.round(pct(todayRow.visites_realisees, todayRow.visites_prevues) * 100) : 0,
     scoreCouverture,
     scoreMensuel: Math.round(scoreMensuel * 100) / 100,
     scoreDetail: {
