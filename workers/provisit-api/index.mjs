@@ -3512,6 +3512,68 @@ async function messagingFiles(request,env,origin){
  return json({error:"method_not_allowed"},405,origin);
 }
 
+
+async function supervisorVadApi(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(!["admin","superviseur","superviseur_obs"].includes(s.role))return json({error:"role_not_allowed"},403,origin);
+ const db=env.PROVISIT_DB,url=new URL(request.url),body=request.method==="POST"?await requestJson(request):null;
+ const vmId=String(request.method==="GET"?url.searchParams.get("vm_id")||"":body?.vm_id||"");
+ const jour=String(request.method==="GET"?url.searchParams.get("jour")||"":body?.jour||"");
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(jour))return json({error:"invalid_day"},400,origin);
+ const monthStart=jour.slice(0,7)+"-01",end=new Date(Date.UTC(Number(jour.slice(0,4)),Number(jour.slice(5,7)),1));end.setUTCMonth(end.getUTCMonth()+1);const monthEnd=end.toISOString().slice(0,10);
+ const teams=s.role==="admin"?[]:((await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(s.id).all()).results||[]).map(x=>x.equipe_id);
+ const scope=async id=>{if(s.role==="admin")return true;const p=await db.prepare("SELECT id FROM profiles WHERE id=? AND role='vm' AND actif=1 AND equipe_id IN ("+(teams.length?teams.map(()=>"?").join(","):"NULL")+")").bind(id,...teams).first();return !!p;};
+ if(request.method==="GET"){
+  const vmRows=await db.prepare("SELECT id,full_name,equipe_id FROM profiles WHERE role='vm' AND actif=1 ORDER BY full_name").all();
+  const visibleVms=(vmRows.results||[]).filter(v=>s.role==="admin"||teams.includes(v.equipe_id));
+  if(!vmId)return json({vms:visibleVms},200,origin);
+  if(!await scope(vmId))return json({error:"vm_forbidden"},403,origin);
+  const [monthly,quotas]=await Promise.all([
+   db.prepare("SELECT d.*,p.full_name AS supervisor_name FROM vad_duo_journaliers d LEFT JOIN profiles p ON p.id=d.superviseur_id WHERE d.vm_id=? AND d.jour>=? AND d.jour<? ORDER BY d.jour DESC").bind(vmId,monthStart,monthEnd).all(),
+   db.prepare("SELECT q.*,p.full_name AS supervisor_name FROM vad_duo_quotas_mensuels q LEFT JOIN profiles p ON p.id=q.superviseur_id WHERE q.vm_id=? AND q.mois=? ORDER BY q.created_at").bind(vmId,monthStart).all()
+  ]);
+  if(s.role==="admin"||s.role==="superviseur_obs")return json({vms:visibleVms,sessions:monthly.results||[],quotas:quotas.results||[],current:null,lines:[],clients:[],approvedQuota:null},200,origin);
+  const [lines,current,ownMonth,quotaRow]=await Promise.all([
+   db.prepare(`SELECT pl.id AS programme_ligne_id,pl.client_id,date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END) AS date_visite,c.nom AS client_nom,c.potentiel,pl.type_visite FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour LEFT JOIN clients c ON c.id=pl.client_id WHERE ph.vm_id=? AND date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END)=? AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE') ORDER BY pl.type_visite,pl.ordre`).bind(vmId,jour).all(),
+   db.prepare("SELECT * FROM vad_duo_journaliers WHERE superviseur_id=? AND vm_id=? AND jour=? LIMIT 1").bind(s.id,vmId,jour).first(),
+   db.prepare("SELECT * FROM vad_duo_journaliers WHERE superviseur_id=? AND vm_id=? AND jour>=? AND jour<? ORDER BY jour DESC").bind(s.id,vmId,monthStart,monthEnd).all(),
+   db.prepare("SELECT jours FROM vad_duo_quotas_mensuels WHERE superviseur_id=? AND vm_id=? AND mois=? AND statut='VALIDE' ORDER BY created_at DESC LIMIT 1").bind(s.id,vmId,monthStart).first()
+  ]);
+  const ids=[...new Set((lines.results||[]).filter(x=>x.type_visite==="MEDICAL").map(x=>x.client_id))];
+  const clients=ids.length?(await db.prepare("SELECT id,nom,centre,specialite FROM clients WHERE id IN ("+ids.map(()=>"?").join(",")+")").bind(...ids).all()).results||[]:[];
+  let parsedCurrent=current;if(current){try{parsedCurrent={...current,programme_ligne_ids:JSON.parse(current.programme_ligne_ids||"[]"),medecins_vus_ids:JSON.parse(current.medecins_vus_ids||"[]")}}catch{}}
+  const sessions=(ownMonth.results||[]).map(x=>{try{return {...x,medecins_vus_ids:JSON.parse(x.medecins_vus_ids||"[]")}}catch{return x}});
+  return json({vms:visibleVms,sessions,quotas:quotas.results||[],current:parsedCurrent,lines:lines.results||[],clients,approvedQuota:quotaRow?.jours??null},200,origin);
+ }
+ if(s.role!=="superviseur")return json({error:"role_not_allowed"},403,origin);
+ if(!vmId||!await scope(vmId))return json({error:"vm_forbidden"},403,origin);
+ const now=new Date().toISOString();
+ if(body.action==="start"){
+  const mode=body.mode==="HORS_COTONOU"?"HORS_COTONOU":"COTONOU";
+  const quota=await db.prepare("SELECT jours FROM vad_duo_quotas_mensuels WHERE superviseur_id=? AND vm_id=? AND mois=? AND statut='VALIDE' ORDER BY created_at DESC LIMIT 1").bind(s.id,vmId,monthStart).first();
+  const used=await db.prepare("SELECT COUNT(*) AS n FROM vad_duo_journaliers WHERE superviseur_id=? AND vm_id=? AND jour>=? AND jour<? AND statut IN ('PROGRAMME','TERMINE','EN_COURS')").bind(s.id,vmId,monthStart,monthEnd).first();
+  if(quota&&Number(used?.n||0)>=Number(quota.jours))return json({error:"monthly_vad_quota_reached"},409,origin);
+  const lineRows=mode==="COTONOU"?await db.prepare(`SELECT pl.id FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour WHERE ph.vm_id=? AND date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END)=? AND pl.type_visite='MEDICAL' AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE')`).bind(vmId,jour).all():{results:[]};
+  const existing=await db.prepare("SELECT id,statut FROM vad_duo_journaliers WHERE superviseur_id=? AND vm_id=? AND jour=? LIMIT 1").bind(s.id,vmId,jour).first();
+  if(existing&&existing.statut==="TERMINE")return json({error:"vad_already_completed"},409,origin);
+  const id=existing?.id||crypto.randomUUID(),linesJson=JSON.stringify((lineRows.results||[]).map(x=>x.id));
+  const values=[mode,"EN_COURS",linesJson,"[]",now,body.start_latitude??null,body.start_longitude??null,now,id];
+  if(existing)await db.prepare("UPDATE vad_duo_journaliers SET mode=?,statut=?,programme_ligne_ids=?,medecins_vus_ids=?,started_at=?,start_latitude=?,start_longitude=?,updated_at=? WHERE id=?").bind(...values).run();
+  else await db.prepare("INSERT INTO vad_duo_journaliers(id,superviseur_id,vm_id,jour,mode,statut,programme_ligne_ids,medecins_vus_ids,started_at,start_latitude,start_longitude,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,s.id,vmId,jour,mode,"EN_COURS",linesJson,"[]",now,body.start_latitude??null,body.start_longitude??null,now,now).run();
+  return json({ok:true,id},200,origin);
+ }
+ if(body.action==="finish"){
+  const id=String(body.id||"");const current=await db.prepare("SELECT id FROM vad_duo_journaliers WHERE id=? AND superviseur_id=? AND vm_id=? AND jour=? AND statut='EN_COURS'").bind(id,s.id,vmId,jour).first();
+  if(!current)return json({error:"vad_not_active"},409,origin);
+  const comments=["preparation_commentaire","argumentaire_commentaire","objections_commentaire","engagement_commentaire","posture_commentaire","presence_terrain_commentaire"];
+  if(!String(body.compte_rendu||"").trim()||comments.some(k=>!String(body[k]||"").trim()))return json({error:"vad_report_incomplete"},400,origin);
+  const ids=Array.isArray(body.medecins_vus_ids)?body.medecins_vus_ids.filter(x=>typeof x==="string"):[],now2=new Date().toISOString();
+  await db.prepare("UPDATE vad_duo_journaliers SET statut='TERMINE',ended_at=?,medecins_vus_ids=?,observations=?,compte_rendu=?,preparation_commentaire=?,argumentaire_commentaire=?,objections_commentaire=?,engagement_commentaire=?,posture_commentaire=?,presence_terrain_commentaire=?,end_latitude=?,end_longitude=?,updated_at=? WHERE id=?").bind(now2,JSON.stringify(ids),String(body.observations||"").slice(0,8000)||null,String(body.compte_rendu).slice(0,12000),...comments.map(k=>String(body[k]).slice(0,8000)),body.end_latitude??null,body.end_longitude??null,now2,id).run();
+  return json({ok:true},200,origin);
+ }
+ return json({error:"unknown_vad_action"},400,origin);
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3555,6 +3617,7 @@ export default {
     if (vmClientMatch && request.method === "POST") return saveVmClientJustification(request,env,origin || "",decodeURIComponent(vmClientMatch[1]));
     if (url.pathname === "/api/management/team-members" && ["GET","POST","PATCH"].includes(request.method)) return managementTeamMembers(request, env, origin || "");
     if (url.pathname === "/api/management/absences" && ["GET","POST","PATCH"].includes(request.method)) return managementAbsences(request, env, origin || "");
+    if (url.pathname === "/api/supervisor/vad" && ["GET","POST"].includes(request.method)) return supervisorVadApi(request,env,origin || "");
     if (url.pathname === "/api/supervisor/planning" && ["GET","POST"].includes(request.method)) return supervisorPlanningApi(request, env, origin || "");
     if (url.pathname === "/api/supervisor/visits" && request.method === "GET") return supervisorVisitsApi(request, env, origin || "", "list");
     if (url.pathname === "/api/supervisor/visits" && request.method === "POST") return supervisorVisitsApi(request, env, origin || "", "save");
