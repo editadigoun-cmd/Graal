@@ -181,15 +181,26 @@ export function usePlanning() {
       setLoading(false)
       return
     }
-    const [{ data: visitesData, error: visitesError }, { data: vmSecteursData, error: vmSecteursError }] = await Promise.all([
-      supabase.from('visites').select('client_id, jour').eq('vm_id', vmId).in('statut', ['REALISEE', 'HORS_PROGRAMME']).gte('jour', debutMois).lt('jour', finMois),
-      supabase.from('vm_secteurs').select('secteur').eq('vm_id', vmId)
-    ])
-    if (lignesError || visitesError || vmSecteursError) {
-      setError(lignesError?.message ?? visitesError?.message ?? vmSecteursError?.message ?? 'Impossible de charger les clients.')
+    let metricsApi: { visites: Array<{ client_id: string; jour: string }>; secteurs: string[] }
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous pour actualiser les indicateurs du planning.')
+      metricsApi = await provisitApi<{ visites: Array<{ client_id: string; jour: string }>; secteurs: string[] }>(
+        `/api/vm/planning/metrics?from=${debutMois}&to=${finMois}`, { token }
+      )
+    } catch (cause) {
+      const apiError = cause instanceof Error ? cause : new Error('Impossible de charger les indicateurs du planning via Provisit.')
+      setError(apiError.message)
       setLoading(false)
       return
     }
+    if (lignesError) {
+      setError(lignesError.message)
+      setLoading(false)
+      return
+    }
+    const visitesData = metricsApi.visites ?? []
+    const vmSecteursData = metricsApi.secteurs ?? []
 
     const [{ data: zoneDerogation }, { data: potentielDerogation }, { data: generalisteDerogation }] = await Promise.all([
       (supabase as any).rpc('derogation_planning_active', {
@@ -212,7 +223,7 @@ export function usePlanning() {
     // Charger le portefeuille du VM ; une dérogation de zone peut aussi ouvrir les fiches externes.
     const idsPortefeuille = new Set(portefeuilleApi.portefeuille_ids ?? [])
     const secteursAutorises = new Set<string>(
-      [prog!.secteur ?? profile?.secteur, ...(vmSecteursData ?? []).map((item) => item.secteur)]
+      [prog!.secteur ?? profile?.secteur, ...vmSecteursData]
         .filter((secteur): secteur is string => typeof secteur === 'string' && secteur.length > 0)
     )
     let clientsData: ClientRow[] = []
