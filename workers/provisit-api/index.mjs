@@ -628,7 +628,7 @@ async function saveVmVisit(request, env, origin) {
 
 
 function pdfText(value) {
-  return String(value ?? "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^\\x20-\\x7E]/g, "?");
+  return String(value ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7E]/g, "?");
 }
 async function buildDailySheetPdf({date,weekday,vmName,sector,medical,pharmacy}) {
   const pdf = await PDFDocument.create();
