@@ -81,7 +81,7 @@ export default function VadPlan() {
       try{
         const data=await provisitApi<{sessions:Session[];quotas:AdminQuota[];current:Session|null;lines:Ligne[];clients:Client[];approvedQuota:number|null}>(
           '/api/supervisor/vad?vm_id='+encodeURIComponent(vmId)+'&jour='+jour,
-          {token:authSession.access_token}
+          {token:authSession!.access_token}
         )
         if(!active)return
         if(profile?.role==='admin'||profile?.role==='superviseur_obs'){
@@ -151,7 +151,7 @@ export default function VadPlan() {
     setSaving(true);setNotice('')
     const pos=await getPosition()
     try{
-      await provisitApi('/api/supervisor/vad',{token:authSession.access_token,body:{
+      await provisitApi('/api/supervisor/vad',{token:authSession!.access_token,body:{
         action:'finish',id:session.id,vm_id:vmId,jour,
         medecins_vus_ids:mode==='COTONOU'?selection:[],
         observations,compte_rendu:compteRendu,...evaluation,
