@@ -323,17 +323,18 @@ async function requireVm(request, env) {
 }
 
 async function vmProducts(request, env, origin) {
-  const auth = await requireVm(request, env);
-  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "unauthorized" }, 401, origin);
+  if (!["vm", "superviseur"].includes(session.role)) return json({ error: "role_not_allowed" }, 403, origin);
   const profile = await env.PROVISIT_DB.prepare(
     "SELECT equipe_id, role FROM profiles WHERE id = ? AND actif = 1 LIMIT 1"
-  ).bind(auth.session.id).first();
+  ).bind(session.id).first();
   if (!profile) return json({ error: "account_unavailable" }, 403, origin);
   let teams = [];
   if (profile.role === "superviseur") {
     const result = await env.PROVISIT_DB.prepare(
       "SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id = ?"
-    ).bind(auth.session.id).all();
+    ).bind(session.id).all();
     teams = (result.results || []).map(row => row.equipe_id).filter(Boolean);
   } else if (profile.equipe_id) {
     teams = [profile.equipe_id];
