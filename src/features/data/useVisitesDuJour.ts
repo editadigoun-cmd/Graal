@@ -30,6 +30,7 @@ export function useVisitesDuJour() {
   const { session } = useAuth()
   const [lignes, setLignes] = useState<LigneStatut[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     if (!session) {
@@ -38,6 +39,7 @@ export function useVisitesDuJour() {
       return
     }
     setLoading(true)
+    setError(null)
     const day = todayBenin().format('YYYY-MM-DD')
     const cacheKey = `visites-du-jour:${day}`
 
@@ -65,6 +67,7 @@ export function useVisitesDuJour() {
       await saveOfflineSnapshot(session.user.id, cacheKey, rows)
     } catch (error) {
       console.error('Chargement des visites du jour via Provisit API impossible :', error)
+      setError(error instanceof Error ? error.message : 'Impossible de charger les visites du jour.')
       const cached = await getOfflineSnapshot<LigneStatut[]>(session.user.id, cacheKey)
       setLignes(cached?.data ?? [])
     } finally {
@@ -78,5 +81,5 @@ export function useVisitesDuJour() {
     return () => window.removeEventListener('online', load)
   }, [load])
 
-  return { lignes, loading, reload: load }
+  return { lignes, loading, error, reload: load }
 }
