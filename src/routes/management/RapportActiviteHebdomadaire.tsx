@@ -63,8 +63,6 @@ export default function RapportActiviteHebdomadaire() {
     } catch(error) {
       setNotice(error instanceof Error ? error.message : 'Enregistrement impossible.')
     }
-    setNotice(error ? error.message : 'Rapport enregistré.')
-    if (!error) { setFormOpen(false); load() }
   }
 
   return <div className="space-y-5 pb-6">
