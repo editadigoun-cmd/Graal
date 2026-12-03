@@ -322,6 +322,30 @@ async function requireVm(request, env) {
   return { session };
 }
 
+async function vmProducts(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const profile = await env.PROVISIT_DB.prepare(
+    "SELECT equipe_id, role FROM profiles WHERE id = ? AND actif = 1 LIMIT 1"
+  ).bind(auth.session.id).first();
+  if (!profile) return json({ error: "account_unavailable" }, 403, origin);
+  let teams = [];
+  if (profile.role === "superviseur") {
+    const result = await env.PROVISIT_DB.prepare(
+      "SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id = ?"
+    ).bind(auth.session.id).all();
+    teams = (result.results || []).map(row => row.equipe_id).filter(Boolean);
+  } else if (profile.equipe_id) {
+    teams = [profile.equipe_id];
+  }
+  if (!teams.length) return json({ data: [] }, 200, origin);
+  const placeholders = teams.map(() => "?").join(",");
+  const result = await env.PROVISIT_DB.prepare(
+    `SELECT * FROM produits WHERE actif = 1 AND equipe_id IN (${placeholders}) ORDER BY nom`
+  ).bind(...teams).all();
+  return json({ data: result.results || [] }, 200, origin);
+}
+
 async function vmPortfolio(request, env, origin) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -857,6 +881,7 @@ export default {
     }
 
     if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env, origin || "");
+    if (url.pathname === "/api/vm/products" && request.method === "GET") return vmProducts(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/programmes" && request.method === "POST") return createVmProgramme(request, env, origin || "");
