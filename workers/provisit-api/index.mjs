@@ -3544,7 +3544,7 @@ async function supervisorVadApi(request,env,origin){
    db.prepare("SELECT d.*,p.full_name AS supervisor_name FROM vad_duo_journaliers d LEFT JOIN profiles p ON p.id=d.superviseur_id WHERE d.vm_id=? AND d.jour>=? AND d.jour<? ORDER BY d.jour DESC").bind(vmId,monthStart,monthEnd).all(),
    db.prepare("SELECT q.*,p.full_name AS supervisor_name FROM vad_duo_quotas_mensuels q LEFT JOIN profiles p ON p.id=q.superviseur_id WHERE q.vm_id=? AND q.mois=? ORDER BY q.created_at").bind(vmId,monthStart).all()
   ]);
-  if(s.role==="admin"||s.role==="superviseur_obs")return json({vms:visibleVms,sessions:monthly.results||[],quotas:quotas.results||[],current:null,lines:[],clients:[],approvedQuota:null},200,origin);
+  if(s.role==="admin"||s.role==="superviseur_obs")return json({vms:visibleVms,sessions:(monthly.results||[]).map(x=>({...x,supervisor:{full_name:x.supervisor_name}})),quotas:(quotas.results||[]).map(x=>({...x,supervisor:{full_name:x.supervisor_name}})),current:null,lines:[],clients:[],approvedQuota:null},200,origin);
   const [lines,current,ownMonth,quotaRow]=await Promise.all([
    db.prepare(`SELECT pl.id AS programme_ligne_id,pl.client_id,date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END) AS date_visite,c.nom AS client_nom,c.potentiel,pl.type_visite FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour LEFT JOIN clients c ON c.id=pl.client_id WHERE ph.vm_id=? AND date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END)=? AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE') ORDER BY pl.type_visite,pl.ordre`).bind(vmId,jour).all(),
    db.prepare("SELECT * FROM vad_duo_journaliers WHERE superviseur_id=? AND vm_id=? AND jour=? LIMIT 1").bind(s.id,vmId,jour).first(),
@@ -3637,10 +3637,11 @@ async function managementPortfolioAssignments(request,env,origin){
  }
  if(request.method==="DELETE"&&action==="delete_client"){
   if(s.role!=="admin")return json({error:"role_not_allowed"},403,origin);
-  const id=String(body.client_id||"");if(!id)return json({error:"invalid_client"},400,origin);
+  const id=String(body.client_id||""),kind=body.kind==="superviseur"?"superviseur":"vm",value=String(body.value||"");
+  if(!id||!value)return json({error:"invalid_client"},400,origin);
   const [vms,sups]=await Promise.all([
-   db.prepare("SELECT COUNT(*) AS n FROM portefeuille WHERE client_id=?").bind(id).first(),
-   db.prepare("SELECT COUNT(*) AS n FROM portefeuille_superviseurs WHERE client_id=?").bind(id).first()
+   db.prepare("SELECT COUNT(*) AS n FROM portefeuille WHERE client_id=? AND NOT (vm_id=?)").bind(id,kind==="vm"?value:"").first(),
+   db.prepare("SELECT COUNT(*) AS n FROM portefeuille_superviseurs WHERE client_id=? AND NOT (superviseur_id=?)").bind(id,kind==="superviseur"?value:"").first()
   ]);
   if(Number(vms?.n||0)+Number(sups?.n||0)>0)return json({error:"client_still_assigned"},409,origin);
   const checks=await Promise.all([
@@ -3653,7 +3654,10 @@ async function managementPortfolioAssignments(request,env,origin){
   ]);
   const total=checks.reduce((a,x)=>a+Number(x?.n||0),0);
   if(total)return json({error:"client_has_history",counts:checks.map(x=>Number(x?.n||0))},409,origin);
-  await db.prepare("DELETE FROM clients WHERE id=?").bind(id).run();
+  await db.batch([
+   kind==="vm"?db.prepare("DELETE FROM portefeuille WHERE client_id=? AND vm_id=?").bind(id,value):db.prepare("DELETE FROM portefeuille_superviseurs WHERE client_id=? AND superviseur_id=?").bind(id,value),
+   db.prepare("DELETE FROM clients WHERE id=?").bind(id)
+  ]);
   return json({ok:true},200,origin);
  }
  return json({error:"unknown_portfolio_action"},400,origin);
