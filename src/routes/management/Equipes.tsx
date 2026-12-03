@@ -123,11 +123,11 @@ export default function ManagementEquipes() {
     finally { setRowBusy(null) }
   }
   async function supprimerDefinitivement(p: Profile) {
-    if (!window.confirm(`Supprimer définitivement le compte de ${p.full_name} ?\\n\\nCette action est irréversible.`)) return
+    if (!window.confirm(`Retirer le compte de ${p.full_name} de Provisit ?\\n\\nSon accès sera révoqué et ses historiques seront conservés.`)) return
     setRowBusy(p.id); setNotice(null)
     try {
       await mutate({action:'delete_member',id:p.id})
-      setNotice({type:'success',text:`${p.full_name} a été supprimé(e) définitivement.`})
+      setNotice({type:'success',text:`${p.full_name} a été retiré(e) des comptes actifs. Les historiques sont conservés.`})
       await load()
     } catch (error) { setNotice({type:'error',text:error instanceof Error ? error.message : 'Erreur de suppression.'}) }
     finally { setRowBusy(null) }
