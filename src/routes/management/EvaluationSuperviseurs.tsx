@@ -3,7 +3,8 @@ import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
+import { useAuth } from '@/features/auth/AuthProvider'
 import { TrajetCarte, type PointTrajet } from '@/components/ui/TrajetCarte'
 import dayjs from 'dayjs'
 
@@ -37,48 +38,46 @@ type VadSession = {
 }
 type VadClient = { id: string; nom: string; specialite: string | null; centre: string | null }
 function VadsDuMois({ mois }: { mois: string }) {
+  const { session } = useAuth()
   const [sessions, setSessions] = useState<VadSession[]>([])
   const [clients, setClients] = useState<Record<string, VadClient[]>>({})
   const [trajets, setTrajets] = useState<Record<string, PointTrajet[]>>({})
   const [loading, setLoading] = useState(true)
   useEffect(() => {
+    if (!session?.access_token) return
     let active = true
     async function load() {
       setLoading(true)
-      const debut = dayjs(mois).startOf('month').format('YYYY-MM-DD')
-      const fin = dayjs(mois).add(1, 'month').startOf('month').format('YYYY-MM-DD')
-      const { data } = await (supabase.from('vad_duo_journaliers' as any)
-        .select('*, supervisor:profiles!vad_duo_journaliers_superviseur_id_fkey(full_name), vm:profiles!vad_duo_journaliers_vm_id_fkey(full_name)')
-        .gte('jour', debut).lt('jour', fin).order('jour', { ascending: false }) as any)
-      const rows = (data ?? []) as VadSession[]
-      if (!active) return
-      setSessions(rows)
-      const ids = [...new Set(rows.flatMap(s => s.medecins_vus_ids ?? []))]
-      const { data: clientRows } = ids.length
-        ? await supabase.from('clients').select('id,nom,specialite,centre').in('id', ids)
-        : { data: [] as VadClient[] }
-      const byId = Object.fromEntries((clientRows ?? []).map((x: any) => [x.id, x]))
-      const clientMap: Record<string, VadClient[]> = {}
-      rows.forEach(s => { clientMap[s.id] = (s.medecins_vus_ids ?? []).map(id => byId[id]).filter(Boolean) })
-      const routeMap: Record<string, PointTrajet[]> = {}
-      await Promise.all(rows.map(async s => {
-        const pts: PointTrajet[] = []
-        if (s.start_latitude != null && s.start_longitude != null) pts.push({ id: s.id+'-start', lat: s.start_latitude, lng: s.start_longitude, label: 'Départ du superviseur', heure: s.started_at ? dayjs(s.started_at).format('HH:mm') : '', type: 'visite' })
-        const selectedIds = s.medecins_vus_ids ?? []
-        if (selectedIds.length) {
-          const { data: visitRows } = await (supabase.from('visites').select('id,client_id,latitude,longitude,horodatage,clients(nom,centre)').eq('vm_id',s.vm_id).eq('jour',s.jour).in('client_id',selectedIds).not('latitude','is',null).not('longitude','is',null).order('horodatage') as any)
-          ;(visitRows ?? []).forEach((v: any) => {
-            if (v.latitude != null && v.longitude != null) pts.push({ id:v.id,lat:v.latitude,lng:v.longitude,label:[v.clients?.nom,v.clients?.centre].filter(Boolean).join(' · ') || 'Client visité avec le VM',heure:v.horodatage?dayjs(v.horodatage).format('HH:mm'):'',type:'visite' })
-          })
-        }
-        if (s.end_latitude != null && s.end_longitude != null) pts.push({ id:s.id+'-end',lat:s.end_latitude,lng:s.end_longitude,label:'Fin du VAD',heure:s.ended_at?dayjs(s.ended_at).format('HH:mm'):'',type:'cloture' })
-        routeMap[s.id] = pts
-      }))
-      if (active) { setClients(clientMap); setTrajets(routeMap); setLoading(false) }
+      try {
+        const data = await provisitApi<{sessions:VadSession[];clients:VadClient[];visitRows:any[]}>(
+          '/api/management/supervisor-evaluations?month='+encodeURIComponent(dayjs(mois).startOf('month').format('YYYY-MM-DD')),
+          {token:session!.access_token}
+        )
+        if (!active) return
+        const rows = data.sessions ?? []
+        setSessions(rows)
+        const byId = Object.fromEntries((data.clients ?? []).map(x=>[x.id,x]))
+        const clientMap:Record<string,VadClient[]> = {}
+        rows.forEach(row=>{clientMap[row.id]=(row.medecins_vus_ids??[]).map(id=>byId[id]).filter(Boolean)})
+        setClients(clientMap)
+        const routeMap:Record<string,PointTrajet[]> = {}
+        rows.forEach(row=>{
+          const pts:PointTrajet[]=[]
+          if(row.start_latitude!=null&&row.start_longitude!=null)pts.push({id:row.id+'-start',lat:row.start_latitude,lng:row.start_longitude,label:'Départ du superviseur',heure:row.started_at?dayjs(row.started_at).format('HH:mm'):'',type:'visite'})
+          for(const visit of (data.visitRows??[]).filter(v=>v.vm_id===row.vm_id&&v.jour===row.jour&&(row.medecins_vus_ids??[]).includes(v.client_id))){
+            if(visit.latitude!=null&&visit.longitude!=null)pts.push({id:visit.id,lat:visit.latitude,lng:visit.longitude,label:[visit.nom,visit.centre].filter(Boolean).join(' · ')||'Client visité avec le VM',heure:visit.horodatage?dayjs(visit.horodatage).format('HH:mm'):'',type:'visite'})
+          }
+          if(row.end_latitude!=null&&row.end_longitude!=null)pts.push({id:row.id+'-end',lat:row.end_latitude,lng:row.end_longitude,label:'Fin du VAD',heure:row.ended_at?dayjs(row.ended_at).format('HH:mm'):'',type:'cloture'})
+          routeMap[row.id]=pts
+        })
+        setTrajets(routeMap)
+      } catch(error) {
+        console.error(error)
+      } finally { if(active)setLoading(false) }
     }
     void load()
-    return () => { active = false }
-  }, [mois])
+    return()=>{active=false}
+  },[mois,session?.access_token])
   return <Card className="space-y-4">
     <div><p className="text-sm font-bold text-ink-800">VAD effectuées · {dayjs(mois).format('MMMM YYYY')}</p><p className="text-xs text-ink-400 mt-1">Historique réel des journées VAD, médecins accompagnés, itinéraire GPS et observations.</p></div>
     {loading ? <Skeleton className="h-40" /> : sessions.length === 0 ? <p className="py-6 text-center text-sm text-ink-400">Aucun VAD terminé ou enregistré pour ce mois.</p> : sessions.map(s => <div key={s.id} className="rounded-2xl border border-ink-100 p-4 space-y-3">
@@ -91,6 +90,7 @@ function VadsDuMois({ mois }: { mois: string }) {
 }
 
 export default function EvaluationSuperviseurs() {
+  const {session}=useAuth()
   const [rows, setRows] = useState<Evaluation[]>([])
   const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState<Evaluation | null>(null)
@@ -101,13 +101,17 @@ export default function EvaluationSuperviseurs() {
   const [saving, setSaving] = useState(false)
 
   async function load() {
+    if(!session?.access_token)return
     setLoading(true)
-    const { data } = await (supabase.from('v_evaluation_superviseurs_mensuelle' as never) as any).select('*').order('full_name')
-    setRows((data ?? []) as Evaluation[])
-    setLoading(false)
+    try {
+      const data=await provisitApi<{evaluations:Evaluation[]}>('/api/management/supervisor-evaluations',{token:session.access_token})
+      setRows(data.evaluations??[])
+    } catch(error) {
+      console.error(error);setRows([])
+    } finally {setLoading(false)}
   }
 
-  useEffect(() => { load() }, [])
+  useEffect(() => { void load() }, [session?.access_token])
 
   function openEvaluation(row: Evaluation) {
     setSelected(row)
@@ -118,21 +122,18 @@ export default function EvaluationSuperviseurs() {
   }
 
   async function save() {
-    if (!selected) return
+    if(!selected||!session?.access_token)return
     setSaving(true)
-    const mois = selected.mois
-    await (supabase.from('evaluations_superviseurs_mensuelles' as never) as any).upsert({
-      superviseur_id: selected.superviseur_id,
-      mois,
-      staffs_realises: staffs,
-      rapport_mensuel_score: rapportScore,
-      appreciation: appreciation || null,
-      recommandations: recommendations || null,
-      updated_at: new Date().toISOString()
-    }, { onConflict: 'superviseur_id,mois' })
-    setSaving(false)
-    setSelected(null)
-    load()
+    try {
+      await provisitApi('/api/management/supervisor-evaluations',{token:session.access_token,body:{
+        superviseur_id:selected.superviseur_id,mois:selected.mois,staffs_realises:staffs,
+        rapport_mensuel_score:rapportScore,appreciation,recommandations
+      }})
+      setSelected(null)
+      await load()
+    } catch(error) {
+      console.error(error)
+    } finally {setSaving(false)}
   }
 
   if (loading) return <div className="space-y-3"><Skeleton className="h-32" /><Skeleton className="h-64" /></div>
