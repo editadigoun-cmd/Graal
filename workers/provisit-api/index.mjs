@@ -3482,7 +3482,7 @@ async function managementSalesWeekly(request,env,origin){
   db.prepare("SELECT id,nom FROM grossistes ORDER BY nom").all()
  ]);
  if(!lab)return json({labs:labs.results||[],grossistes:grossistes.results||[],products:[],sales:[],stockRows:[],monthlySnapshots:[],goals:[]},200,origin);
- const products=(await db.prepare("SELECT pp.produit_id AS id,p.nom,pp.pght FROM produits_pilotage pp JOIN produits p ON p.id=pp.produit_id WHERE pp.laboratoire_id=? ORDER BY p.nom").bind(lab).all()).results||[];
+ const products=(await (lab==="all" ? db.prepare("SELECT pp.produit_id AS id,p.nom,MAX(pp.pght) AS pght FROM produits_pilotage pp JOIN produits p ON p.id=pp.produit_id GROUP BY pp.produit_id,p.nom ORDER BY p.nom").all() : db.prepare("SELECT pp.produit_id AS id,p.nom,pp.pght FROM produits_pilotage pp JOIN produits p ON p.id=pp.produit_id WHERE pp.laboratoire_id=? ORDER BY p.nom").bind(lab).all())).results||[];
  if(!products.length)return json({labs:labs.results||[],grossistes:grossistes.results||[],products:[],sales:[],stockRows:[],monthlySnapshots:[],goals:[]},200,origin);
  if(!fromMonth||!toMonth)return json({labs:labs.results||[],grossistes:grossistes.results||[],products,sales:[],stockRows:[],monthlySnapshots:[],goals:[]},200,origin);
  const start=fromMonth+"-01",endExclusive=new Date(Date.UTC(Number(toMonth.slice(0,4)),Number(toMonth.slice(5,7)),1)).toISOString().slice(0,10);
