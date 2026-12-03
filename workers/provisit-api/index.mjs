@@ -2435,7 +2435,7 @@ async function notifyUpcomingBirthdays(env){
   const today=new Date(Date.UTC(Number(val("year")),Number(val("month"))-1,Number(val("day"))));
   const target=new Date(today);target.setUTCDate(target.getUTCDate()+2);
   const mmdd=target.toISOString().slice(5,10),year=Number(val("year")),todayIso=today.toISOString().slice(0,10);
-  const rows=(await db.prepare("SELECT id,profile_id,nom,date_anniversaire FROM anniversaires_collaborateurs WHERE substr(date_anniversaire,6,5)=?").bind(mmdd).all()).results||[];
+  const rows=(await db.prepare("SELECT id,profile_id,nom,date_anniversaire,photo_url FROM anniversaires_collaborateurs WHERE substr(date_anniversaire,6,5)=?").bind(mmdd).all()).results||[];
   for(const b of rows){
     const recipients=new Set((await db.prepare("SELECT id FROM profiles WHERE role='admin' AND actif=1").all()).results.map(x=>x.id));
     if(b.profile_id){
