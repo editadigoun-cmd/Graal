@@ -2133,7 +2133,7 @@ export default {
     if (url.pathname === "/api/management/absences" && ["GET","POST","PATCH"].includes(request.method)) return managementAbsences(request, env, origin || "");
     if (url.pathname === "/api/supervisor/visits" && request.method === "GET") return supervisorVisitsApi(request, env, origin || "", "list");
     if (url.pathname === "/api/supervisor/visits" && request.method === "POST") return supervisorVisitsApi(request, env, origin || "", "save");
-    const supervisorLineMatch = url.pathname.match(/^\\/api\\/supervisor\\/visits\\/([^/]+)$/);
+    const supervisorLineMatch = url.pathname.match(/^\/api\/supervisor\/visits\/([^/]+)$/);
     if (supervisorLineMatch && request.method === "GET") return supervisorVisitsApi(request, env, origin || "", "detail", decodeURIComponent(supervisorLineMatch[1]));
     if (url.pathname === "/api/management/daily-reports" && request.method === "GET") return managementDailyReports(request, env, origin || "");
     if (url.pathname === "/api/management/duo-reports" && ["GET","POST"].includes(request.method)) return managementDuoReports(request, env, origin || "");
