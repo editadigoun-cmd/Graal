@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatCard } from '@/components/ui/StatCard'
 import { IconPlus, IconMapPin, IconUsers, IconSearch, IconX } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import type { Database } from '@/types/database'
 
 type Zone = Database['public']['Tables']['zones']['Row']
@@ -24,15 +24,16 @@ export default function ManagementZones() {
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
   async function load() {
-    const [{ data: zo }, { data: pr }, { data: eq }] = await Promise.all([
-      supabase.from('zones').select('*').order('nom'),
-      supabase.from('profiles').select('*').eq('role', 'vm').order('full_name'),
-      supabase.from('equipes').select('*').order('nom')
-    ])
-    setZones(zo ?? [])
-    setProfiles(pr ?? [])
-    setEquipes(eq ?? [])
-    setLoading(false)
+    const token = localStorage.getItem('provisit_access_token')
+    if (!token) { setNotice({ type: 'error', text: 'Session Provisit introuvable. Reconnectez-vous.' }); setLoading(false); return }
+    try {
+      const data = await provisitApi<{ zones: Zone[]; profiles: Profile[]; equipes: Equipe[] }>('/api/management/zones', { token })
+      setZones(data.zones ?? [])
+      setProfiles(data.profiles ?? [])
+      setEquipes(data.equipes ?? [])
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Chargement des zones impossible.' })
+    } finally { setLoading(false) }
   }
 
   useEffect(() => { load() }, [])
@@ -43,23 +44,29 @@ export default function ManagementZones() {
     if (!nom) return
     setAjoutBusy(true)
     setNotice(null)
-    const { error } = await supabase.from('zones').insert({ nom })
-    setAjoutBusy(false)
-    if (error) setNotice({ type: 'error', text: error.message })
-    else {
+    const token = localStorage.getItem('provisit_access_token')
+    try {
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous.')
+      await provisitApi('/api/management/zones', { token, body: { action: 'create', nom } })
       setNouvelleZone('')
       setNotice({ type: 'success', text: `La zone « ${nom} » a été créée.` })
-      load()
-    }
+      await load()
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Création de la zone impossible.' })
+    } finally { setAjoutBusy(false) }
   }
 
   async function changerZone(profileId: string, zoneId: string) {
     setRowBusy(profileId)
     setNotice(null)
-    const { error } = await supabase.from('profiles').update({ zone_id: zoneId || null }).eq('id', profileId)
-    setRowBusy(null)
-    if (error) setNotice({ type: 'error', text: error.message })
-    else load()
+    const token = localStorage.getItem('provisit_access_token')
+    try {
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous.')
+      await provisitApi('/api/management/zones', { token, body: { action: 'assign', profile_id: profileId, zone_id: zoneId || null } })
+      await load()
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Affectation impossible.' })
+    } finally { setRowBusy(null) }
   }
 
   async function supprimerZone(zone: Zone) {
@@ -71,13 +78,15 @@ export default function ManagementZones() {
     if (!window.confirm(`Supprimer la zone « ${zone.nom} » ?`)) return
     setRowBusy(zone.id)
     setNotice(null)
-    const { error } = await supabase.from('zones').delete().eq('id', zone.id)
-    setRowBusy(null)
-    if (error) setNotice({ type: 'error', text: error.message })
-    else {
+    const token = localStorage.getItem('provisit_access_token')
+    try {
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous.')
+      await provisitApi('/api/management/zones', { token, body: { action: 'delete', zone_id: zone.id } })
       setNotice({ type: 'success', text: `La zone « ${zone.nom} » a été supprimée.` })
-      load()
-    }
+      await load()
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Suppression impossible.' })
+    } finally { setRowBusy(null) }
   }
 
   const equipeNomById = useMemo(() => Object.fromEntries(equipes.map((e) => [e.id, e.nom])), [equipes])
