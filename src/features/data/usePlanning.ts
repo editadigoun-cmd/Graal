@@ -85,20 +85,22 @@ export function usePlanning() {
     // supplémentaire est encore actif sur le programme de cette semaine, le VM
     // doit rester sur ce programme jusqu'à l'expiration du délai ou sa validation.
     // Lire les deux semaines en parallèle : on évite deux allers-retours réseau successifs.
-    const [
-      { data: programmeActuel, error: erreurProgrammeActuel },
-      { data: programmeSuivant, error: erreurProgrammeSuivant }
-    ] = await Promise.all([
-      supabase.from('programmes_hebdomadaires').select('*')
-        .eq('vm_id', vmId).eq('semaine_debut', semaineActuelle).maybeSingle(),
-      supabase.from('programmes_hebdomadaires').select('*')
-        .eq('vm_id', vmId).eq('semaine_debut', semaineSuivante).maybeSingle()
-    ])
-    if (erreurProgrammeActuel || erreurProgrammeSuivant) {
-      setError(erreurProgrammeActuel?.message ?? erreurProgrammeSuivant?.message ?? 'Impossible de charger le programme.')
+    let programmesData: Programme[]
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous pour actualiser les programmes.')
+      const result = await provisitApi<{ data: Programme[] }>(
+        `/api/vm/programmes?weeks=${semaineActuelle},${semaineSuivante}`, { token }
+      )
+      programmesData = result.data ?? []
+    } catch (cause) {
+      const apiError = cause instanceof Error ? cause : new Error('Impossible de charger les programmes via Provisit.')
+      setError(apiError.message)
       setLoading(false)
       return
     }
+    const programmeActuel = programmesData.find((item) => item.semaine_debut === semaineActuelle) ?? null
+    const programmeSuivant = programmesData.find((item) => item.semaine_debut === semaineSuivante) ?? null
     const statutTermine = programmeActuel?.statut === 'VALIDE' || programmeActuel?.statut === 'VERROUILLE'
     const delaiActif = !!programmeActuel?.delai_supplementaire_jusqu_a &&
       new Date(programmeActuel.delai_supplementaire_jusqu_a).getTime() > Date.now()
