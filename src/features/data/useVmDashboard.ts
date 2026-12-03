@@ -35,7 +35,7 @@ export function useVmDashboard(): VmDashboardData {
     let active = true
     async function load() {
       try {
-        const result = await provisitApi<Omit<VmDashboardData, 'loading'>>('/api/vm/dashboard', { token })
+        const result = await provisitApi<Omit<VmDashboardData, 'loading'>>('/api/vm/dashboard', { token: token! })
         if (active) setData({
           ...EMPTY_DATA,
           ...result,
