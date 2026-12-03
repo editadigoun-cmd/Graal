@@ -1,12 +1,12 @@
 import { useEffect } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { PushNotifications } from '@capacitor/push-notifications'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 
 /**
  * Enregistre l'appareil Android auprès de Firebase Cloud Messaging et rattache
- * son token au compte Supabase actuellement connecté.
+ * son token au compte Provisit via l’API Cloudflare.
  */
 export function PushRegistration() {
   const { session, profile } = useAuth()
@@ -21,11 +21,13 @@ export function PushRegistration() {
       try {
         const registrationListener = await PushNotifications.addListener('registration', async ({ value }) => {
           if (!active || !value) return
-          const { error } = await supabase.from('push_devices').upsert(
-            { profile_id: session.user.id, token: value, platform: 'android', updated_at: new Date().toISOString() },
-            { onConflict: 'token' }
-          )
-          if (error) console.error('[Provisit] Enregistrement du token push impossible:', error.message)
+          try {
+            const token = localStorage.getItem('provisit_access_token')
+            if (!token) return
+            await provisitApi('/api/push/devices', { token, method: 'POST', body: { token: value } })
+          } catch (error) {
+            console.error('[Provisit] Enregistrement du token push impossible:', error)
+          }
         })
         listeners.push(registrationListener)
 
