@@ -2154,6 +2154,84 @@ async function supervisorPlanningApi(request, env, origin) {
 
 
 
+
+async function managementVad(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  if (!["admin", "superviseur", "superviseur_obs"].includes(session.role)) return json({ error: "role_not_allowed" }, 403, origin);
+  const db = env.PROVISIT_DB;
+  const isAdmin = session.role === "admin";
+  const isObserver = session.role === "superviseur_obs";
+  const url = new URL(request.url);
+  const body = request.method === "POST" ? await requestJson(request) : null;
+  const month = request.method === "GET" ? url.searchParams.get("month") : body?.mois;
+  if (typeof month !== "string" || !/^\\d{4}-\\d{2}-\\d{2}$/.test(month)) return json({ error: "invalid_month" }, 400, origin);
+  const start = month.slice(0, 7) + "-01";
+  const endDate = new Date(Date.UTC(Number(start.slice(0,4)), Number(start.slice(5,7)), 1));
+  const end = endDate.toISOString().slice(0,10);
+  const teams = await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all();
+  const teamIds = (teams.results || []).map(x => x.equipe_id);
+  if (!isAdmin && !teamIds.length) return json({ vms: [], quotas: [], currentRows: [], sessions: [], deadline: null }, 200, origin);
+  const scopeSql = isAdmin ? "" : " AND p.equipe_id IN (" + teamIds.map(() => "?").join(",") + ")";
+  const scopeArgs = isAdmin ? [] : teamIds;
+  if (request.method === "GET") {
+    const [vms, quotas, sessions, currentRows, deadline] = await Promise.all([
+      db.prepare("SELECT p.id,p.full_name,p.equipe_id FROM profiles p WHERE p.role='vm' AND p.actif=1" + scopeSql + " ORDER BY p.full_name").bind(...scopeArgs).all(),
+      db.prepare(`SELECT q.*,s.full_name AS superviseur_nom,v.full_name AS vm_nom FROM vad_duo_quotas_mensuels q LEFT JOIN profiles s ON s.id=q.superviseur_id LEFT JOIN profiles v ON v.id=q.vm_id WHERE q.mois=? ${isAdmin || isObserver ? "" : "AND q.superviseur_id=?"} ORDER BY q.created_at`).bind(...(isAdmin || isObserver ? [start] : [start, session.id])).all(),
+      (isAdmin || isObserver) ? db.prepare("SELECT d.*,s.full_name AS superviseur_nom,v.full_name AS vm_nom FROM vad_duo_journaliers d LEFT JOIN profiles s ON s.id=d.superviseur_id LEFT JOIN profiles v ON v.id=d.vm_id WHERE d.jour>=? AND d.jour<? ORDER BY d.jour DESC").bind(start,end).all() : Promise.resolve({results:[]}),
+      (isAdmin || isObserver) ? db.prepare(`SELECT q.*,s.full_name AS superviseur_nom,v.full_name AS vm_nom FROM vad_duo_quotas_mensuels q LEFT JOIN profiles s ON s.id=q.superviseur_id LEFT JOIN profiles v ON v.id=q.vm_id WHERE q.mois=? ORDER BY q.created_at`).bind(start).all() : Promise.resolve({results:[]}),
+      session.role === "superviseur" ? db.prepare("SELECT nouvelle_limite FROM delais_supplementaires_mensuels WHERE type_plan='VAD' AND superviseur_id=? AND mois=? LIMIT 1").bind(session.id,start).first() : Promise.resolve(null)
+    ]);
+    const visibleVmIds = new Set((vms.results || []).map(v => v.id));
+    const filteredQuotas = (quotas.results || []).filter(q => visibleVmIds.has(q.vm_id) && (isAdmin || isObserver || q.superviseur_id === session.id));
+    const filteredCurrent = (currentRows.results || []).filter(q => visibleVmIds.has(q.vm_id));
+    return json({ vms: vms.results || [], quotas: filteredQuotas, currentRows: filteredCurrent, sessions: (sessions.results || []).filter(s => visibleVmIds.has(s.vm_id)), deadline: deadline?.nouvelle_limite || null }, 200, origin);
+  }
+  if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405, origin);
+  const action = body?.action;
+  const now = new Date().toISOString();
+  if (action === "submit") {
+    if (session.role !== "superviseur") return json({ error: "role_not_allowed" }, 403, origin);
+    const items = Array.isArray(body?.items) ? body.items : [];
+    if (!items.length || items.length > 200) return json({ error: "invalid_items" }, 400, origin);
+    const deadline = await db.prepare("SELECT nouvelle_limite FROM delais_supplementaires_mensuels WHERE type_plan='VAD' AND superviseur_id=? AND mois=? LIMIT 1").bind(session.id,start).first();
+    const normalDeadline = new Date(Date.UTC(Number(start.slice(0,4)),Number(start.slice(5,7))-1,25,20,0,0));
+    const effectiveDeadline = deadline?.nouvelle_limite ? new Date(deadline.nouvelle_limite) : normalDeadline;
+    const late = Date.now() > effectiveDeadline.getTime();
+    const statements = [];
+    for (const item of items) {
+      const vmId = typeof item?.vm_id === "string" ? item.vm_id : "";
+      const days = Number(item?.jours);
+      if (!vmId || !Number.isInteger(days) || days < 0 || days > 31) return json({ error: "invalid_quota" }, 400, origin);
+      const vm = await db.prepare("SELECT id FROM profiles WHERE id=? AND role='vm' AND actif=1 AND equipe_id IN (" + teamIds.map(() => "?").join(",") + ")").bind(vmId,...teamIds).first();
+      if (!vm) return json({ error: "vm_out_of_scope" }, 403, origin);
+      const existing = await db.prepare("SELECT id,statut FROM vad_duo_quotas_mensuels WHERE superviseur_id=? AND vm_id=? AND mois=? ORDER BY created_at DESC LIMIT 1").bind(session.id,vmId,start).first();
+      if (existing && !["BROUILLON","REFUSE"].includes(existing.statut)) continue;
+      if (late && existing?.statut !== "REFUSE") continue;
+      if (existing) {
+        statements.push(db.prepare("UPDATE vad_duo_quotas_mensuels SET jours=?,statut='SOUMIS',commentaire_superviseur=?,commentaire_admin=NULL,valide_par=NULL,valide_le=NULL,soumis_le=?,updated_at=? WHERE id=?").bind(days,typeof body.commentaire==="string"?body.commentaire.slice(0,2000):null,now,now,existing.id));
+      } else {
+        const id = crypto.randomUUID();
+        statements.push(db.prepare("INSERT INTO vad_duo_quotas_mensuels(id,superviseur_id,vm_id,mois,jours,statut,commentaire_superviseur,commentaire_admin,soumis_le,valide_par,valide_le,created_at,updated_at) VALUES(?,?,?,?,?,'SOUMIS',?,NULL,?,NULL,NULL,?,?)").bind(id,session.id,vmId,start,days,typeof body.commentaire==="string"?body.commentaire.slice(0,2000):null,now,now,now));
+      }
+    }
+    if (!statements.length) return json({ error: "nothing_to_submit", message: "Aucune proposition admissible à soumettre. Vérifiez les délais et les statuts." }, 409, origin);
+    await db.batch(statements);
+    return json({ ok: true, submitted: statements.length }, 200, origin);
+  }
+  if (action === "decision") {
+    if (!isAdmin) return json({ error: "role_not_allowed" }, 403, origin);
+    const id = typeof body?.id === "string" ? body.id : "";
+    const status = body?.statut;
+    const reason = typeof body?.commentaire_admin === "string" ? body.commentaire_admin.trim().slice(0,2000) : "";
+    if (!id || !["VALIDE","REFUSE"].includes(status) || (status === "REFUSE" && !reason)) return json({ error: "invalid_decision" }, 400, origin);
+    const result = await db.prepare("UPDATE vad_duo_quotas_mensuels SET statut=?,commentaire_admin=?,valide_par=?,valide_le=?,updated_at=? WHERE id=? AND statut='SOUMIS'").bind(status,status==="REFUSE"?reason:null,session.id,now,now,id).run();
+    if (!result.meta?.changes) return json({ error: "quota_not_pending" }, 409, origin);
+    return json({ ok: true }, 200, origin);
+  }
+  return json({ error: "unknown_action" }, 400, origin);
+}
+
 async function managementProgrammes(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({error:"session_invalid"},401,origin);
@@ -2596,6 +2674,7 @@ export default {
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
     if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
+    if (url.pathname === "/api/management/vad" && ["GET","POST"].includes(request.method)) return managementVad(request, env, origin || "");
     if (url.pathname === "/api/management/programmes" && request.method === "GET") return managementProgrammes(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/overview" && request.method === "GET") return managementDashboardOverview(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/metrics" && request.method === "GET") return managementDashboardMetrics(request, env, origin || "");
