@@ -2098,6 +2098,33 @@ async function supervisorPlanningApi(request, env, origin) {
   }
 }
 
+
+async function managementActivity(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({error:"session_invalid"},401,origin);
+  if (!["admin","superviseur","superviseur_obs"].includes(session.role)) return json({error:"role_not_allowed"},403,origin);
+  const db=env.PROVISIT_DB;
+  try {
+    let rows=[];
+    if(session.role==="admin") {
+      rows=(await db.prepare("SELECT id,actor_id,actor_name,action,entity_type,entity_label,created_at FROM activity_log ORDER BY created_at DESC LIMIT 500").all()).results||[];
+    } else {
+      const teams=await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all();
+      const teamIds=(teams.results||[]).map(x=>x.equipe_id).filter(Boolean);
+      if(teamIds.length) {
+        const marks=teamIds.map(()=>"?").join(",");
+        rows=(await db.prepare(
+          "SELECT a.id,a.actor_id,a.actor_name,a.action,a.entity_type,a.entity_label,a.created_at FROM activity_log a JOIN profiles p ON p.id=a.actor_id WHERE p.role='vm' AND p.equipe_id IN ("+marks+") ORDER BY a.created_at DESC LIMIT 500"
+        ).bind(...teamIds).all()).results||[];
+      }
+    }
+    return json({data:rows},200,origin);
+  } catch(error) {
+    console.error("MANAGEMENT_ACTIVITY_ERROR",error);
+    return json({error:"activity_unavailable"},500,origin);
+  }
+}
+
 async function managementDashboardProgress(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
@@ -2293,6 +2320,7 @@ export default {
     if (url.pathname === "/api/push/devices" && ["GET", "POST", "DELETE"].includes(request.method)) return pushDevice(request, env, origin || "");
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
+    if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/overview" && request.method === "GET") return managementDashboardOverview(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/metrics" && request.method === "GET") return managementDashboardMetrics(request, env, origin || "");
     if (url.pathname === "/api/management/evaluations/monthly" && request.method === "GET") return managementMonthlyEvaluations(request, env, origin || "");
