@@ -2692,21 +2692,17 @@ async function managementSettings(request,env,origin){
     const vmId=String(body.vm_id||""),quotas=Array.isArray(body.quotas)?body.quotas:[],weights=Array.isArray(body.poids)?body.poids:[];
     const vm=await db.prepare("SELECT id FROM profiles WHERE id=? AND role='vm' AND actif=1 LIMIT 1").bind(vmId).first();
     if(!vm||quotas.length>40||weights.length>40)return json({error:"invalid_vm_overrides"},400,origin);
+    const cleanQuotas=quotas.map(row=>({cible:row?.cible,libelle:row?.libelle,quota:Number(row?.quota_hebdomadaire),ordre:Number(row?.ordre)||0}));
+    const cleanWeights=weights.map(row=>({specialite:row?.specialite,poids:Number(row?.poids)}));
+    if(cleanQuotas.some(row=>typeof row.cible!=="string"||typeof row.libelle!=="string"||!Number.isFinite(row.quota)||row.quota<0||row.quota>1000||!Number.isFinite(row.ordre))||
+       cleanWeights.some(row=>typeof row.specialite!=="string"||!Number.isFinite(row.poids)||row.poids<0||row.poids>100))return json({error:"invalid_vm_override_values"},400,origin);
     await db.batch([
       db.prepare("DELETE FROM vm_quotas_cibles WHERE vm_id=?").bind(vmId),
       db.prepare("DELETE FROM vm_poids_specialite_visite WHERE vm_id=?").bind(vmId)
     ]);
-    for(const row of quotas){
-      const quota=Number(row.quota_hebdomadaire);
-      if(typeof row.cible!=="string"||typeof row.libelle!=="string"||!Number.isFinite(quota)||quota<0||quota>1000)return json({error:"invalid_vm_quota"},400,origin);
-      await db.prepare("INSERT INTO vm_quotas_cibles(vm_id,cible,libelle,quota_hebdomadaire,ordre) VALUES(?,?,?,?,?)").bind(vmId,row.cible,row.libelle,quota,Number(row.ordre)||0).run();
-    }
-    for(const row of weights){
-      const weight=Number(row.poids);
-      if(typeof row.specialite!=="string"||!Number.isFinite(weight)||weight<0||weight>100)return json({error:"invalid_vm_specialty_weight"},400,origin);
-      await db.prepare("INSERT INTO vm_poids_specialite_visite(vm_id,specialite,poids) VALUES(?,?,?)").bind(vmId,row.specialite,weight).run();
-    }
-    return json({ok:true,quotas:quotas.length,poids:weights.length},200,origin);
+    for(const row of cleanQuotas)await db.prepare("INSERT INTO vm_quotas_cibles(vm_id,cible,libelle,quota_hebdomadaire,ordre) VALUES(?,?,?,?,?)").bind(vmId,row.cible,row.libelle,row.quota,row.ordre).run();
+    for(const row of cleanWeights)await db.prepare("INSERT INTO vm_poids_specialite_visite(vm_id,specialite,poids) VALUES(?,?,?)").bind(vmId,row.specialite,row.poids).run();
+    return json({ok:true,quotas:cleanQuotas.length,poids:cleanWeights.length},200,origin);
   }
   if(action==="reset_vm_overrides"){
     const vmId=String(body.vm_id||"");
