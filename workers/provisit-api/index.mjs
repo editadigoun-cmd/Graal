@@ -2655,6 +2655,8 @@ async function managementProducts(request,env,origin){
   if(action==="save"){
     const nom=typeof body.nom==="string"?body.nom.trim():"",equipeId=String(body.equipe_id||""),id=typeof body.id==="string"?body.id:"";
     if(!nom||nom.length>160||!equipeId)return json({error:"invalid_product_payload"},400,origin);
+    const team=await db.prepare("SELECT id FROM equipes WHERE id=? LIMIT 1").bind(equipeId).first();
+    if(!team)return json({error:"team_not_found"},404,origin);
     const duplicate=await db.prepare("SELECT id FROM produits WHERE equipe_id=? AND lower(nom)=lower(?) AND id<>? LIMIT 1").bind(equipeId,nom,id).first();
     if(duplicate)return json({error:"product_already_exists"},409,origin);
     if(id){
@@ -2675,6 +2677,8 @@ async function managementProducts(request,env,origin){
   if(action==="import"){
     const equipeId=String(body.equipe_id||""),names=Array.isArray(body.noms)?body.noms:[];
     if(!equipeId||!names.length||names.length>500)return json({error:"invalid_product_import"},400,origin);
+    const team=await db.prepare("SELECT id FROM equipes WHERE id=? LIMIT 1").bind(equipeId).first();
+    if(!team)return json({error:"team_not_found"},404,origin);
     const clean=[...new Set(names.filter(n=>typeof n==="string").map(n=>n.trim()).filter(n=>n&&n.length<=160))];
     let inserted=0,ignored=names.length-clean.length;
     for(const nom of clean){
