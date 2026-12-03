@@ -8,6 +8,7 @@ import { IconChevronLeft, IconCheck, IconMapPin, IconClock, IconAlert } from '@/
 import { useAuth } from '@/features/auth/AuthProvider'
 import { useGeolocation } from '@/hooks/useGeolocation'
 import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { nowBenin, todayBenin, isoWeekMonday } from '@/lib/time'
 import { enqueueVisite } from '@/lib/offlineQueue'
 import { getOfflineSnapshot, saveOfflineSnapshot } from '@/lib/offlineCache'
@@ -60,18 +61,20 @@ function ProgrammeForm({ ligneId }: { ligneId: string }) {
         if (active) { setLigne(cached?.data ?? null); setLoading(false) }
         return
       }
-      const { data, error } = await supabase.from('programme_lignes').select('*, clients(*)').eq('id', ligneId).single()
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session expirée. Reconnectez-vous.')
+      const result = await provisitApi<{ data: Ligne }>(`/api/vm/line/${encodeURIComponent(ligneId)}`, { token })
       if (!active) return
-      if (data) {
-        setLigne(data as Ligne)
-        await saveOfflineSnapshot(session.user.id, key, data as Ligne)
-      } else if (error) {
-        const cached = await getOfflineSnapshot<Ligne>(session.user.id, key)
-        if (active) setLigne(cached?.data ?? null)
-      }
+      setLigne(result.data)
+      await saveOfflineSnapshot(session.user.id, key, result.data)
       if (active) setLoading(false)
     }
-    void load()
+    void load().catch(async (loadError) => {
+      console.error('Chargement de la fiche via Provisit API impossible :', loadError)
+      if (!active || !session) return
+      const cached = await getOfflineSnapshot<Ligne>(session.user.id, `programme-ligne:${ligneId}`)
+      if (active) { setLigne(cached?.data ?? null); setLoading(false) }
+    })
     window.addEventListener('online', load)
     return () => { active = false; window.removeEventListener('online', load) }
   }, [ligneId, session])
