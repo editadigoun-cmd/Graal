@@ -1,5 +1,3 @@
-import { useAuth } from '@/features/auth/AuthProvider'
-
 const API_URL = (import.meta.env.VITE_PROVISIT_API_URL as string | undefined)?.replace(/\/$/, '') ||
   'https://provisit-api.ccds22431.workers.dev'
 
@@ -23,9 +21,4 @@ export async function provisitApi<T = any>(path: string, options: {
     throw new Error(message)
   }
   return data as T
-}
-
-export function useProvisitApiToken() {
-  const { session } = useAuth()
-  return session?.access_token ?? ''
 }
