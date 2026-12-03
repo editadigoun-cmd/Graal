@@ -33,7 +33,10 @@ function allowedOrigin(request, env) {
   // Keep the configurable web allow-list and explicitly permit the native shell origin.
   const allowed = [...new Set([
     ...String(env.APP_ORIGINS || "").split(",").map(v => v.trim()).filter(Boolean),
-    "https://localhost"
+    "https://localhost",
+    "http://localhost",
+    "capacitor://localhost",
+    "ionic://localhost"
   ])];
   return !origin ? "" : (allowed.includes(origin) ? origin : null);
 }
