@@ -15,6 +15,15 @@ import { todayBenin, isoWeekMonday } from '@/lib/time'
 
 type Motif = { id: string; libelle: string; ordre: number; actif: boolean }
 
+const MOTIFS_SECOURS: Motif[] = [
+  { id: '82edec9d-6c9a-4ea4-bfd7-159eca846095', libelle: 'Absent / fermé', ordre: 1, actif: true },
+  { id: '85282ce7-f87c-4c11-aa78-447d1951158c', libelle: 'Reporté à la demande du client', ordre: 2, actif: true },
+  { id: '242b2f87-9d32-4bf6-a961-28c6874aecf6', libelle: 'Client indisponible', ordre: 3, actif: true },
+  { id: 'f335eaf0-ed56-46ab-b209-23a03a013877', libelle: 'Problème de transport', ordre: 4, actif: true },
+  { id: '73950bc3-bcb6-4ef0-9677-219222fe1d5d', libelle: 'Urgence secteur', ordre: 5, actif: true },
+  { id: '7c112ca0-570a-4041-908e-e211147b9a8d', libelle: 'Autre', ordre: 6, actif: true },
+]
+
 export default function Cloture() {
   const navigate = useNavigate()
   const { session } = useAuth()
@@ -23,7 +32,7 @@ export default function Cloture() {
   const geo = useGeolocation()
   const { lignes, loading } = useVisitesDuJour()
   const { hasPending } = useOfflineClotureSync()
-  const [motifs, setMotifs] = useState<Motif[]>([])
+  const [motifs, setMotifs] = useState<Motif[]>(MOTIFS_SECOURS)
   const [motifChoisi, setMotifChoisi] = useState<Record<string, string>>({})
   const [commentaires, setCommentaires] = useState<Record<string, string>>({})
   const [reportSelection, setReportSelection] = useState<Record<string, string>>({})
@@ -44,10 +53,14 @@ export default function Cloture() {
       .then(data => {
         if (!active) return
         setOdypharm2(!!data.odypharm2)
-        setMotifs((data.motifs ?? []).filter(m => !m.libelle.toLowerCase().includes('clôture forcée')))
+        const disponibles = (data.motifs ?? []).filter(m => m.actif && !m.libelle.toLowerCase().includes('clôture forcée'))
+        setMotifs(disponibles.length ? disponibles : MOTIFS_SECOURS)
       })
       .catch(err => {
-        if (active) setError(err instanceof Error ? err.message : 'Impossible de charger les paramètres de clôture.')
+        if (active) {
+          setMotifs(MOTIFS_SECOURS)
+          setError('Les motifs habituels n’ont pas pu être chargés. Une liste de secours est affichée ; réessaie de charger la page si le problème persiste.')
+        }
       })
     return () => { active = false }
   }, [session?.access_token])
