@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatCard } from '@/components/ui/StatCard'
 import { IconChat, IconCheckCircle, IconClock } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { isoWeekMonday } from '@/lib/time'
 import dayjs from 'dayjs'
@@ -33,7 +33,7 @@ interface ReportingRow {
 interface EquipeOption { id: string; nom: string }
 
 export default function ManagementReporting() {
-  const { profile } = useAuth()
+  const { profile, session } = useAuth()
   const isAdmin = profile?.role === 'admin'
   const [rows, setRows] = useState<ReportingRow[]>([])
   const [equipes, setEquipes] = useState<EquipeOption[]>([])
@@ -45,37 +45,31 @@ export default function ManagementReporting() {
   const [semaineDebut, setSemaineDebut] = useState(() => isoWeekMonday().format('YYYY-MM-DD'))
 
   async function load() {
-    const [{ data }, { data: eq }] = await Promise.all([
-      supabase
-        .from('reporting_hebdomadaire')
-        .select('*, profiles!reporting_hebdomadaire_vm_id_fkey(full_name, equipe_id)')
-        .eq('semaine_debut', semaineDebut)
-        .order('created_at', { ascending: false }),
-      supabase.from('equipes').select('id, nom').order('nom')
-    ])
-    setRows((data as unknown as ReportingRow[]) ?? [])
-    setEquipes(eq ?? [])
-    setLoading(false)
+    if(!session?.access_token)return
+    setLoading(true)
+    try {
+      const data=await provisitApi<{rows:any[];equipes:EquipeOption[]}>(`/api/management/reporting?week=${encodeURIComponent(semaineDebut)}`,{token:session.access_token})
+      setRows((data.rows??[]).map(r=>({...r,profiles:{full_name:r.full_name,equipe_id:r.equipe_id}})) as ReportingRow[])
+      setEquipes(data.equipes??[])
+    } catch(error) { console.error('Reporting load failed',error) }
+    finally { setLoading(false) }
   }
-
-  useEffect(() => { load() }, [semaineDebut])
+  useEffect(() => { load() }, [semaineDebut, session?.access_token])
 
   const rowsFiltrees = equipeFilter ? rows.filter((r) => r.profiles?.equipe_id === equipeFilter) : rows
 
   async function viser(id: string) {
     const draft = drafts[id]
+    if(!session?.access_token)return
     setSaving(id)
-    const { data: session } = await supabase.auth.getSession()
-    const userId = session.session?.user.id
-    if (!userId) { setSaving(null); return }
-    const payload = isAdmin
-      ? { appreciation_admin: draft?.appreciation || null, recommandations_admin: draft?.recommandations || null, visa_admin_id: userId, visa_admin_at: new Date().toISOString() }
-      : { appreciation_superviseur: draft?.appreciation || null, recommandations_superviseur: draft?.recommandations || null, visa_superviseur_id: userId }
-    const { error } = await (supabase.from('reporting_hebdomadaire').update(payload as any).eq('id', id) as any)
-    setSaving(null)
-    if (error) return
-    setEditingId(null)
-    load()
+    try {
+      await provisitApi('/api/management/reporting',{token:session.access_token,method:'PATCH',body:{
+        id,appreciation:draft?.appreciation||'',recommandations:draft?.recommandations||''
+      }})
+      setEditingId(null)
+      await load()
+    } catch(error) { console.error('Reporting review failed',error) }
+    finally { setSaving(null) }
   }
 
   if (loading) return <div className="space-y-3"><Skeleton className="h-32" /><Skeleton className="h-32" /></div>
@@ -136,11 +130,11 @@ export default function ManagementReporting() {
               <Field label="Avis de l’administrateur" value={r.appreciation_admin} />
               <Field label="Recommandations de l’administrateur" value={r.recommandations_admin} />
             </div>
-            <div className="border-t border-ink-100 pt-3 flex justify-end">
+            {profile?.role !== 'superviseur_obs' && <div className="border-t border-ink-100 pt-3 flex justify-end">
               <Button size="sm" variant="secondary" onClick={() => setEditingId(r.id)}>
                 {isAdmin ? (r.visa_admin_id ? 'Modifier l’avis admin' : 'Donner un avis') : (r.visa_superviseur_id ? 'Modifier le visa' : 'Viser le reporting')}
               </Button>
-            </div>
+            </div>}
           </Card>
         )
       })}
