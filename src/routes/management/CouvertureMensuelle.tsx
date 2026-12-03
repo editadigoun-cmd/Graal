@@ -4,7 +4,7 @@ import 'dayjs/locale/fr'
 import { Card } from '@/components/ui/Card'
 import { StatCard } from '@/components/ui/StatCard'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 
 dayjs.locale('fr')
@@ -38,7 +38,7 @@ const specialtyName = (value: string | null | undefined) => {
 }
 
 export default function CouvertureMensuelle() {
-  const { profile } = useAuth()
+  const { profile, session } = useAuth()
   const [month, setMonth] = useState(dayjs().format('YYYY-MM'))
   const [teamFilter, setTeamFilter] = useState('all')
   const [rows, setRows] = useState<Row[]>([])
@@ -53,17 +53,18 @@ export default function CouvertureMensuelle() {
       setLoading(true); setError('')
       const start = dayjs(month + '-01').startOf('month').format('YYYY-MM-DD')
       const end = dayjs(month + '-01').endOf('month').format('YYYY-MM-DD')
-      const [{ data: teamRows }, vmsRes, teamsRes, dailyRes, portfolioRes, visitsRes, linesRes, approvalsRes, guardsRes] = await Promise.all([
-        (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs') ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id) : Promise.resolve({ data: [] as { equipe_id: string }[] }),
-        supabase.from('profiles').select('id, full_name, equipe_id').eq('role', 'vm').eq('actif', true).order('full_name'),
-        supabase.from('equipes').select('id, nom').order('nom'),
-        supabase.from('v_taux_realisation_journalier').select('vm_id, jour, visites_prevues, visites_realisees, taux_realisation').gte('jour', start).lte('jour', end),
-        supabase.from('portefeuille').select('vm_id, client_id, clients!inner(actif, specialite, categorie)').eq('clients.actif', true),
-        supabase.from('visites').select('id, vm_id, client_id, jour, statut, hors_programme, programme_ligne_id, clients(specialite, categorie)').gte('jour', start).lte('jour', end),
-        supabase.from('v_lignes_avec_statut').select('vm_id, programme_id, jour, date_visite, specialite, programme_statut, statut_reel').gte('date_visite', start).lte('date_visite', end),
-        supabase.from('programme_jours_validation').select('programme_id, jour, statut').eq('statut', 'VALIDE'),
-        supabase.from('gardes').select('vm_id, jour, statut').gte('jour', start).lte('jour', end).eq('statut', 'TERMINEE')
-      ])
+      let response: {
+        teamRows:{data:{equipe_id:string}[]}; vmsRes:{data:Vm[]}; teamsRes:{data:{id:string;nom:string}[]};
+        dailyRes:{data:Daily[]}; portfolioRes:{data:Portfolio[]}; visitsRes:{data:Visit[]};
+        linesRes:{data:ApprovedLine[]}; approvalsRes:{data:DayApproval[]}; guardsRes:{data:Guard[]}
+      }
+      try {
+        response = await provisitApi('/api/management/monthly-coverage?month='+month,{token:session?.access_token})
+      } catch (e) {
+        if (!cancelled) { setError(e instanceof Error ? e.message : 'Chargement impossible.'); setLoading(false) }
+        return
+      }
+      const {teamRows,vmsRes,teamsRes,dailyRes,portfolioRes,visitsRes,linesRes,approvalsRes,guardsRes}=response
       if (cancelled) return
       const failure = [vmsRes, dailyRes, portfolioRes, visitsRes, linesRes, approvalsRes, guardsRes].find(r => r.error)
       if (failure?.error) { setError(failure.error.message); setLoading(false); return }
@@ -139,7 +140,7 @@ export default function CouvertureMensuelle() {
     }
     load()
     return () => { cancelled = true }
-  }, [month, profile?.id, profile?.role])
+  }, [month, profile?.id, profile?.role, session?.access_token])
 
   const visible = useMemo(() => teamFilter === 'all' ? rows : rows.filter(r => r.team === teamFilter), [rows, teamFilter])
   const visibleIds = new Set(visible.map(r => r.id))
