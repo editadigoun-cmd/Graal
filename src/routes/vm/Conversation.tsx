@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/Button'
 import { IconChevronLeft, IconSend, IconPaperclip, IconMic, IconX, IconDownload, IconClipboard, IconAlert, IconPlay, IconPause, IconPhone, IconPhoneOff, IconPlus } from '@/components/ui/icons'
 import { CallOverlay } from '@/components/calls/CallOverlay'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
+import { provisitApi, provisitUpload, provisitDownload } from '@/lib/provisitApi'
 import { BENIN_TZ, nowBenin } from '@/lib/time'
 import type { Database } from '@/types/database'
 import dayjs from 'dayjs'
@@ -215,135 +215,153 @@ export default function Conversation() {
   const peutVoirEnregistrements = profile?.role === 'admin' || profile?.role === 'superviseur'
 
   async function marquerLu(msgs: Message[]) {
-    if (!session) return
-    const aMarquer = msgs.filter((m) => m.sender_id !== session.user.id)
-    if (aMarquer.length === 0) return
-    await supabase.from('message_lectures').upsert(
-      aMarquer.map((m) => ({ message_id: m.id, profile_id: session.user.id })),
-      { onConflict: 'message_id,profile_id', ignoreDuplicates: true }
-    )
+    if (!session?.access_token) return
+    const ids=msgs.filter(m=>m.sender_id!==session.user.id).map(m=>m.id)
+    if(!ids.length)return
+    try{await provisitApi('/api/messaging',{token:session.access_token,body:{action:'mark_read',message_ids:ids}})}catch(error){console.error(error)}
   }
 
-  useEffect(() => {
-    if (!conversationId) return
-    supabase.from('messages').select('*').eq('conversation_id', conversationId).order('created_at')
-      .then(({ data }) => { setMessages(data ?? []); marquerLu(data ?? []) })
-
-    supabase.from('conversations').select('*, conversation_participants(profile_id)').eq('id', conversationId).single()
-      .then(async ({ data }: any) => {
-        const participantIds = (data?.conversation_participants ?? []).map((p: any) => p.profile_id)
-        const { data: people } = participantIds.length ? await supabase.from('profiles').select('id, full_name, avatar_url').in('id', participantIds) : { data: [] }
-        const peopleById = Object.fromEntries((people ?? []).map((p: any) => [p.id, p]))
-        const autres = (data?.conversation_participants ?? []).filter((p: any) => p.profile_id !== session?.user.id)
-        setTitre(data?.type === 'FORUM_MANAGER' ? 'Superviseurs & Administration' : (data?.nom || autres.map((p: any) => peopleById[p.profile_id]?.full_name).join(', ') || 'Conversation'))
-        setEstGroupe(data?.type !== 'DIRECT')
-        setConvType(data?.type ?? 'DIRECT')
-        setEquipeId(data?.equipe_id ?? null)
-        setNomsParId(Object.fromEntries((data?.conversation_participants ?? []).map((p: any) => [p.profile_id, peopleById[p.profile_id]?.full_name ?? 'Membre']))); setAvatarsParId(Object.fromEntries((data?.conversation_participants ?? []).map((p: any) => [p.profile_id, peopleById[p.profile_id]?.avatar_url ?? null])))
-      })
-
-    loadAppels()
-
-    const channel = supabase
-      .channel(`conv-${conversationId}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `conversation_id=eq.${conversationId}` },
-        (payload) => {
-          const message = payload.new as Message
-          setMessages((m) => [...m, message])
-          marquerLu([message])
-        })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'appels_programmes', filter: `conversation_id=eq.${conversationId}` },
-        (payload) => {
-          const appel = payload.new as Appel
-          setAppels((current) => current.some((a) => a.id === appel.id) ? current : [...current, appel])
-          if (appel.programme_par !== session?.user.id && dayjs(appel.date_heure).diff(dayjs(), 'minute') <= 2 && appel.statut !== 'ANNULE') setIncomingCall(appel)
-        })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'appels_programmes', filter: `conversation_id=eq.${conversationId}` },
-        (payload) => {
-          const appel = payload.new as Appel
-          setAppels((current) => current.map((a) => a.id === appel.id ? appel : a))
-          if (appel.statut === 'TERMINE' || appel.statut === 'ANNULE') setIncomingCall((current: Appel | null) => current?.id === appel.id ? null : current)
-        })
-      .subscribe()
-
-    return () => { supabase.removeChannel(channel) }
-  }, [conversationId, session])
-
-  useEffect(() => {
-    if (profile?.role !== 'superviseur') return
-    supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id)
-      .then(({ data }) => setSupervisedIds((data ?? []).map((s) => s.equipe_id)))
-  }, [profile?.id, profile?.role])
-
-  async function loadAppels() {
-    if (!conversationId) return
-    const { data } = await supabase.from('appels_programmes').select('*').eq('conversation_id', conversationId).order('date_heure')
-    setAppels(data ?? [])
-    const termines = (data ?? []).filter((a) => a.statut === 'TERMINE')
-    if (termines.length > 0) {
-      const { data: enr } = await supabase.from('appel_enregistrements').select('*').in('appel_id', termines.map((a) => a.id))
-      const groupes: Record<string, Enregistrement[]> = {}
-      for (const e of enr ?? []) { (groupes[e.appel_id] ??= []).push(e) }
-      setEnregistrements(groupes)
-    }
+  async function chargerConversation(){
+    if(!conversationId||!session?.access_token)return
+    try{
+      const data=await provisitApi<{conversation:any;participants:any[];messages:Message[];calls:Appel[];recordings:Enregistrement[];supervisedIds:string[]}>(
+        '/api/messaging?conversation_id='+encodeURIComponent(conversationId),
+        {token:session.access_token}
+      )
+      setMessages(data.messages??[])
+      await marquerLu(data.messages??[])
+      const people=data.participants??[]
+      const others=people.filter(p=>p.profile_id!==session.user.id)
+      setTitre(data.conversation?.type==='FORUM_MANAGER'?'Superviseurs & Administration':(data.conversation?.nom||others.map(p=>p.full_name).filter(Boolean).join(', ')||'Conversation'))
+      setEstGroupe(data.conversation?.type!=='DIRECT')
+      setConvType(data.conversation?.type??'DIRECT')
+      setEquipeId(data.conversation?.equipe_id??null)
+      setNomsParId(Object.fromEntries(people.map(p=>[p.profile_id,p.full_name??'Membre'])))
+      setAvatarsParId(Object.fromEntries(people.map(p=>[p.profile_id,p.avatar_url??null])))
+      setSupervisedIds(data.supervisedIds??[])
+      const calls=data.calls??[]
+      setAppels(calls)
+      const groups:Record<string,Enregistrement[]>={}
+      for(const recording of data.recordings??[])(groups[recording.appel_id]??=[]).push(recording)
+      setEnregistrements(groups)
+      const incoming=calls.find(a=>a.programme_par!==session.user.id&&a.statut!=='ANNULE'&&a.statut!=='TERMINE'&&dayjs(a.date_heure).diff(dayjs(),'minute')<=2&&dayjs(a.date_heure).diff(dayjs(),'minute')>=-10)
+      setIncomingCall(incoming??null)
+    }catch(error){setErreur(error instanceof Error?error.message:'Impossible de charger la conversation.')}
   }
 
-  async function programmerAppel() {
-    if (!conversationId || !scheduleTitre.trim() || !scheduleDate || !scheduleHeure || !session) return
-    setScheduleSaving(true)
-    setScheduleErreur(null)
-    const dateHeure = dayjs.tz(`${scheduleDate} ${scheduleHeure}`, BENIN_TZ)
-    if (dateHeure.isBefore(nowBenin())) {
-      setScheduleErreur('La date et l\'heure doivent être dans le futur.')
-      setScheduleSaving(false)
-      return
-    }
-    const { error } = await supabase.from('appels_programmes').insert({
-      conversation_id: conversationId,
-      titre: scheduleTitre.trim(),
-      motif: scheduleMotif.trim() || null,
-      programme_par: session.user.id,
-      date_heure: dateHeure.toISOString()
-    })
-    setScheduleSaving(false)
-    if (error) { setScheduleErreur(error.message); return }
-    setShowSchedule(false)
-    setScheduleTitre(''); setScheduleMotif(''); setScheduleDate(''); setScheduleHeure('')
-    loadAppels()
+  useEffect(()=>{
+    if(!conversationId||!session?.access_token)return
+    let active=true
+    const load=async()=>{if(active)await chargerConversation()}
+    void load()
+    const poll=globalThis.setInterval(()=>{void load()},8000)
+    return()=>{active=false;globalThis.clearInterval(poll)}
+  },[conversationId,session?.access_token])
+
+  async function loadAppels(){
+    await chargerConversation()
   }
 
-  async function appelerMaintenant() {
-    if (!conversationId || !session || !peutProgrammer || callingNow) return
-    setCallingNow(true); setErreur(null)
-    const { data, error } = await supabase.from('appels_programmes').insert({
-      conversation_id: conversationId, titre: 'Appel immédiat', motif: 'Appel lancé depuis le forum',
-      programme_par: session.user.id, date_heure: new Date().toISOString()
-    }).select('id').single()
-    setCallingNow(false)
-    if (error || !data?.id) { setErreur(error?.message ?? "Impossible de lancer l'appel."); return }
-    await rejoindre(data.id)
+  async function programmerAppel(){
+    if(!conversationId||!scheduleTitre.trim()||!scheduleDate||!scheduleHeure||!session?.access_token)return
+    setScheduleSaving(true);setScheduleErreur(null)
+    const dateHeure=dayjs.tz(scheduleDate+' '+scheduleHeure,BENIN_TZ)
+    if(dateHeure.isBefore(nowBenin())){setScheduleErreur("La date et l'heure doivent être dans le futur.");setScheduleSaving(false);return}
+    try{
+      await provisitApi('/api/messaging',{token:session.access_token,body:{action:'schedule_call',conversation_id:conversationId,titre:scheduleTitre.trim(),motif:scheduleMotif.trim(),date_heure:dateHeure.toISOString()}})
+      setShowSchedule(false);setScheduleTitre('');setScheduleMotif('');setScheduleDate('');setScheduleHeure('')
+      await loadAppels()
+    }catch(error){setScheduleErreur(error instanceof Error?error.message:'Programmation impossible.')}
+    finally{setScheduleSaving(false)}
   }
 
-  async function rejoindre(appelId: string) {
-    setJoiningId(appelId)
+  async function appelerMaintenant(){
+    if(!conversationId||!session?.access_token||!peutProgrammer||callingNow)return
+    setCallingNow(true);setErreur(null)
+    try{
+      const data=await provisitApi<{id:string}>('/api/messaging',{token:session.access_token,body:{action:'schedule_call',conversation_id:conversationId,titre:'Appel immédiat',motif:'Appel lancé depuis le forum',date_heure:new Date().toISOString()}})
+      await rejoindre(data.id)
+    }catch(error){setErreur(error instanceof Error?error.message:"Impossible de lancer l'appel.")}
+    finally{setCallingNow(false)}
+  }
+
+  async function rejoindre(appelId:string){
+    if(!session?.access_token)return
+    setJoiningId(appelId);setErreur(null)
+    try{
+      const data=await provisitApi<{url:string;recording_actif:boolean;avertissement?:string}>('/api/messaging',{token:session.access_token,body:{action:'join_call',appel_id:appelId}})
+      if(data.avertissement)setErreur(data.avertissement)
+      setActiveCall({appelId,url:data.url})
+      await loadAppels()
+    }catch(error){setErreur(error instanceof Error?error.message:"Impossible de rejoindre l'appel.")}
+    finally{setJoiningId(null)}
+  }
+
+  async function terminerAppel(appelId:string){
+    if(!session?.access_token)return
+    setEndingId(appelId);setErreur(null)
+    try{await provisitApi('/api/messaging',{token:session.access_token,body:{action:'end_call',appel_id:appelId}});await loadAppels()}
+    catch(error){setErreur(error instanceof Error?error.message:'Impossible de terminer cet appel.')}
+    finally{setEndingId(null)}
+  }
+
+  useEffect(()=>{
+    let active=true
+    const missing=messages.filter(m=>m.piece_jointe_path&&!signedUrls[m.piece_jointe_path])
+    if(!session?.access_token||missing.length===0)return
+    Promise.all(missing.map(async m=>{
+      try{const blob=await provisitDownload('/api/messaging/files?path='+encodeURIComponent(m.piece_jointe_path!),session.access_token);return [m.piece_jointe_path!,URL.createObjectURL(blob)] as const}
+      catch{return [m.piece_jointe_path!,null] as const}
+    })).then(pairs=>{if(!active)return;setSignedUrls(cur=>{const next={...cur};pairs.forEach(([path,url])=>{if(url)next[path]=url});return next})})
+    return()=>{active=false}
+  },[messages,session?.access_token,signedUrls])
+
+  async function envoyer(){
+    if(!texte.trim()||!session?.access_token||!conversationId)return
+    const contenu=texte;setTexte('');setErreur(null)
+    try{await provisitApi('/api/messaging',{token:session.access_token,body:{action:'send_message',conversation_id:conversationId,contenu,type:'text'}});await chargerConversation()}
+    catch(error){setErreur(error instanceof Error?error.message:'Message non envoyé.');setTexte(contenu)}
+  }
+
+  async function envoyerFichier(file:File){
+    if(!session?.access_token||!conversationId)return
+    setEnvoiEnCours(true);setErreur(null)
+    try{
+      const uploaded=await provisitUpload<{path:string}>('/api/messaging/files',file,file.name,{conversation_id:conversationId},session.access_token)
+      const type=file.type.startsWith('image/')?'image':'fichier'
+      await provisitApi('/api/messaging',{token:session.access_token,body:{action:'send_message',conversation_id:conversationId,contenu:file.name,type,piece_jointe_path:uploaded.path}})
+      await chargerConversation()
+    }catch(error){setErreur(error instanceof Error?error.message:'Fichier non envoyé.')}
+    finally{setEnvoiEnCours(false)}
+  }
+
+  function onFichierChoisi(e:React.ChangeEvent<HTMLInputElement>){
+    const file=e.target.files?.[0];e.target.value='';if(file)void envoyerFichier(file)
+  }
+
+  async function toggleEnregistrement(){
+    if(enregistrement){mediaRecorderRef.current?.stop();setEnregistrement(false);setRecordingStream(null);return}
     setErreur(null)
-    const { data, error } = await supabase.functions.invoke('create-daily-room', { body: { appel_id: appelId } })
-    setJoiningId(null)
-    if (error || !data?.url) { setErreur(data?.error ?? error?.message ?? "Impossible de rejoindre l'appel."); return }
-    if (data.avertissement) setErreur(data.avertissement)
-    setActiveCall({ appelId, url: data.url })
-    loadAppels()
+    try{
+      const stream=await navigator.mediaDevices.getUserMedia({audio:true})
+      const recorder=new MediaRecorder(stream);audioChunksRef.current=[]
+      recorder.ondataavailable=e=>{if(e.data.size>0)audioChunksRef.current.push(e.data)}
+      recorder.onstop=async()=>{
+        stream.getTracks().forEach(t=>t.stop());setRecordingStream(null)
+        const blob=new Blob(audioChunksRef.current,{type:'audio/webm'})
+        if(!session?.access_token||!conversationId)return
+        setEnvoiEnCours(true)
+        try{
+          const file=new File([blob],'message-vocal.webm',{type:'audio/webm'})
+          const uploaded=await provisitUpload<{path:string}>('/api/messaging/files',file,file.name,{conversation_id:conversationId},session.access_token)
+          await provisitApi('/api/messaging',{token:session.access_token,body:{action:'send_message',conversation_id:conversationId,contenu:'Message vocal',type:'audio',piece_jointe_path:uploaded.path}})
+          await chargerConversation()
+        }catch(error){setErreur(error instanceof Error?error.message:'Message vocal non envoyé.')}
+        finally{setEnvoiEnCours(false)}
+      }
+      recorder.start();mediaRecorderRef.current=recorder;setRecordingStream(stream);setEnregistrement(true)
+    }catch{setErreur("Microphone inaccessible — vérifiez les autorisations de l'appareil.")}
   }
-
-  async function terminerAppel(appelId: string) {
-    setEndingId(appelId)
-    setErreur(null)
-    const { error } = await supabase.from('appels_programmes').update({ statut: 'TERMINE' }).eq('id', appelId)
-    setEndingId(null)
-    if (error) { setErreur(error.message); return }
-    loadAppels()
-  }
-
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages.length])
 
   useEffect(() => {
