@@ -343,7 +343,7 @@ async function vmPlanning(request, env, origin, date) {
   ).bind(auth.session.id, date).first();
   if (!programme) return json({ programme: null, lignes: [] }, 200, origin);
   const rows = await env.PROVISIT_DB.prepare(
-    `SELECT pl.id, pl.programme_id, pl.client_id, pl.jour, pl.type_visite, pl.ordre,
+    `SELECT pl.id, pl.programme_id, pl.client_id, pl.jour, pl.type_visite, pl.ordre, pl.created_at,
             c.nom AS client_nom, c.centre, c.specialite, c.potentiel, c.secteur,
             v.id AS visite_id, v.statut AS visite_statut
      FROM programme_lignes pl
