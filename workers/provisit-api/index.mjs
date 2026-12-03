@@ -2127,6 +2127,7 @@ export default {
     if (url.pathname === "/api/management/team-members" && ["GET","POST","PATCH"].includes(request.method)) return managementTeamMembers(request, env, origin || "");
     if (url.pathname === "/api/management/absences" && ["GET","POST","PATCH"].includes(request.method)) return managementAbsences(request, env, origin || "");
     if (url.pathname === "/api/management/daily-reports" && request.method === "GET") return managementDailyReports(request, env, origin || "");
+    if (url.pathname === "/api/management/duo-reports" && ["GET","POST"].includes(request.method)) return managementDuoReports(request, env, origin || "");
     if (url.pathname === "/api/management/anniversaires" && ["GET","POST","PATCH"].includes(request.method)) return managementAnniversaires(request, env, origin || "");
     if (url.pathname === "/api/vm/reporting" && ["GET","POST"].includes(request.method)) return vmWeeklyReporting(request, env, origin || "");
     if (url.pathname === "/api/management/reporting" && ["GET","PATCH"].includes(request.method)) return managementWeeklyReporting(request, env, origin || "");
@@ -2449,6 +2450,44 @@ async function managementWeeklyReporting(request,env,origin){
   return json({ok:true},200,origin);
 }
 
+
+
+async function managementDuoReports(request,env,origin){
+ const session=await authenticatedSession(request,env);
+ if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+ const admin=session.role==="admin",supervisor=session.role==="superviseur",readOnly=session.role==="superviseur_obs";
+ if(!admin&&!supervisor&&!readOnly)return json({error:"role_not_allowed"},403,origin);
+ const db=env.PROVISIT_DB;
+ const teams=admin?await db.prepare("SELECT id,nom FROM equipes ORDER BY nom").all():await db.prepare("SELECT e.id,e.nom FROM superviseur_equipes se JOIN equipes e ON e.id=se.equipe_id WHERE se.superviseur_id=? ORDER BY e.nom").bind(session.id).all();
+ const teamIds=(teams.results||[]).map(x=>x.id),marks=teamIds.map(()=>"?").join(",");
+ const vms=admin
+  ?await db.prepare("SELECT id,full_name,role,secteur,equipe_id,phone,avatar_url,actif,created_at,updated_at,email,zone_id,date_anniversaire FROM profiles WHERE role='vm' ORDER BY full_name").all()
+  :teamIds.length?await db.prepare("SELECT id,full_name,role,secteur,equipe_id,phone,avatar_url,actif,created_at,updated_at,email,zone_id,date_anniversaire FROM profiles WHERE role='vm' AND equipe_id IN ("+marks+") ORDER BY full_name").bind(...teamIds).all():{results:[]};
+ const reports=admin
+  ?await db.prepare("SELECT r.*,p.full_name,p.equipe_id FROM rapports_duo r JOIN profiles p ON p.id=r.vm_id ORDER BY r.jour DESC LIMIT 50").all()
+  :teamIds.length?await db.prepare("SELECT r.*,p.full_name,p.equipe_id FROM rapports_duo r JOIN profiles p ON p.id=r.vm_id WHERE p.equipe_id IN ("+marks+") ORDER BY r.jour DESC LIMIT 50").bind(...teamIds).all():{results:[]};
+ const sessions=admin
+  ?await db.prepare("SELECT s.id,s.vm_id,s.jour,s.statut,p.full_name FROM vad_duo_sessions s LEFT JOIN profiles p ON p.id=s.vm_id WHERE s.statut='TERMINE' ORDER BY s.jour DESC LIMIT 50").all()
+  :supervisor||readOnly
+   ?await db.prepare("SELECT s.id,s.vm_id,s.jour,s.statut,p.full_name FROM vad_duo_sessions s LEFT JOIN profiles p ON p.id=s.vm_id WHERE s.superviseur_id=? AND s.statut='TERMINE' ORDER BY s.jour DESC LIMIT 50").bind(session.id).all()
+   :{results:[]};
+ if(request.method==="GET")return json({vms:vms.results||[],rapports:reports.results||[],equipes:teams.results||[],sessions:sessions.results||[]},200,origin);
+ if(request.method!=="POST")return json({error:"method_not_allowed"},405,origin);
+ if(!supervisor)return json({error:"supervisor_required"},403,origin);
+ const body=await requestJson(request),vmId=String(body?.vm_id||""),sessionId=String(body?.duo_session_id||"");
+ const s=await db.prepare("SELECT id,vm_id,jour,statut,superviseur_id FROM vad_duo_sessions WHERE id=?").bind(sessionId).first();
+ if(!s||s.superviseur_id!==session.id||s.vm_id!==vmId||s.statut!=="TERMINE")return json({error:"duo_session_not_allowed"},403,origin);
+ const vm=await db.prepare("SELECT id,equipe_id FROM profiles WHERE id=? AND role='vm' AND actif=1").bind(vmId).first();
+ if(!vm||!teamIds.includes(vm.equipe_id))return json({error:"vm_not_in_supervised_teams"},403,origin);
+ if(await db.prepare("SELECT id FROM rapports_duo WHERE duo_session_id=? LIMIT 1").bind(sessionId).first())return json({error:"duo_already_evaluated",message:"Ce VAD a déjà été évalué."},409,origin);
+ const keys=["preparation_visite","utilisation_argumentaire","gestion_objections","obtention_engagement","posture_professionnelle","presence_terrain"];
+ const scores=keys.map(k=>Number(body?.[k]));
+ if(scores.some(n=>!Number.isInteger(n)||n<1||n>5))return json({error:"invalid_score",message:"Chaque critère doit être noté de 1 à 5."},400,origin);
+ const average=Math.round(scores.reduce((a,b)=>a+b,0)/scores.length),comment=typeof body?.commentaire==="string"?body.commentaire.slice(0,5000):null,id=crypto.randomUUID();
+ await db.prepare("INSERT INTO rapports_duo(id,superviseur_id,vm_id,jour,connaissance_produits,maitrise_portefeuille,relationnel,commentaire,created_at,preparation_visite,utilisation_argumentaire,gestion_objections,obtention_engagement,posture_professionnelle,presence_terrain,duo_session_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+  .bind(id,session.id,vmId,s.jour,average,average,average,comment,new Date().toISOString(),...scores,sessionId).run();
+ return json({ok:true,id},201,origin);
+}
 
 async function managementDailyReports(request,env,origin){
  const session=await authenticatedSession(request,env);
