@@ -38,17 +38,15 @@ export function usePlanning() {
   const hasLoaded = useRef(false)
 
   const retirerLigne = useCallback(async (id: string) => {
-    let ligneSupprimee: Ligne | undefined
-    setLignes((current) => {
-      ligneSupprimee = current.find((ligne) => ligne.id === id)
-      return current.filter((ligne) => ligne.id !== id)
+    const token = localStorage.getItem('provisit_access_token')
+    if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous avant de modifier le planning.')
+    const ligneSupprimee = lignes.find((ligne) => ligne.id === id)
+    if (!ligneSupprimee) return
+    await provisitApi<{ ok: boolean; id: string }>(`/api/vm/line/${encodeURIComponent(id)}`, {
+      token, method: 'DELETE'
     })
-    const { error } = await supabase.from('programme_lignes').delete().eq('id', id)
-    if (error) {
-      if (ligneSupprimee) setLignes((current) => [...current, ligneSupprimee!].sort((a, b) => a.ordre - b.ordre))
-      throw error
-    }
-  }, [])
+    setLignes((current) => current.filter((ligne) => ligne.id !== id))
+  }, [lignes])
 
   const load = useCallback(async () => {
     if (!session) return
