@@ -3241,6 +3241,40 @@ async function managementMonthlyGoals(request,env,origin){
  return json({ok:true},200,origin);
 }
 
+
+async function managementPortfolioImport(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(s.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+ const db=env.PROVISIT_DB;
+ if(request.method==="GET"){
+  const vms=await db.prepare("SELECT id,email,full_name FROM profiles WHERE role='vm' AND actif=1 ORDER BY full_name").all();
+  return json({vms:vms.results||[]},200,origin);
+ }
+ const b=await requestJson(request),rows=Array.isArray(b?.rows)?b.rows:[];
+ if(!rows.length||rows.length>2000)return json({error:"invalid_import_rows"},400,origin);
+ const vmRows=(await db.prepare("SELECT id,email FROM profiles WHERE role='vm' AND actif=1 AND email IS NOT NULL").all()).results||[];
+ const vmByEmail=new Map(vmRows.map(v=>[String(v.email).toLowerCase(),v.id]));
+ const errors=Array.isArray(b.errors)?b.errors.slice(0,2000):[];
+ const statements=[];let created=0;
+ for(const row of rows){
+  const nom=String(row?.nom||"").trim(),specialite=String(row?.specialite||"").trim(),potentiel=String(row?.potentiel||"").trim(),secteur=String(row?.secteur||"").trim();
+  const frequency=row?.frequence===""||row?.frequence==null?0:Number(row.frequence);
+  if(!nom||nom.length>200||!specialite||!potentiel||!secteur||!Number.isFinite(frequency)||frequency<0||frequency>31){errors.push(nom+": données client invalides");continue;}
+  const id=crypto.randomUUID(),now=new Date().toISOString();
+  const email=String(row.email_vm||"").trim().toLowerCase(),vmId=email?vmByEmail.get(email):null;
+  statements.push(db.prepare("INSERT INTO clients(id,nom,centre,specialite,potentiel,categorie,secteur,jour_heure_habituel,contacts,observations,frequence_visite_mensuelle,actif,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,1,?,?)").bind(id,nom,row.centre||null,specialite,potentiel,row.categorie||null,secteur,row.jour_heure||null,row.contacts||null,row.observations||null,frequency,now,now));
+  if(email&&!vmId)errors.push(nom+": VM introuvable pour l'email "+email+" (client créé sans affectation)");
+  if(vmId)statements.push(db.prepare("INSERT INTO portefeuille(client_id,vm_id) VALUES(?,?)").bind(id,vmId));
+  created++;
+ }
+ if(statements.length)await db.batch(statements);
+ const skipped=Array.isArray(b.skipped)?b.skipped.slice(0,2000):[];
+ for(const row of skipped)errors.push(String(row.nom||"Ligne ignorée")+": "+(Array.isArray(row.erreurs)?row.erreurs.join(", "):"données invalides"));
+ const now=new Date().toISOString();
+ await db.prepare("INSERT INTO imports_portefeuille(id,uploaded_by,fichier_nom,nb_lignes,nb_erreurs,statut,details,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),s.id,String(b.fichier_nom||"Import").slice(0,255),rows.length+skipped.length,errors.length,errors.length?"TERMINE_AVEC_ERREURS":"TERMINE",JSON.stringify({erreurs:errors,lignes_ignorees:skipped}),now).run();
+ return json({created,errors},200,origin);
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3333,6 +3367,7 @@ export default {
     if (url.pathname === "/api/management/closure-photo" && request.method === "GET") return managementClosurePhoto(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/progress" && request.method === "GET") return managementDashboardProgress(request, env, origin || "");
     if (url.pathname === "/api/management/portfolio" && request.method === "GET") return managementPortfolio(request, env, origin || "");
+    if (url.pathname === "/api/management/portfolio-import" && ["GET","POST"].includes(request.method)) return managementPortfolioImport(request,env,origin || "");
     if (url.pathname === "/api/management/clients" && request.method === "GET") return managementClients(request, env, origin || "");
     if (url.pathname === "/api/management/clients" && request.method === "PATCH") return updateManagementClient(request, env, origin || "");
     if (url.pathname === "/api/management/clients" && request.method === "POST") return saveManagementClient(request, env, origin || "");
