@@ -3,7 +3,7 @@ import { useAuth } from '@/features/auth/AuthProvider'
 const API_URL = (import.meta.env.VITE_PROVISIT_API_URL as string | undefined)?.replace(/\/$/, '') ||
   'https://provisit-api.ccds22431.workers.dev'
 
-export async function provisitApi<T>(path: string, options: {
+export async function provisitApi<T = any>(path: string, options: {
   token?: string
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
