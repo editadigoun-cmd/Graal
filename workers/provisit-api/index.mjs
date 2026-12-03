@@ -3176,6 +3176,33 @@ async function managementClientFrequency(request,env,origin){
  return json({data:(rows.results||[]).filter(r=>ids.has(r.vm_id))},200,origin);
 }
 
+
+async function managementAnimationIndicators(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(s.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+ const days=Math.min(90,Math.max(1,Number(new URL(request.url).searchParams.get("days")||30)));
+ const now=new Date(),since=new Date(now.getTime()-days*86400000).toISOString();
+ const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo",year:"numeric",month:"2-digit"}).formatToParts(now);
+ const monthStart=parts.find(x=>x.type==="year").value+"-"+parts.find(x=>x.type==="month").value+"-01";
+ const db=env.PROVISIT_DB;
+ const [supers,teams,duo,duoMonth,reporting,plans,programmes,activities]=await Promise.all([
+  db.prepare("SELECT id,full_name FROM profiles WHERE role='superviseur' AND actif=1 ORDER BY full_name").all(),
+  db.prepare("SELECT se.superviseur_id,e.nom FROM superviseur_equipes se JOIN equipes e ON e.id=se.equipe_id").all(),
+  db.prepare("SELECT superviseur_id,COUNT(*) AS n FROM rapports_duo WHERE created_at>=? GROUP BY superviseur_id").bind(since).all(),
+  db.prepare("SELECT superviseur_id,COUNT(*) AS n FROM rapports_duo WHERE jour>=? GROUP BY superviseur_id").bind(monthStart).all(),
+  db.prepare("SELECT visa_superviseur_id AS id,COUNT(*) AS n FROM reporting_hebdomadaire WHERE visa_horodatage>=? AND visa_superviseur_id IS NOT NULL GROUP BY visa_superviseur_id").bind(since).all(),
+  db.prepare("SELECT superviseur_id,COUNT(*) AS n FROM plans_activites_mensuels WHERE soumis_at>=? GROUP BY superviseur_id").bind(since).all(),
+  db.prepare("SELECT valide_par AS id,COUNT(*) AS n FROM programmes_hebdomadaires WHERE valide_at>=? AND valide_par IS NOT NULL GROUP BY valide_par").bind(since).all(),
+  db.prepare("SELECT superviseur_id,type,COUNT(*) AS n FROM activites_animation WHERE created_at>=? GROUP BY superviseur_id,type").bind(since).all()
+ ]);
+ const map=rows=>new Map((rows.results||[]).map(x=>[x.id||x.superviseur_id,Number(x.n||0)]));
+ const duoMap=map(duo),monthMap=map(duoMonth),reportMap=map(reporting),planMap=map(plans),programmeMap=map(programmes);
+ const teamMap=new Map();for(const t of teams.results||[]){const a=teamMap.get(t.superviseur_id)||[];a.push(t.nom);teamMap.set(t.superviseur_id,a);}
+ const activityMap=new Map();for(const a of activities.results||[]){const m=activityMap.get(a.superviseur_id)||{};m[a.type]=Number(a.n||0);activityMap.set(a.superviseur_id,m);}
+ const rows=(supers.results||[]).map(p=>{const a=activityMap.get(p.id)||{};return{superviseur_id:p.id,full_name:p.full_name,equipes:teamMap.get(p.id)||[],nb_duo:duoMap.get(p.id)||0,nb_duo_mois:monthMap.get(p.id)||0,nb_reporting_vise:reportMap.get(p.id)||0,nb_plans_soumis:planMap.get(p.id)||0,nb_programmes_suivis:programmeMap.get(p.id)||0,nb_points_quotidiens:a.POINT_QUOTIDIEN||0,nb_reunions:(a.REUNION_LUNDI||0)+(a.REUNION_MERCREDI||0),nb_challenges:a.CHALLENGE||0,nb_formations:a.FORMATION_CONTINUE||0,nb_coaching:a.COACHING_TERRAIN||0,nb_argumentaires:a.ARGUMENTAIRE_VM||0};});
+ return json({data:rows,days},200,origin);
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3253,6 +3280,7 @@ export default {
     if (url.pathname === "/api/management/weekly-activity-reports" && ["GET","POST"].includes(request.method)) return managementWeeklyActivityReports(request,env,origin || "");
     if (url.pathname === "/api/management/monthly-coverage" && request.method === "GET") return managementMonthlyCoverage(request,env,origin || "");
     if (url.pathname === "/api/management/client-frequency" && request.method === "GET") return managementClientFrequency(request,env,origin || "");
+    if (url.pathname === "/api/management/animation-indicators" && request.method === "GET") return managementAnimationIndicators(request,env,origin || "");
     if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
     if (url.pathname === "/api/management/monthly-deadlines" && ["GET","POST"].includes(request.method)) return managementMonthlyDeadlines(request, env, origin || "");
     if (url.pathname === "/api/management/activity-plans" && ["GET","POST"].includes(request.method)) return managementActivityPlans(request, env, origin || "");
