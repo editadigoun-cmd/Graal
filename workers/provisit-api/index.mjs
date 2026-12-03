@@ -1855,40 +1855,52 @@ async function saveManagementClient(request, env, origin) {
   return json({ ok: true, id }, 200, origin);
 }
 
-async function updateManagementClient(request, env, origin) {
-  const session = await authenticatedSession(request, env);
-  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
-  if (session.role !== "admin") return json({ error: "role_not_allowed" }, 403, origin);
-  const body = await requestJson(request);
-  const id = typeof body?.id === "string" ? body.id : "";
-  if (!id || typeof body?.actif !== "boolean") return json({ error: "invalid_client_update" }, 400, origin);
-  const result = await env.PROVISIT_DB.prepare(
-    "UPDATE clients SET actif = ? WHERE id = ?"
-  ).bind(body.actif ? 1 : 0, id).run();
-  if (!result.meta?.changes) return json({ error: "client_not_found" }, 404, origin);
-  return json({ ok: true }, 200, origin);
+async function updateManagementClient(request,env,origin){
+ const session=await authenticatedSession(request,env);
+ if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+ if(session.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+ const body=await requestJson(request),id=typeof body?.id==="string"?body.id:"";
+ if(!id)return json({error:"invalid_client_update"},400,origin);
+ const allowed=["nom","centre","specialite","potentiel","categorie","secteur","jour_heure_habituel","contacts","observations","frequence_visite_mensuelle","actif"];
+ const entries=Object.entries(body).filter(([k])=>allowed.includes(k));
+ if(!entries.length)return json({error:"no_valid_fields"},400,origin);
+ const sets=[],values=[];
+ for(const [key,value] of entries){
+  if(key==="nom"&&(!String(value||"").trim()||String(value).length>200))return json({error:"invalid_client_name"},400,origin);
+  if(key==="frequence_visite_mensuelle"&&(!Number.isFinite(Number(value))||Number(value)<0||Number(value)>31))return json({error:"invalid_frequency"},400,origin);
+  if(key==="actif"&&typeof value!=="boolean")return json({error:"invalid_active_flag"},400,origin);
+  sets.push(key+"=?");values.push(key==="actif"?(value?1:0):value===""?null:value);
+ }
+ values.push(id);
+ const result=await env.PROVISIT_DB.prepare("UPDATE clients SET "+sets.join(",")+",updated_at=? WHERE id=?").bind(...values,new Date().toISOString()).run();
+ return result.meta?.changes?json({ok:true},200,origin):json({error:"client_not_found"},404,origin);
 }
-
-async function managementClients(request, env, origin) {
-  const session = await authenticatedSession(request, env);
-  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
-  if (session.role !== "admin") return json({ error: "role_not_allowed" }, 403, origin);
-  const [clients, assignments, supervisorAssignments, vms, supervisors] = await Promise.all([
-    env.PROVISIT_DB.prepare("SELECT * FROM clients ORDER BY nom, id").all(),
-    env.PROVISIT_DB.prepare("SELECT client_id, vm_id FROM portefeuille ORDER BY client_id").all(),
-    env.PROVISIT_DB.prepare("SELECT client_id, superviseur_id FROM portefeuille_superviseurs ORDER BY client_id").all(),
-    env.PROVISIT_DB.prepare("SELECT id, full_name, role, secteur, equipe_id, phone, avatar_url, actif, created_at, updated_at, email, zone_id, date_anniversaire FROM profiles WHERE role = 'vm' ORDER BY full_name").all(),
-    env.PROVISIT_DB.prepare("SELECT id, full_name, role, secteur, equipe_id, phone, avatar_url, actif, created_at, updated_at, email, zone_id, date_anniversaire FROM profiles WHERE role = 'superviseur' ORDER BY full_name").all()
-  ]);
-  return json({
-    clients: clients.results || [],
-    portefeuille: assignments.results || [],
-    superviseurAssignments: supervisorAssignments.results || [],
-    vms: (vms.results || []).map(safeProfile),
-    superviseurs: (supervisors.results || []).map(safeProfile)
-  }, 200, origin);
+async function managementClients(request,env,origin){
+ const session=await authenticatedSession(request,env);
+ if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+ if(!["admin","superviseur","superviseur_obs"].includes(session.role))return json({error:"role_not_allowed"},403,origin);
+ const db=env.PROVISIT_DB,isAdmin=session.role==="admin";
+ const teamIds=isAdmin?[]:((await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all()).results||[]).map(x=>x.equipe_id);
+ const [clients,assignments,supervisorAssignments,vms,supervisors]=await Promise.all([
+  db.prepare("SELECT * FROM clients ORDER BY nom,id").all(),
+  db.prepare("SELECT p.client_id,p.vm_id,pr.equipe_id FROM portefeuille p JOIN profiles pr ON pr.id=p.vm_id ORDER BY p.client_id").all(),
+  db.prepare("SELECT client_id,superviseur_id FROM portefeuille_superviseurs ORDER BY client_id").all(),
+  db.prepare("SELECT id,full_name,role,secteur,equipe_id,phone,avatar_url,actif,created_at,updated_at,email,zone_id,date_anniversaire FROM profiles WHERE role='vm' ORDER BY full_name").all(),
+  db.prepare("SELECT id,full_name,role,secteur,equipe_id,phone,avatar_url,actif,created_at,updated_at,email,zone_id,date_anniversaire FROM profiles WHERE role='superviseur' ORDER BY full_name").all()
+ ]);
+ const visibleVmIds=new Set((vms.results||[]).filter(v=>isAdmin||teamIds.includes(v.equipe_id)).map(v=>v.id));
+ const visibleAssignments=(assignments.results||[]).filter(x=>isAdmin||visibleVmIds.has(x.vm_id));
+ const visibleSupervisorAssignments=(supervisorAssignments.results||[]).filter(x=>isAdmin||x.superviseur_id===session.id);
+ const visibleClientIds=new Set([...visibleAssignments.map(x=>x.client_id),...visibleSupervisorAssignments.map(x=>x.client_id)]);
+ return json({
+  clients:(clients.results||[]).filter(c=>isAdmin||visibleClientIds.has(c.id)),
+  portefeuille:visibleAssignments.map(({client_id,vm_id})=>({client_id,vm_id})),
+  superviseurAssignments:visibleSupervisorAssignments,
+  vms:(vms.results||[]).filter(v=>isAdmin||visibleVmIds.has(v.id)).map(safeProfile),
+  superviseurs:(supervisors.results||[]).filter(v=>isAdmin||v.id===session.id).map(safeProfile),
+  allowedVmIds:isAdmin?null:[...visibleVmIds]
+ },200,origin);
 }
-
 async function managementDashboardOverview(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
