@@ -94,41 +94,19 @@ function ProgrammeForm({ ligneId }: { ligneId: string }) {
     }
 
     if (!navigator.onLine) {
-      // Une visite NON_FAITE possède déjà une ligne en base : sa reprise nécessite une mise à jour en ligne.
-      const { data: existante } = await supabase.from('visites').select('id')
-        .eq('programme_ligne_id', ligne.id).eq('vm_id', session.user.id).maybeSingle()
-      if (existante) {
-        setError('Connexion Internet requise pour reprendre cette visite. Aucune donnée n’a été modifiée.')
-        setSaving(false)
-        return
-      }
+      // La synchronisation différée passe par la même API D1 que la saisie en ligne.
       enqueueVisite(payload, produitsIds)
       setSaving(false)
       navigate('/app/visites', { replace: true })
       return
     }
 
-    // Si la visite avait été marquée NON_FAITE, on réutilise son enregistrement au lieu
-    // d'en créer un second pour la même ligne de programme.
-    const { data: existante, error: rechercheErreur } = await supabase.from('visites').select('id')
-      .eq('programme_ligne_id', ligne.id).eq('vm_id', session.user.id).maybeSingle()
-
-    if (rechercheErreur) {
-      setError(rechercheErreur.message)
-      setSaving(false)
-      return
-    }
+    // L'API D1 détecte elle-même une visite existante et la met à jour sans doublon.
 
     try {
       const token = localStorage.getItem('provisit_access_token')
       if (!token) throw new Error('Session expirée. Reconnectez-vous.')
-      const response = await fetch('https://provisit-api.ccds22431.workers.dev/api/vm/visits', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-        body: JSON.stringify({ ...payload, produits_ids: produitsIds })
-      })
-      const data = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(data.message || data.error || 'Impossible d’enregistrer la visite.')
+      await provisitApi('/api/vm/visits', { token, method: 'POST', body: { ...payload, produits_ids: produitsIds } })
       setSaving(false)
       navigate('/app/visites', { replace: true })
     } catch (e) {
@@ -268,24 +246,16 @@ function HorsProgrammeForm() {
       return
     }
 
-    const { data: visite, error: insertError } = await supabase.from('visites').insert(payload as any).select('id').single()
-
-    if (insertError) {
-      if (!navigator.onLine) {
-        enqueueVisite(payload, produitsIds)
-        setSaving(false)
-        navigate('/app/visites', { replace: true })
-        return
-      }
-      setError(insertError.message)
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit expirée. Reconnectez-vous.')
+      await provisitApi('/api/vm/visits', { token, method: 'POST', body: { ...payload, produits_ids: produitsIds } })
       setSaving(false)
-      return
+      navigate('/app/visites', { replace: true })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Impossible d’enregistrer la visite.')
+      setSaving(false)
     }
-    if (produitsIds.length && visite) {
-      await supabase.from('visite_produits').insert(produitsIds.map((pid) => ({ visite_id: visite.id, produit_id: pid })))
-    }
-    setSaving(false)
-    navigate('/app/visites', { replace: true })
   }
 
   return (
