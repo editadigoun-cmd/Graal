@@ -7,35 +7,84 @@ import { Badge } from '@/components/ui/Badge'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatCard } from '@/components/ui/StatCard'
 import { IconPlus, IconTrendingUp, IconPill, IconChevronLeft, IconChevronRight, IconDownload, IconSparkles } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { isoWeekMonday } from '@/lib/time'
 import { useAuth } from '@/features/auth/AuthProvider'
 import AssistantIAVentes from './AssistantIAVentes'
 import AssistantChatVentes from './AssistantChatVentes'
-import type { Database } from '@/types/database'
-
-type Laboratoire = Database['public']['Tables']['laboratoires']['Row']
-type Grossiste = Database['public']['Tables']['grossistes']['Row']
-type Equipe = Database['public']['Tables']['equipes']['Row']
+type Laboratoire = {id:string;nom:string;actif:number;created_at:string}
+type Grossiste = {id:string;nom:string;actif:number;created_at:string}
+type Equipe = {id:string;nom:string;actif:number;created_at:string}
 interface LigneProduit { produitId: string; nom: string; actif: boolean; pght: number; objectifSemaine: number | null; ventesSemaine: Record<string, number>; cumulMensuel: number; stockGlobal: number | null; approvisionnementEnCours: number | null }
 function moisDe(semaineDebut: string) { return dayjs(semaineDebut).startOf('month').format('YYYY-MM-DD') }
 function semainesDuMois(semaineDebut: string): string[] { const ref = dayjs(semaineDebut); const moisRef = ref.month(); const finMois = ref.endOf('month'); const semaines: string[] = []; let curseur = ref.startOf('month').startOf('isoWeek'); while (curseur.isBefore(finMois) || curseur.isSame(finMois, 'day')) { if (curseur.month() === moisRef) semaines.push(curseur.format('YYYY-MM-DD')); curseur = curseur.add(1, 'week') } return semaines }
 function tauxTone(taux: number | null): 'success' | 'warning' | 'danger' | 'neutral' { if (taux === null) return 'neutral'; if (taux >= 100) return 'success'; if (taux >= 70) return 'warning'; return 'danger' }
 
 export default function PilotageVentes() {
-  const { profile } = useAuth(); const isAdmin = profile?.role === 'admin'
+  const { profile, session } = useAuth(); const isAdmin = profile?.role === 'admin'
   const [laboratoires, setLaboratoires] = useState<Laboratoire[]>([]); const [grossistes, setGrossistes] = useState<Grossiste[]>([]); const [equipes, setEquipes] = useState<Equipe[]>([]); const [labActif, setLabActif] = useState<string>(''); const [semaineDebut, setSemaineDebut] = useState(() => isoWeekMonday().format('YYYY-MM-DD')); const [lignes, setLignes] = useState<LigneProduit[]>([]); const [loading, setLoading] = useState(true); const [erreur, setErreur] = useState<string | null>(null)
   const [ajoutOpen, setAjoutOpen] = useState(false); const [ajoutNom, setAjoutNom] = useState(''); const [ajoutEquipe, setAjoutEquipe] = useState(''); const [ajoutPght, setAjoutPght] = useState(''); const [ajoutSaving, setAjoutSaving] = useState(false); const [ajoutErreur, setAjoutErreur] = useState<string | null>(null)
   const [assistantOpen, setAssistantOpen] = useState(false); const [chatOpen, setChatOpen] = useState(false)
   const mois = moisDe(semaineDebut); const semaines = useMemo(() => semainesDuMois(semaineDebut), [semaineDebut])
-  useEffect(() => { supabase.from('laboratoires').select('*').order('nom').then(({ data }) => { setLaboratoires(data ?? []); if (data && data.length > 0) setLabActif((cur) => cur || data[0].id) }); supabase.from('grossistes').select('*').order('nom').then(({ data }) => setGrossistes(data ?? [])); supabase.from('equipes').select('*').order('nom').then(({ data }) => setEquipes(data ?? [])) }, [])
-  async function charger() { if (!labActif) return; setLoading(true); setErreur(null); const { data: catalogue, error: err1 } = await supabase.from('produits_pilotage').select('produit_id, pght').eq('laboratoire_id', labActif); if (err1) { setErreur(err1.message); setLoading(false); return }; const produitIds = (catalogue ?? []).map((c) => c.produit_id); if (produitIds.length === 0) { setLignes([]); setLoading(false); return }; const { data: produitsCatalogue, error: errProduits } = await supabase.from('produits').select('id, nom, actif').in('id', produitIds); if (errProduits) { setErreur(errProduits.message); setLoading(false); return }; const produitParId = new Map((produitsCatalogue ?? []).map((p) => [p.id, p])); const { data: ventesMois } = await supabase.from('ventes_hebdomadaires').select('produit_id, grossiste_id, semaine_debut, quantite').in('produit_id', produitIds).in('semaine_debut', semaines); const { data: cumulGrossisteRows, error: errCumulGrossiste } = await (supabase as any).from('grossiste_ventes_mensuelles_globales').select('produit_id, quantite_mois').eq('mois_reference', mois).in('produit_id', produitIds); if (errCumulGrossiste) { setErreur(errCumulGrossiste.message); setLoading(false); return }; const { data: stocksGrossistesRows, error: errStocksGrossistes } = await (supabase as any).from('grossiste_stock_global_par_produit').select('produit_id, stock_total, commandes_en_cours_total').in('produit_id', produitIds); if (errStocksGrossistes) { setErreur(errStocksGrossistes.message); setLoading(false); return }; const { data: objectifsHebdo, error: errObjectifs } = await (supabase as any).from('objectifs_hebdomadaires_produits').select('produit_id, objectif_quantite').eq('semaine_debut', semaineDebut).in('produit_id', produitIds); if (errObjectifs) { setErreur(errObjectifs.message); setLoading(false); return }; const objectifParProduit = new Map((objectifsHebdo ?? []).map((o: any) => [o.produit_id, o.objectif_quantite == null ? null : Number(o.objectif_quantite)])); const cumulParProduit = new Map<string, number>(); const cumulGrossisteParProduit = new Map<string, number>((cumulGrossisteRows ?? []).map((r: any) => [r.produit_id, Number(r.quantite_mois)])); const stockGrossisteParProduit = new Map<string, { stock: number; commandes: number }>((stocksGrossistesRows ?? []).map((r: any) => [r.produit_id, { stock: Number(r.stock_total), commandes: Number(r.commandes_en_cours_total) }])); const ventesSemaineParProduit = new Map<string, Record<string, number>>(); for (const v of ventesMois ?? []) { cumulParProduit.set(v.produit_id, (cumulParProduit.get(v.produit_id) ?? 0) + Number(v.quantite)); if (v.semaine_debut === semaineDebut) { const m = ventesSemaineParProduit.get(v.produit_id) ?? {}; m[v.grossiste_id] = Number(v.quantite); ventesSemaineParProduit.set(v.produit_id, m) } } const result: LigneProduit[] = (catalogue ?? []).map((c) => ({ produitId: c.produit_id, nom: produitParId.get(c.produit_id)?.nom ?? '—', actif: produitParId.get(c.produit_id)?.actif ?? true, pght: Number(c.pght), objectifSemaine: (objectifParProduit.get(c.produit_id) as number | null | undefined) ?? null, ventesSemaine: ventesSemaineParProduit.get(c.produit_id) ?? {}, cumulMensuel: cumulGrossisteParProduit.has(c.produit_id) ? (cumulGrossisteParProduit.get(c.produit_id) ?? 0) : (cumulParProduit.get(c.produit_id) ?? 0), stockGlobal: stockGrossisteParProduit.get(c.produit_id)?.stock ?? null, approvisionnementEnCours: stockGrossisteParProduit.get(c.produit_id)?.commandes ?? null })).sort((a, b) => a.nom.localeCompare(b.nom)); setLignes(result); setLoading(false) }
-  useEffect(() => { charger() }, [labActif, semaineDebut])
-  async function saveVente(produitId: string, grossisteId: string, valeur: number) { await supabase.from('ventes_hebdomadaires').upsert({ produit_id: produitId, grossiste_id: grossisteId, semaine_debut: semaineDebut, quantite: valeur }, { onConflict: 'produit_id,grossiste_id,semaine_debut' }); charger() }
-  async function saveObjectif(produitId: string, valeur: number | null) { const db = supabase as any; if (valeur === null) { await db.from('objectifs_hebdomadaires_produits').delete().eq('produit_id', produitId).eq('semaine_debut', semaineDebut) } else { await db.from('objectifs_hebdomadaires_produits').upsert({ produit_id: produitId, semaine_debut: semaineDebut, objectif_quantite: valeur }, { onConflict: 'produit_id,semaine_debut' }) }; charger() }
-  async function savePght(produitId: string, valeur: number) { await supabase.from('produits_pilotage').update({ pght: valeur }).eq('produit_id', produitId); charger() }
+  useEffect(() => {
+    if(!session?.access_token)return
+    let active=true
+    provisitApi<{laboratoires:Laboratoire[];grossistes:Grossiste[];equipes:Equipe[]}>(
+      '/api/management/sales-dashboard?week='+semaineDebut+'&month='+mois,
+      {token:session.access_token}
+    ).then(data=>{
+      if(!active)return
+      setLaboratoires(data.laboratoires??[])
+      setGrossistes(data.grossistes??[])
+      setEquipes(data.equipes??[])
+      if(data.laboratoires?.length)setLabActif(current=>current||data.laboratoires[0].id)
+    }).catch(error=>{if(active)setErreur(error instanceof Error?error.message:'Chargement des filtres impossible.')})
+    return()=>{active=false}
+  },[session?.access_token])
+  async function charger() {
+    if(!session?.access_token||!labActif)return
+    setLoading(true);setErreur(null)
+    try{
+      const data=await provisitApi<{lignes:LigneProduit[]}>(
+        '/api/management/sales-dashboard?lab='+encodeURIComponent(labActif)+'&week='+semaineDebut+'&month='+mois,
+        {token:session.access_token}
+      )
+      setLignes(data.lignes??[])
+    }catch(error){
+      setErreur(error instanceof Error?error.message:'Chargement du pilotage impossible.')
+    }finally{setLoading(false)}
+  }
+  useEffect(() => { void charger() }, [labActif, semaineDebut, session?.access_token])
+  async function saveVente(produitId:string,grossisteId:string,valeur:number){
+    if(!session?.access_token)return
+    try{await provisitApi('/api/management/sales-dashboard',{token:session.access_token,body:{action:'sale',produit_id:produitId,grossiste_id:grossisteId,semaine_debut:semaineDebut,quantite:valeur}});await charger()}
+    catch(error){setErreur(error instanceof Error?error.message:'Vente non enregistrée.')}
+  }
+  async function saveObjectif(produitId:string,valeur:number|null){
+    if(!session?.access_token)return
+    try{await provisitApi('/api/management/sales-dashboard',{token:session.access_token,body:{action:'goal',produit_id:produitId,semaine_debut:semaineDebut,objectif_quantite:valeur}});await charger()}
+    catch(error){setErreur(error instanceof Error?error.message:'Objectif non enregistré.')}
+  }
+  async function savePght(produitId:string,valeur:number){
+    if(!session?.access_token)return
+    try{await provisitApi('/api/management/sales-dashboard',{token:session.access_token,body:{action:'pght',produit_id:produitId,pght:valeur}});await charger()}
+    catch(error){setErreur(error instanceof Error?error.message:'PGHT non enregistré.')}
+  }
   function ouvrirAjout() { setAjoutNom(''); setAjoutEquipe(equipes[0]?.id ?? ''); setAjoutPght(''); setAjoutErreur(null); setAjoutOpen(true) }
-  async function enregistrerAjout() { const nom = ajoutNom.trim(); const pght = Number(ajoutPght); if (!nom) { setAjoutErreur('Le nom du produit est requis.'); return }; if (!ajoutEquipe) { setAjoutErreur("L'équipe est requise."); return }; if (!ajoutPght || pght <= 0) { setAjoutErreur('Le PGHT doit être un nombre positif.'); return }; setAjoutSaving(true); setAjoutErreur(null); const { data: produit, error: errProduit } = await supabase.from('produits').insert({ nom, equipe_id: ajoutEquipe }).select('id').single(); if (errProduit || !produit) { setAjoutSaving(false); setAjoutErreur(errProduit?.message.includes('duplicate') || errProduit?.message.includes('unique') ? 'Ce produit existe déjà pour cette équipe.' : 'Erreur lors de la création du produit.'); return }; const { error: errPilotage } = await supabase.from('produits_pilotage').insert({ produit_id: produit.id, laboratoire_id: labActif, pght }); if (errPilotage) { setAjoutSaving(false); setAjoutErreur(errPilotage.message); return };  setAjoutSaving(false); setAjoutOpen(false); charger() }
+  async function enregistrerAjout() {
+    const nom=ajoutNom.trim(),pght=Number(ajoutPght)
+    if(!nom){setAjoutErreur('Le nom du produit est requis.');return}
+    if(!ajoutEquipe){setAjoutErreur("L'équipe est requise.");return}
+    if(!ajoutPght||pght<=0){setAjoutErreur('Le PGHT doit être un nombre positif.');return}
+    if(!session?.access_token||!labActif)return
+    setAjoutSaving(true);setAjoutErreur(null)
+    try{
+      await provisitApi('/api/management/sales-dashboard',{token:session.access_token,body:{action:'create_product',nom,equipe_id:ajoutEquipe,laboratoire_id:labActif,pght}})
+      setAjoutSaving(false);setAjoutOpen(false);await charger()
+    }catch(error){
+      setAjoutSaving(false);setAjoutErreur(error instanceof Error?error.message:'Erreur lors de la création du produit.')
+    }
+  }
 
   function telechargerVentes() {
     const headers = ['Produit', 'PGHT (€)', 'Objectif semaine', ...grossistes.map((g) => `Ventes ${g.nom} — semaine`), 'Total semaine', 'Cumul mensuel']
