@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - 'src/**'
-      - 'supabase/migrations/**'
+      - 'workers/provisit-api/migrations/**'
       - 'package.json'
       - 'package-lock.json'
       - 'vite.config.*'
@@ -16,7 +16,7 @@ on:
     branches: [main]
     paths:
       - 'src/**'
-      - 'supabase/migrations/**'
+      - 'workers/provisit-api/migrations/**'
       - 'package.json'
       - 'package-lock.json'
       - 'vite.config.*'
