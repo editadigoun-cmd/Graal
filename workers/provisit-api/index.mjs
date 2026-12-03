@@ -1851,7 +1851,7 @@ async function managementClosurePhoto(request, env, origin) {
   if (!["admin","superviseur","superviseur_obs"].includes(session.role)) return json({ error: "role_not_allowed" }, 403, origin);
   if (!env.PROVISIT_FILES) return json({ error: "file_storage_unavailable" }, 503, origin);
   const path = new URL(request.url).searchParams.get("path") || "";
-  const match = path.match(/^daily-sheets\/([0-9a-f-]{36})\/(\\d{4}-\\d{2}-\\d{2})\/([0-9a-f-]{36})$/i);
+  const match = path.match(/^daily-sheets\/([0-9a-f-]{36})\/(\d{4}-\d{2}-\d{2})\/([0-9a-f-]{36})$/i);
   if (!match) return json({ error: "invalid_photo_path" }, 400, origin);
   const [, vmId, day] = match;
   const [vm, closure] = await Promise.all([
@@ -1881,7 +1881,7 @@ async function managementMonthlyEvaluations(request, env, origin) {
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
   if (session.role !== "admin") return json({ error: "role_not_allowed" }, 403, origin);
   const month = new URL(request.url).searchParams.get("month");
-  if (!/^\\d{4}-\\d{2}-01$/.test(month || "")) return json({ error: "invalid_month" }, 400, origin);
+  if (!/^\d{4}-\d{2}-01$/.test(month || "")) return json({ error: "invalid_month" }, 400, origin);
   const start = month;
   const endDate = new Date(month + "T00:00:00Z");
   endDate.setUTCMonth(endDate.getUTCMonth() + 1);
