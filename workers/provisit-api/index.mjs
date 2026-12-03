@@ -759,6 +759,222 @@ async function vmDailySheet(request, env, origin, date) {
   return new Response(bytes,{status:200,headers:{"content-type":"application/pdf","content-disposition":`attachment; filename="fiche-${date}.pdf"`,"cache-control":"no-store","access-control-allow-origin":origin||"*","access-control-allow-headers":"Authorization, Content-Type","access-control-allow-methods":"GET, OPTIONS"}});
 }
 
+
+function beninDateTime() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Porto-Novo", year: "numeric", month: "2-digit",
+    day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  }).formatToParts(new Date());
+  const get = key => parts.find(p => p.type === key)?.value || "";
+  return { date: `${get("year")}-${get("month")}-${get("day")}`, time: `${get("hour")}:${get("minute")}` };
+}
+
+async function uploadClosurePhoto(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  if (!env.PROVISIT_FILES) return json({ error: "file_storage_unavailable" }, 503, origin);
+  const form = await request.formData();
+  const file = form.get("file");
+  const jour = form.get("jour");
+  if (!validIsoDate(jour) || !file || typeof file.arrayBuffer !== "function" ||
+      file.size < 1 || file.size > 8 * 1024 * 1024 ||
+      !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    return json({ error: "invalid_closure_photo" }, 400, origin);
+  }
+  const key = `daily-sheets/${auth.session.id}/${jour}/${crypto.randomUUID()}`;
+  await env.PROVISIT_FILES.put(key, await file.arrayBuffer(), {
+    httpMetadata: { contentType: file.type },
+    customMetadata: { vm_id: auth.session.id, jour }
+  });
+  return json({ ok: true, path: key }, 201, origin);
+}
+
+async function syncVmClosure(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const body = await requestJson(request);
+  const { date: today, time: currentTime } = beninDateTime();
+  const jour = body?.jour;
+  const latitude = Number(body?.latitude), longitude = Number(body?.longitude);
+  const paths = Array.isArray(body?.photo_paths) ? [...new Set(body.photo_paths.filter(p =>
+    typeof p === "string" && p.startsWith(`daily-sheets/${auth.session.id}/${jour}/`)))] : [];
+  const motifs = Array.isArray(body?.motifsLocaux) ? body.motifsLocaux : [];
+  const reports = Array.isArray(body?.reports) ? body.reports : [];
+  const rapport = body?.rapport;
+  if (jour !== today || !validIsoDate(jour) || !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) || latitude < -90 || latitude > 90 ||
+      longitude < -180 || longitude > 180 || paths.length === 0 || paths.length > 8 ||
+      motifs.length > 100 || reports.length > 7 || !rapport ||
+      !["MEDICAL_PHARMACIE", "PHARMACIE_ODY2"].includes(rapport.type_rapport) ||
+      !String(rapport.points_forts || "").trim() || !String(rapport.constat_prescription || "").trim()) {
+    return json({ error: "invalid_closure_payload" }, 400, origin);
+  }
+  if (rapport.type_rapport === "PHARMACIE_ODY2") {
+    if (!String(rapport.commandes_obtenues || "").trim() || !String(rapport.ventes_obtenues || "").trim()) {
+      return json({ error: "daily_report_incomplete" }, 400, origin);
+    }
+  } else if (!String(rapport.points_faibles || "").trim()) {
+    return json({ error: "daily_report_incomplete" }, 400, origin);
+  }
+
+  const weekStartDate = new Date(jour + "T12:00:00Z");
+  weekStartDate.setUTCDate(weekStartDate.getUTCDate() - ((weekStartDate.getUTCDay() + 6) % 7));
+  const weekStart = weekStartDate.toISOString().slice(0, 10);
+  const weekEndDate = new Date(weekStart + "T12:00:00Z");
+  weekEndDate.setUTCDate(weekEndDate.getUTCDate() + 4);
+  const weekEnd = weekEndDate.toISOString().slice(0, 10);
+
+  const existingClosure = await env.PROVISIT_DB.prepare(
+    "SELECT statut FROM clotures_journalieres WHERE vm_id = ? AND jour = ? LIMIT 1"
+  ).bind(auth.session.id, jour).first();
+  if (existingClosure && existingClosure.statut !== "EN_ATTENTE") {
+    return json({ error: "day_already_closed" }, 409, origin);
+  }
+
+  const validatedLines = await env.PROVISIT_DB.prepare(
+    `SELECT pl.id, pl.jour, ph.id AS programme_id, ph.semaine_debut
+     FROM programme_lignes pl
+     JOIN programmes_hebdomadaires ph ON ph.id = pl.programme_id
+     LEFT JOIN programme_jours_validation jv ON jv.programme_id = ph.id AND jv.jour = pl.jour
+     WHERE ph.vm_id = ? AND date(ph.semaine_debut, CASE upper(pl.jour)
+       WHEN 'LUNDI' THEN '+0 days' WHEN 'MONDAY' THEN '+0 days'
+       WHEN 'MARDI' THEN '+1 days' WHEN 'TUESDAY' THEN '+1 days'
+       WHEN 'MERCREDI' THEN '+2 days' WHEN 'WEDNESDAY' THEN '+2 days'
+       WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
+       WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days'
+       ELSE '+99 days' END) = ?
+       AND (ph.statut IN ('VALIDE','VERROUILLE') OR jv.statut = 'VALIDE')`
+  ).bind(auth.session.id, jour).all();
+  const lineMap = new Map((validatedLines.results || []).map(row => [row.id, row]));
+
+  const motifIds = [...new Set(motifs.map(m => m?.motifId).filter(x => typeof x === "string"))];
+  if (motifIds.length) {
+    const marks = motifIds.map(() => "?").join(",");
+    const validMotifs = await env.PROVISIT_DB.prepare(
+      `SELECT id FROM motifs_non_visite WHERE actif = 1 AND id IN (${marks})`
+    ).bind(...motifIds).all();
+    if ((validMotifs.results || []).length !== motifIds.length) return json({ error: "invalid_absence_reason" }, 400, origin);
+  }
+
+  const motifStatements = [];
+  for (const m of motifs) {
+    if (!m || !lineMap.has(m.programmeLigneId) || typeof m.motifId !== "string") {
+      return json({ error: "invalid_absence_reason_line" }, 400, origin);
+    }
+    const existing = await env.PROVISIT_DB.prepare(
+      "SELECT id FROM visite_manquante_motifs WHERE programme_ligne_id = ? LIMIT 1"
+    ).bind(m.programmeLigneId).first();
+    if (existing) {
+      motifStatements.push(env.PROVISIT_DB.prepare(
+        "UPDATE visite_manquante_motifs SET motif_id = ?, commentaire = ?, cree_par = ? WHERE id = ?"
+      ).bind(m.motifId, m.commentaire || null, auth.session.id, existing.id));
+    } else {
+      motifStatements.push(env.PROVISIT_DB.prepare(
+        "INSERT INTO visite_manquante_motifs (id, programme_ligne_id, motif_id, commentaire, cree_par, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+      ).bind(crypto.randomUUID(), m.programmeLigneId, m.motifId, m.commentaire || null, auth.session.id, new Date().toISOString()));
+    }
+  }
+
+  const normalizedReports = [];
+  for (const item of reports) {
+    const line = lineMap.get(item?.programme_ligne_id);
+    const target = item?.jour_report;
+    if (!line || !validIsoDate(target) || target <= jour || target > weekEnd ||
+        target < weekStart || new Date(target + "T12:00:00Z").getUTCDay() === 0 ||
+        new Date(target + "T12:00:00Z").getUTCDay() === 6) {
+      return json({ error: "invalid_report_date" }, 400, origin);
+    }
+    const alreadyVisited = await env.PROVISIT_DB.prepare(
+      "SELECT id FROM visites WHERE programme_ligne_id = ? LIMIT 1"
+    ).bind(line.id).first();
+    const alreadyReported = await env.PROVISIT_DB.prepare(
+      "SELECT id FROM visites_reportees WHERE programme_ligne_id = ? LIMIT 1"
+    ).bind(line.id).first();
+    if (alreadyVisited || alreadyReported) return json({ error: "visit_already_completed_or_reported" }, 409, origin);
+    normalizedReports.push({ line, target });
+  }
+  const [weeklyCount, dailyCounts] = await Promise.all([
+    env.PROVISIT_DB.prepare(
+      "SELECT COUNT(*) AS n FROM visites_reportees WHERE vm_id = ? AND semaine_debut = ?"
+    ).bind(auth.session.id, weekStart).first(),
+    Promise.all([...new Set(normalizedReports.map(x => x.target))].map(async target => ({
+      target, row: await env.PROVISIT_DB.prepare(
+        "SELECT COUNT(*) AS n FROM visites_reportees WHERE vm_id = ? AND jour_report = ?"
+      ).bind(auth.session.id, target).first()
+    })))
+  ]);
+  if (Number(weeklyCount?.n || 0) + normalizedReports.length > 7) {
+    return json({ error: "weekly_reports_limit", limit: 7 }, 400, origin);
+  }
+  for (const item of dailyCounts) {
+    const proposed = normalizedReports.filter(x => x.target === item.target).length;
+    if (Number(item.row?.n || 0) + proposed > 2) return json({ error: "daily_reports_limit", limit: 2, date: item.target }, 400, origin);
+  }
+
+  const reportedIds = new Set(normalizedReports.map(x => x.line.id));
+  const existingMotifIds = new Set(motifs.map(m => m.programmeLigneId));
+  const missing = await env.PROVISIT_DB.prepare(
+    `SELECT pl.id FROM programme_lignes pl
+     JOIN programmes_hebdomadaires ph ON ph.id = pl.programme_id
+     LEFT JOIN programme_jours_validation jv ON jv.programme_id = ph.id AND jv.jour = pl.jour
+     WHERE ph.vm_id = ? AND date(ph.semaine_debut, CASE upper(pl.jour)
+       WHEN 'LUNDI' THEN '+0 days' WHEN 'MONDAY' THEN '+0 days'
+       WHEN 'MARDI' THEN '+1 days' WHEN 'TUESDAY' THEN '+1 days'
+       WHEN 'MERCREDI' THEN '+2 days' WHEN 'WEDNESDAY' THEN '+2 days'
+       WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
+       WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days'
+       ELSE '+99 days' END) = ?
+       AND (ph.statut IN ('VALIDE','VERROUILLE') OR jv.statut = 'VALIDE')
+       AND NOT EXISTS (SELECT 1 FROM visites v WHERE v.programme_ligne_id = pl.id)
+       AND NOT EXISTS (SELECT 1 FROM visite_manquante_motifs m WHERE m.programme_ligne_id = pl.id)
+       AND NOT EXISTS (SELECT 1 FROM visites_reportees vr WHERE vr.programme_ligne_id = pl.id)`
+  ).bind(auth.session.id, jour).all();
+  const missingIds = (missing.results || []).map(x => x.id).filter(id => !existingMotifIds.has(id) && !reportedIds.has(id));
+  if (missingIds.length) return json({ error: "missing_visit_reason_required", count: missingIds.length }, 400, origin);
+
+  const now = new Date().toISOString();
+  const cutoff = await env.PROVISIT_DB.prepare(
+    "SELECT value FROM parametres WHERE key = 'heure_cloture_journee' LIMIT 1"
+  ).first();
+  const deadline = String(cutoff?.value || "19:00").replace(/["']/g, "").slice(0,5);
+  const late = currentTime > deadline ? 1 : 0;
+  const reportId = await env.PROVISIT_DB.prepare(
+    "SELECT id FROM rapports_journaliers_vm WHERE vm_id = ? AND jour = ? LIMIT 1"
+  ).bind(auth.session.id, jour).first();
+  const statements = [...motifStatements];
+  for (const item of normalizedReports) {
+    statements.push(env.PROVISIT_DB.prepare(
+      "INSERT INTO visites_reportees (id, vm_id, programme_ligne_id, semaine_debut, jour_source, jour_report, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).bind(crypto.randomUUID(), auth.session.id, item.line.id, weekStart, jour, item.target, now));
+  }
+  if (reportId) {
+    statements.push(env.PROVISIT_DB.prepare(
+      "UPDATE rapports_journaliers_vm SET type_rapport = ?, points_forts = ?, constat_prescription = ?, points_faibles = ?, commandes_obtenues = ?, ventes_obtenues = ?, updated_at = ? WHERE id = ? AND vm_id = ?"
+    ).bind(rapport.type_rapport, rapport.points_forts.trim(), rapport.constat_prescription.trim(), rapport.points_faibles || null, rapport.commandes_obtenues || null, rapport.ventes_obtenues || null, now, reportId.id, auth.session.id));
+  } else {
+    statements.push(env.PROVISIT_DB.prepare(
+      "INSERT INTO rapports_journaliers_vm (id, vm_id, jour, type_rapport, points_forts, constat_prescription, points_faibles, commandes_obtenues, ventes_obtenues, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).bind(crypto.randomUUID(), auth.session.id, jour, rapport.type_rapport, rapport.points_forts.trim(), rapport.constat_prescription.trim(), rapport.points_faibles || null, rapport.commandes_obtenues || null, rapport.ventes_obtenues || null, now, now));
+  }
+  statements.push(env.PROVISIT_DB.prepare(
+    `INSERT INTO clotures_journalieres
+      (id, vm_id, jour, statut, heure_cloture, photo_path, photo_horodatage, photo_latitude, photo_longitude, en_retard, created_at, photo_paths)
+     VALUES (?, ?, ?, 'CLOTUREE', ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(vm_id, jour) DO UPDATE SET
+       statut = 'CLOTUREE', heure_cloture = excluded.heure_cloture, photo_path = excluded.photo_path,
+       photo_horodatage = excluded.photo_horodatage, photo_latitude = excluded.photo_latitude,
+       photo_longitude = excluded.photo_longitude, en_retard = excluded.en_retard, photo_paths = excluded.photo_paths
+     WHERE clotures_journalieres.statut = 'EN_ATTENTE'`
+  ).bind(crypto.randomUUID(), auth.session.id, jour, now, paths[0], now, latitude, longitude, late, now, JSON.stringify(paths)));
+  try {
+    await env.PROVISIT_DB.batch(statements);
+  } catch (error) {
+    console.error("VM_CLOSURE_SYNC_FAILED", String(error));
+    return json({ error: "closure_sync_failed" }, 500, origin);
+  }
+  return json({ ok: true, statut: "CLOTUREE", en_retard: Boolean(late), photo_paths: paths }, 200, origin);
+}
+
 async function vmDailyClosure(request, env, origin, date) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -1287,6 +1503,8 @@ export default {
     if (url.pathname === "/api/vm/planning/metrics" && request.method === "GET") return vmPlanningMetrics(request, env, origin || "", url.searchParams.get("from"), url.searchParams.get("to"));
     if (url.pathname === "/api/vm/daily-sheet" && request.method === "GET") return vmDailySheet(request, env, origin || "", url.searchParams.get("date"));
     if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
+    if (url.pathname === "/api/vm/closure/photos" && request.method === "POST") return uploadClosurePhoto(request, env, origin || "");
+    if (url.pathname === "/api/vm/closure/sync" && request.method === "POST") return syncVmClosure(request, env, origin || "");
     const vmLineDeleteMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
     if (vmLineDeleteMatch && request.method === "DELETE") return deleteVmPlanningLine(request, env, origin || "", decodeURIComponent(vmLineDeleteMatch[1]));
     const vmLineMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
