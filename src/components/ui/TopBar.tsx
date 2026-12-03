@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import { Avatar } from './Avatar'
 import { IconBell } from './icons'
+import { RefreshButton } from './RefreshButton'
 import { nowBenin } from '@/lib/time'
 
 interface TopBarProps {
@@ -24,6 +25,7 @@ export function TopBar({ name, avatarUrl, notificationsCount = 0 }: TopBarProps)
         </div>
       </div>
       <div className="flex items-center gap-2">
+        <RefreshButton compact />
         <Link
           to="/app/notifications"
           className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F3F7FA] text-[#163E63] shadow-sm backdrop-blur hover:bg-[#EAF5F1] active:scale-95 transition"
