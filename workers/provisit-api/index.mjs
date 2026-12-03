@@ -3345,6 +3345,7 @@ async function managementSalesDashboard(request,env,origin){
    db.prepare("SELECT id,nom FROM equipes ORDER BY nom").all(),
    db.prepare("SELECT pp.produit_id AS produitId,p.nom,p.actif,pp.pght FROM produits_pilotage pp JOIN produits p ON p.id=pp.produit_id WHERE pp.laboratoire_id=? ORDER BY p.nom").bind(lab).all()
   ]);
+  if(!lab)return json({laboratoires:labs.results||[],grossistes:grossistes.results||[],equipes:equipes.results||[],lignes:[]},200,origin);
   const ids=(products.results||[]).map(p=>p.produitId);if(!ids.length)return json({laboratoires:labs.results||[],grossistes:grossistes.results||[],equipes:equipes.results||[],lignes:[]},200,origin);
   const marks=ids.map(()=>"?").join(",");
   const [sales,goals,stock,cumulative]=await Promise.all([
