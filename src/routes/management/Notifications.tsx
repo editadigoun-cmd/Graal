@@ -4,7 +4,6 @@ import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 import { IconBell, IconCheckCircle } from '@/components/ui/icons'
 import { provisitApi } from '@/lib/provisitApi'
-import { supabase } from '@/lib/supabase' // Conservé provisoirement pour l'envoi FCM, pas encore migré
 import { useAuth } from '@/features/auth/AuthProvider'
 
 type NotificationRow = {
@@ -75,16 +74,28 @@ export default function ManagementNotifications() {
     if (!profile?.id || profile.role !== 'admin') return
     setTestSending(true)
     setTestResult('')
-    const { data, error } = await supabase.functions.invoke('send-fcm', {
-      body: {
-        title: 'Provisit — notification pour Chadrac',
-        body: 'Tu as reçu une notification push de Provisit.'
-      }
-    })
-    if (error) setTestResult(`Échec de l’envoi : ${error.message}`)
-    else if (data?.sent > 0) setTestResult(`Firebase a accepté la notification pour Chadrac. Vérifie sa réception sur le téléphone.`)
-    else setTestResult(data?.message ?? 'Aucun appareil Android enregistré pour Chadrac.')
-    setTestSending(false)
+    const token = localStorage.getItem('provisit_access_token')
+    if (!token) {
+      setTestResult('Session Provisit introuvable. Reconnectez-vous.')
+      setTestSending(false)
+      return
+    }
+    try {
+      const data = await provisitApi<{ sent: number; total: number; message?: string }>('/api/push/send-fcm', {
+        token,
+        body: {
+          target_name: 'Chadrac',
+          title: 'Provisit — notification pour Chadrac',
+          body: 'Tu as reçu une notification push de Provisit.'
+        }
+      })
+      if (data.sent > 0) setTestResult(`Firebase a accepté la notification (${data.sent}/${data.total}). Vérifie sa réception sur le téléphone.`)
+      else setTestResult(data.message ?? 'Aucun appareil Android enregistré pour Chadrac.')
+    } catch (err) {
+      setTestResult(err instanceof Error ? err.message : "Échec de l'envoi de la notification.")
+    } finally {
+      setTestSending(false)
+    }
   }
 
   return <div className="space-y-5">
