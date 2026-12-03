@@ -33,27 +33,34 @@ export function useVmDashboard(): VmDashboardData {
     }
 
     let active = true
+    let lastLoadedAt = 0
+    let inFlight: Promise<void> | null = null
     async function load() {
+      if (inFlight) return inFlight
+      inFlight = (async () => {
       try {
         const result = await provisitApi<Omit<VmDashboardData, 'loading'>>('/api/vm/dashboard', { token: token! })
-        if (active) setData({
+        if (active) { lastLoadedAt = Date.now(); setData({
           ...EMPTY_DATA,
           ...result,
           scoreDetail: result.scoreDetail ?? null,
           tendance: Array.isArray(result.tendance) ? result.tendance : []
-        })
+        }) }
       } catch (error) {
         console.error('[Provisit] Chargement du tableau de bord impossible:', error)
         if (active) setData(EMPTY_DATA)
       } finally {
         if (active) setLoading(false)
+        inFlight = null
       }
+      })()
+      return inFlight
     }
 
     setLoading(true)
     void load()
-    const refresh = () => { if (active && navigator.onLine) void load() }
-    const interval = window.setInterval(refresh, 60000)
+    const refresh = () => { if (active && navigator.onLine && Date.now() - lastLoadedAt >= 120000) void load() }
+    const interval = window.setInterval(refresh, 300000)
     window.addEventListener('focus', refresh)
     return () => {
       active = false
