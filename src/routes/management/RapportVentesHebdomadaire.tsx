@@ -11,12 +11,13 @@ export default function RapportVentesHebdomadaire(){
  const weeks=useMemo(()=>weeksOfMonth(month),[month])
  const {session}=useAuth()
  useEffect(()=>{
-  if(!session?.access_token)return
+  const accessToken=session?.access_token
+  if(!accessToken)return
   let alive=true
   async function load(){
    setLoading(true)
    try{
-    const data=await provisitApi<{labs:Lab[];grossistes:Grossiste[];products:Product[];sales:Sale[];stockRows:StockRow[]}>(`/api/management/sales-weekly?month=${encodeURIComponent(month)}&lab=${encodeURIComponent(lab)}`,{token:session.access_token})
+    const data=await provisitApi<{labs:Lab[];grossistes:Grossiste[];products:Product[];sales:Sale[];stockRows:StockRow[]}>(`/api/management/sales-weekly?month=${encodeURIComponent(month)}&lab=${encodeURIComponent(lab)}`,{token:accessToken})
     if(!alive)return
     setLabs(data.labs??[]);setGrossistes(data.grossistes??[])
     if(!lab&&(data.labs??[]).length){setLab(data.labs[0].id);return}
