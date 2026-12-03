@@ -2126,6 +2126,10 @@ export default {
     if (url.pathname === "/api/profile/avatar" && request.method === "POST") return uploadOwnAvatar(request, env, origin || "");
     if (url.pathname === "/api/management/team-members" && ["GET","POST","PATCH"].includes(request.method)) return managementTeamMembers(request, env, origin || "");
     if (url.pathname === "/api/management/absences" && ["GET","POST","PATCH"].includes(request.method)) return managementAbsences(request, env, origin || "");
+    if (url.pathname === "/api/supervisor/visits" && request.method === "GET") return supervisorVisitsApi(request, env, origin || "", "list");
+    if (url.pathname === "/api/supervisor/visits" && request.method === "POST") return supervisorVisitsApi(request, env, origin || "", "save");
+    const supervisorLineMatch = url.pathname.match(/^\\/api\\/supervisor\\/visits\\/([^/]+)$/);
+    if (supervisorLineMatch && request.method === "GET") return supervisorVisitsApi(request, env, origin || "", "detail", decodeURIComponent(supervisorLineMatch[1]));
     if (url.pathname === "/api/management/daily-reports" && request.method === "GET") return managementDailyReports(request, env, origin || "");
     if (url.pathname === "/api/management/duo-reports" && ["GET","POST"].includes(request.method)) return managementDuoReports(request, env, origin || "");
     if (url.pathname === "/api/management/sales-weekly" && request.method === "GET") return managementSalesWeekly(request, env, origin || "");
@@ -2514,6 +2518,69 @@ async function managementDuoReports(request,env,origin){
  await db.prepare("INSERT INTO rapports_duo(id,superviseur_id,vm_id,jour,connaissance_produits,maitrise_portefeuille,relationnel,commentaire,created_at,preparation_visite,utilisation_argumentaire,gestion_objections,obtention_engagement,posture_professionnelle,presence_terrain,duo_session_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
   .bind(id,session.id,vmId,s.jour,average,average,average,comment,new Date().toISOString(),...scores,sessionId).run();
  return json({ok:true,id},201,origin);
+}
+
+async function supervisorVisitsApi(request,env,origin,kind,lineId=null){
+ const session=await authenticatedSession(request,env);
+ if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+ if(session.role!=="superviseur")return json({error:"supervisor_required"},403,origin);
+ const db=env.PROVISIT_DB;
+ const teamRows=await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all();
+ const teamIds=(teamRows.results||[]).map(x=>x.equipe_id).filter(Boolean);
+ if(!teamIds.length)return json({error:"no_supervised_team"},403,origin);
+ const marks=teamIds.map(()=>"?").join(",");
+ if(kind==="list"){
+  const date=new URL(request.url).searchParams.get("date");
+  if(!validIsoDate(date))return json({error:"invalid_date"},400,origin);
+  const d=new Date(date+"T12:00:00Z"),weekday=["DIMANCHE","LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"][d.getUTCDay()];
+  const monday=new Date(d);monday.setUTCDate(monday.getUTCDate()-((d.getUTCDay()+6)%7));const week=monday.toISOString().slice(0,10);
+  if(weekday==="DIMANCHE")return json({lignes:[],realisees:[]},200,origin);
+  const programme=await db.prepare("SELECT id,statut FROM programmes_visites_superviseurs WHERE superviseur_id=? AND semaine_debut=? LIMIT 1").bind(session.id,week).first();
+  if(!programme||programme.statut!=="VALIDE")return json({lignes:[],realisees:[]},200,origin);
+  const [rows,visits]=await Promise.all([
+   db.prepare("SELECT l.id,l.client_id,l.jour,l.type_visite,l.ordre,c.id AS c_id,c.nom AS c_nom,c.centre AS c_centre,c.specialite AS c_specialite,c.potentiel AS c_potentiel FROM programme_visites_superviseur_lignes l JOIN clients c ON c.id=l.client_id WHERE l.programme_id=? AND l.jour=? ORDER BY l.ordre").bind(programme.id,weekday).all(),
+   db.prepare("SELECT id,programme_ligne_id,statut FROM visites WHERE vm_id=? AND jour=? AND programme_ligne_id IS NOT NULL").bind(session.id,date).all()
+  ]);
+  const lignes=(rows.results||[]).map(r=>({id:r.id,client_id:r.client_id,jour:r.jour,type_visite:r.type_visite,ordre:r.ordre,clients:{id:r.c_id,nom:r.c_nom,centre:r.c_centre,specialite:r.c_specialite,potentiel:r.c_potentiel}}));
+  return json({lignes,realisees:visits.results||[]},200,origin);
+ }
+ if(kind==="detail"){
+  if(!lineId||lineId.length>128)return json({error:"invalid_line_id"},400,origin);
+  const row=await db.prepare("SELECT l.id,l.programme_id,l.client_id,l.jour,l.type_visite,l.ordre,c.id AS c_id,c.nom AS c_nom,c.centre AS c_centre,c.specialite AS c_specialite,c.potentiel AS c_potentiel FROM programme_visites_superviseur_lignes l JOIN programmes_visites_superviseurs p ON p.id=l.programme_id JOIN clients c ON c.id=l.client_id WHERE l.id=? AND p.superviseur_id=? AND p.statut='VALIDE' LIMIT 1").bind(lineId,session.id).first();
+  if(!row)return json({error:"supervisor_line_not_found"},404,origin);
+  return json({data:{id:row.id,programme_id:row.programme_id,client_id:row.client_id,jour:row.jour,type_visite:row.type_visite,ordre:row.ordre,clients:{id:row.c_id,nom:row.c_nom,centre:row.c_centre,specialite:row.c_specialite,potentiel:row.c_potentiel}}},200,origin);
+ }
+ if(kind==="save"){
+  if(request.method!=="POST")return json({error:"method_not_allowed"},405,origin);
+  const body=await requestJson(request),id=String(body?.programme_ligne_id||""),date=String(body?.jour||"");
+  const lat=Number(body?.latitude),lng=Number(body?.longitude),products=Array.isArray(body?.produits_ids)?[...new Set(body.produits_ids.filter(x=>typeof x==="string"))]:[];
+  if(!id||!validIsoDate(date)||!Number.isFinite(lat)||!Number.isFinite(lng)||lat < -90||lat>90||lng < -180||lng>180||products.length>100||!["MEDICAL","PHARMACIE"].includes(body?.type_visite))return json({error:"invalid_visit_payload"},400,origin);
+  const d=new Date(date+"T12:00:00Z"),weekday=["DIMANCHE","LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"][d.getUTCDay()];
+  const monday=new Date(d);monday.setUTCDate(monday.getUTCDate()-((d.getUTCDay()+6)%7));const week=monday.toISOString().slice(0,10);
+  const line=await db.prepare("SELECT l.id,l.client_id,l.type_visite,l.jour,p.id AS programme_id FROM programme_visites_superviseur_lignes l JOIN programmes_visites_superviseurs p ON p.id=l.programme_id WHERE l.id=? AND p.superviseur_id=? AND p.semaine_debut=? AND p.statut='VALIDE'").bind(id,session.id,week).first();
+  if(!line)return json({error:"supervisor_line_not_found"},404,origin);
+  if(line.type_visite!==body.type_visite||String(line.jour).toUpperCase()!==weekday)return json({error:"visit_date_mismatch"},400,origin);
+  const profile=await db.prepare("SELECT equipe_id FROM profiles WHERE id=? AND actif=1").bind(session.id).first();
+  if(!profile)return json({error:"account_unavailable"},403,origin);
+  if(products.length){
+   const productMarks=products.map(()=>"?").join(",");
+   const allowed=await db.prepare("SELECT id FROM produits WHERE actif=1 AND equipe_id IN ("+marks+") AND id IN ("+productMarks+")").bind(...teamIds,...products).all();
+   if((allowed.results||[]).length!==products.length)return json({error:"invalid_or_unassigned_product"},400,origin);
+  }
+  if(typeof body.commande_photo_path==="string"&&!body.commande_photo_path.startsWith("order-proofs/"+session.id+"/"))return json({error:"invalid_order_proof_path"},400,origin);
+  const existing=await db.prepare("SELECT id FROM visites WHERE programme_ligne_id=? AND vm_id=? LIMIT 1").bind(id,session.id).first();
+  const visitId=existing?.id||crypto.randomUUID(),now=new Date().toISOString();
+  const allowedFields=["cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees","stock_disponible","commande_obtenue","veille_concurrentielle","cachets_obtenus","engagements_prescription","produits_habituels_prescription","constats_prescription","resume_visite","stock_observe","commande_photo_path","activites_menees","horodatage"];
+  const v={};for(const k of allowedFields)if(body[k]!==undefined)v[k]=body[k];
+  const columns=["id","programme_ligne_id","client_id","vm_id","jour","type_visite","statut","hors_programme","motif_hors_programme_id","motif_hors_programme_commentaire","client_nom_libre","client_specialite_libre","client_centre_libre","cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees","stock_disponible","commande_obtenue","veille_concurrentielle","horodatage","latitude","longitude","created_at","cachets_obtenus","engagements_prescription","produits_habituels_prescription","constats_prescription","resume_visite","stock_observe","commande_photo_path","activites_menees"];
+  const row=[visitId,id,line.client_id,session.id,date,line.type_visite,"REALISEE",0,null,null,null,null,null,v.cachet_prospect===true?1:0,v.cachet_centre===true?1:0,v.promesses_obtenues??null,v.promesses_libre??null,Math.max(0,Number(v.prescriptions_constatees)||0),v.stock_disponible??null,v.commande_obtenue??null,v.veille_concurrentielle??null,v.horodatage||now,lat,lng,now,v.cachets_obtenus??null,v.engagements_prescription??null,v.produits_habituels_prescription??null,v.constats_prescription??null,v.resume_visite??null,v.stock_observe??null,v.commande_photo_path??null,v.activites_menees??null];
+  const stmts=[];
+  if(existing){stmts.push(db.prepare("UPDATE visites SET "+columns.slice(4).map(c=>c+"=?").join(",")+" WHERE id=? AND vm_id=?").bind(...row.slice(4),visitId,session.id));stmts.push(db.prepare("DELETE FROM visite_produits WHERE visite_id=?").bind(visitId));}
+  else stmts.push(db.prepare("INSERT INTO visites ("+columns.join(",")+") VALUES ("+columns.map(()=>"?").join(",")+")").bind(...row));
+  for(const productId of products)stmts.push(db.prepare("INSERT OR IGNORE INTO visite_produits(visite_id,produit_id) VALUES(?,?)").bind(visitId,productId));
+  try{await db.batch(stmts);return json({ok:true,id:visitId},200,origin)}catch(error){console.error("SUPERVISOR_VISIT_SAVE_FAILED",String(error));return json({error:"visit_save_failed"},500,origin)}
+ }
+ return json({error:"invalid_action"},400,origin);
 }
 
 async function managementDailyReports(request,env,origin){
