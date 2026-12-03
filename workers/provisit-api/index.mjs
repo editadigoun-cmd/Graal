@@ -1848,6 +1848,37 @@ async function managementDashboardMetrics(request, env, origin) {
   return json({ sous_visites: sousVisites, scores_ponderes: scoresPonderes, mois: monthStart, semaine_debut: weekStart }, 200, origin);
 }
 
+async function managementClosurePhoto(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  if (!["admin","superviseur","superviseur_obs"].includes(session.role)) return json({ error: "role_not_allowed" }, 403, origin);
+  if (!env.PROVISIT_FILES) return json({ error: "file_storage_unavailable" }, 503, origin);
+  const path = new URL(request.url).searchParams.get("path") || "";
+  const match = path.match(/^daily-sheets\/([0-9a-f-]{36})\/(\\d{4}-\\d{2}-\\d{2})\/([0-9a-f-]{36})$/i);
+  if (!match) return json({ error: "invalid_photo_path" }, 400, origin);
+  const [, vmId, day] = match;
+  const [vm, closure] = await Promise.all([
+    env.PROVISIT_DB.prepare("SELECT equipe_id FROM profiles WHERE id=? AND role='vm' AND actif=1").bind(vmId).first(),
+    env.PROVISIT_DB.prepare("SELECT id FROM clotures_journalieres WHERE vm_id=? AND jour=? AND (photo_path=? OR photo_paths LIKE ?) LIMIT 1").bind(vmId,day,path,"%"+path+"%").first()
+  ]);
+  if (!vm || !closure) return json({ error: "photo_not_found" }, 404, origin);
+  if (session.role !== "admin") {
+    const assignment = await env.PROVISIT_DB.prepare("SELECT 1 AS ok FROM superviseur_equipes WHERE superviseur_id=? AND equipe_id=? LIMIT 1").bind(session.id,vm.equipe_id || "").first();
+    if (!assignment) return json({ error: "forbidden" }, 403, origin);
+  }
+  const object = await env.PROVISIT_FILES.get(path);
+  if (!object || object.customMetadata?.vm_id !== vmId || object.customMetadata?.jour !== day) {
+    return json({ error: "photo_not_found" }, 404, origin);
+  }
+  return new Response(object.body, { status:200, headers:{
+    "content-type":object.httpMetadata?.contentType || "application/octet-stream",
+    "content-length":String(object.size || 0),
+    "cache-control":"private, no-store",
+    "x-content-type-options":"nosniff",
+    ...(origin ? {"access-control-allow-origin":origin,"access-control-allow-headers":"Authorization, Content-Type","access-control-allow-methods":"GET, OPTIONS","vary":"Origin"} : {})
+  }});
+}
+
 async function managementMonthlyEvaluations(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
@@ -2076,6 +2107,7 @@ export default {
     if (url.pathname === "/api/management/dashboard/overview" && request.method === "GET") return managementDashboardOverview(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/metrics" && request.method === "GET") return managementDashboardMetrics(request, env, origin || "");
     if (url.pathname === "/api/management/evaluations/monthly" && request.method === "GET") return managementMonthlyEvaluations(request, env, origin || "");
+    if (url.pathname === "/api/management/closure-photo" && request.method === "GET") return managementClosurePhoto(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/progress" && request.method === "GET") return managementDashboardProgress(request, env, origin || "");
     if (url.pathname === "/api/management/portfolio" && request.method === "GET") return managementPortfolio(request, env, origin || "");
     if (url.pathname === "/api/management/clients" && request.method === "GET") return managementClients(request, env, origin || "");
