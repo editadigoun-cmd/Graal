@@ -280,13 +280,22 @@ async function login(request, env, origin) {
   }, 200, origin);
 }
 
+// Cache isolate-local très court : évite de relire les mêmes trois tables
+// à chaque appel API pendant la navigation, sans prolonger sensiblement une révocation.
+const SESSION_CACHE_TTL_MS = 15000;
+const sessionCache = new Map();
+
 async function authenticatedSession(request, env) {
   const authorization = request.headers.get("Authorization") || "";
   const match = authorization.match(/^Bearer\s+([A-Za-z0-9_-]{40,60})$/i);
   if (!match) return null;
   const tokenHash = await sha256(match[1]);
-  const now = new Date().toISOString();
-  return env.PROVISIT_DB.prepare(
+  const nowMs = Date.now();
+  const cached = sessionCache.get(tokenHash);
+  if (cached && cached.expiresAt > nowMs) return cached.session;
+  if (cached) sessionCache.delete(tokenHash);
+  const now = new Date(nowMs).toISOString();
+  const session = await env.PROVISIT_DB.prepare(
     `SELECT s.id AS session_id, u.id, u.email, p.*
      FROM auth_sessions s
      JOIN auth_users u ON u.id = s.user_id
@@ -295,6 +304,14 @@ async function authenticatedSession(request, env) {
        AND u.deleted_at IS NULL AND (u.banned_until IS NULL OR u.banned_until <= ?)
      LIMIT 1`
   ).bind(tokenHash, now, now).first();
+  if (session) {
+    if (sessionCache.size > 5000) {
+      for (const [key, value] of sessionCache) if (value.expiresAt <= nowMs) sessionCache.delete(key);
+      if (sessionCache.size > 5000) sessionCache.clear();
+    }
+    sessionCache.set(tokenHash, { session, expiresAt: nowMs + SESSION_CACHE_TTL_MS });
+  }
+  return session;
 }
 
 async function authMe(request, env, origin) {
