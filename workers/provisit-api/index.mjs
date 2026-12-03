@@ -2311,7 +2311,7 @@ async function downloadActivityPlanFile(request,env,origin){
   if(!["admin","superviseur","superviseur_obs"].includes(session.role))return json({error:"role_not_allowed"},403,origin);
   if(!env.PROVISIT_FILES)return json({error:"file_storage_unavailable"},503,origin);
   const path=new URL(request.url).searchParams.get("path")||"";
-  const match=path.match(/^activity-plans\\/([0-9a-f-]{36})\\/(\\d{4}-\\d{2}-01)\\/([0-9a-f-]{36})\\.([a-z0-9]{1,8})$/i);
+  const match=path.match(/^activity-plans\/([0-9a-f-]{36})\/(\d{4}-\d{2}-01)\/([0-9a-f-]{36})\.([a-z0-9]{1,8})$/i);
   if(!match)return json({error:"invalid_file_path"},400,origin);
   const [,supervisorId,month]=match;
   const plan=await env.PROVISIT_DB.prepare("SELECT equipe_id,contenu FROM plans_activites_mensuels WHERE superviseur_id=? AND mois=? ORDER BY created_at DESC LIMIT 1").bind(supervisorId,month).first();
