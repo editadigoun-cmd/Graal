@@ -3432,24 +3432,26 @@ async function managementSalesWeekly(request,env,origin){
  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
  if(!["admin","superviseur","superviseur_obs"].includes(session.role))return json({error:"role_not_allowed"},403,origin);
  const url=new URL(request.url),lab=url.searchParams.get("lab")||"",month=url.searchParams.get("month")||"";
- if(month&&!/^\d{4}-\d{2}$/.test(month))return json({error:"invalid_month"},400,origin);
+ const fromMonth=url.searchParams.get("from")||month,toMonth=url.searchParams.get("to")||month;
+ if((fromMonth&&!/^\\d{4}-\\d{2}$/.test(fromMonth))||(toMonth&&!/^\\d{4}-\\d{2}$/.test(toMonth))||(fromMonth&&toMonth&&fromMonth>toMonth))return json({error:"invalid_month_range"},400,origin);
  const db=env.PROVISIT_DB;
  const [labs,grossistes]=await Promise.all([
   db.prepare("SELECT id,nom FROM laboratoires ORDER BY nom").all(),
   db.prepare("SELECT id,nom FROM grossistes ORDER BY nom").all()
  ]);
- if(!lab)return json({labs:labs.results||[],grossistes:grossistes.results||[],products:[],sales:[],stockRows:[]},200,origin);
+ if(!lab)return json({labs:labs.results||[],grossistes:grossistes.results||[],products:[],sales:[],stockRows:[],monthlySnapshots:[],goals:[]},200,origin);
  const products=(await db.prepare("SELECT pp.produit_id AS id,p.nom,pp.pght FROM produits_pilotage pp JOIN produits p ON p.id=pp.produit_id WHERE pp.laboratoire_id=? ORDER BY p.nom").bind(lab).all()).results||[];
- if(!products.length)return json({labs:labs.results||[],grossistes:grossistes.results||[],products:[],sales:[],stockRows:[]},200,origin);
- if(!month)return json({labs:labs.results||[],grossistes:grossistes.results||[],products,sales:[],stockRows:[]},200,origin);
- const start=month+"-01",end=new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7)),0)).toISOString().slice(0,10);
- const marks=products.map(()=>"?").join(",");
- const ids=products.map(p=>p.id);
- const [sales,stockRows]=await Promise.all([
-  db.prepare("SELECT produit_id,grossiste_id,semaine_debut,quantite FROM ventes_hebdomadaires WHERE produit_id IN ("+marks+") AND semaine_debut>=? AND semaine_debut<=? ORDER BY semaine_debut").bind(...ids,start,end).all(),
-  db.prepare("SELECT produit_id,grossiste_id,semaine_debut,quantite FROM stocks_hebdomadaires WHERE produit_id IN ("+marks+") AND semaine_debut<=? ORDER BY semaine_debut DESC").bind(...ids,end).all()
+ if(!products.length)return json({labs:labs.results||[],grossistes:grossistes.results||[],products:[],sales:[],stockRows:[],monthlySnapshots:[],goals:[]},200,origin);
+ if(!fromMonth||!toMonth)return json({labs:labs.results||[],grossistes:grossistes.results||[],products,sales:[],stockRows:[],monthlySnapshots:[],goals:[]},200,origin);
+ const start=fromMonth+"-01",endExclusive=new Date(Date.UTC(Number(toMonth.slice(0,4)),Number(toMonth.slice(5,7)),1)).toISOString().slice(0,10);
+ const marks=products.map(()=>"?").join(","),ids=products.map(p=>p.id);
+ const [sales,stockRows,snapshots,goals]=await Promise.all([
+  db.prepare("SELECT produit_id,grossiste_id,semaine_debut,quantite FROM ventes_hebdomadaires WHERE produit_id IN ("+marks+") AND semaine_debut>=? AND semaine_debut<? ORDER BY semaine_debut").bind(...ids,start,endExclusive).all(),
+  db.prepare("SELECT produit_id,grossiste_id,semaine_debut,quantite FROM stocks_hebdomadaires WHERE produit_id IN ("+marks+") AND semaine_debut<? ORDER BY semaine_debut DESC").bind(...ids,endExclusive).all(),
+  db.prepare("SELECT produit_id,grossiste_id,report_month,cumulative_quantity AS quantite_cumulee FROM (SELECT produit_id,grossiste_id,report_month,cumulative_quantity,ROW_NUMBER() OVER(PARTITION BY produit_id,grossiste_id,report_month ORDER BY created_at DESC) AS rn FROM grossiste_sales_snapshots WHERE produit_id IN ("+marks+") AND report_month>=? AND report_month<?) WHERE rn=1 ORDER BY report_month").bind(...ids,start,endExclusive).all(),
+  month?db.prepare("SELECT produit_id,objectif_quantite FROM objectifs_mensuels_produits WHERE produit_id IN ("+marks+") AND mois=?").bind(...ids,month+"-01").all():Promise.resolve({results:[]})
  ]);
- return json({labs:labs.results||[],grossistes:grossistes.results||[],products,sales:sales.results||[],stockRows:stockRows.results||[]},200,origin);
+ return json({labs:labs.results||[],grossistes:grossistes.results||[],products,sales:sales.results||[],stockRows:stockRows.results||[],monthlySnapshots:snapshots.results||[],goals:goals.results||[]},200,origin);
 }
 
 async function managementDuoReports(request,env,origin){
