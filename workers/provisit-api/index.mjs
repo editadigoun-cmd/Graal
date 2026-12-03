@@ -29,7 +29,12 @@ function json(data, status = 200, origin = "") {
 
 function allowedOrigin(request, env) {
   const origin = request.headers.get("Origin") || "";
-  const allowed = String(env.APP_ORIGINS || "").split(",").map(v => v.trim()).filter(Boolean);
+  // Capacitor Android WebView uses https://localhost as its trusted app origin.
+  // Keep the configurable web allow-list and explicitly permit the native shell origin.
+  const allowed = [...new Set([
+    ...String(env.APP_ORIGINS || "").split(",").map(v => v.trim()).filter(Boolean),
+    "https://localhost"
+  ])];
   return !origin ? "" : (allowed.includes(origin) ? origin : null);
 }
 
