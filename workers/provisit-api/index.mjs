@@ -477,6 +477,31 @@ async function vmDailyClosure(request, env, origin, date) {
   return json({ data: row || null }, 200, origin);
 }
 
+async function deleteVmPlanningLine(request, env, origin, lineId) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  if (!lineId || lineId.length > 128) return json({ error: "invalid_line_id" }, 400, origin);
+  const line = await env.PROVISIT_DB.prepare(
+    `SELECT pl.id, pl.programme_id FROM programme_lignes pl
+     JOIN programmes_hebdomadaires ph ON ph.id = pl.programme_id
+     WHERE pl.id = ? AND ph.vm_id = ? AND ph.statut = 'BROUILLON' LIMIT 1`
+  ).bind(lineId, auth.session.id).first();
+  if (!line) return json({ error: "planning_line_not_found_or_locked" }, 404, origin);
+  try {
+    // Conserver les visites historiques en les détachant ; supprimer motifs et reports liés.
+    await env.PROVISIT_DB.batch([
+      env.PROVISIT_DB.prepare("UPDATE visites SET programme_ligne_id = NULL WHERE programme_ligne_id = ? AND vm_id = ?").bind(lineId, auth.session.id),
+      env.PROVISIT_DB.prepare("DELETE FROM visite_manquante_motifs WHERE programme_ligne_id = ?").bind(lineId),
+      env.PROVISIT_DB.prepare("DELETE FROM visites_reportees WHERE programme_ligne_id = ? AND vm_id = ?").bind(lineId, auth.session.id),
+      env.PROVISIT_DB.prepare("DELETE FROM programme_lignes WHERE id = ? AND programme_id = ?").bind(lineId, line.programme_id)
+    ]);
+    return json({ ok: true, id: lineId }, 200, origin);
+  } catch (error) {
+    console.error("VM_PLANNING_LINE_DELETE_FAILED", String(error));
+    return json({ error: "planning_line_delete_failed" }, 500, origin);
+  }
+}
+
 async function vmLineDetail(request, env, origin, lineId) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -624,6 +649,8 @@ export default {
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
+    const vmLineDeleteMatch = url.pathname.match(/^\\/api\\/vm\\/line\\/([^/]+)$/);
+    if (vmLineDeleteMatch && request.method === "DELETE") return deleteVmPlanningLine(request, env, origin || "", decodeURIComponent(vmLineDeleteMatch[1]));
     const vmLineMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
     if (vmLineMatch && request.method === "GET") return vmLineDetail(request, env, origin || "", decodeURIComponent(vmLineMatch[1]));
     if (url.pathname === "/api/vm/today" && request.method === "GET") return vmToday(request, env, origin || "", url.searchParams.get("date"));
