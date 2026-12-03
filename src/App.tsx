@@ -60,9 +60,6 @@ import ManagementSupervisorVisiteDetail from '@/routes/management/VisiteDetail'
 import PlanningVisitesSuperviseurs from '@/routes/management/PlanningVisitesSuperviseurs'
 const ManagementSuiviTerrain = lazy(() => import('@/routes/management/SuiviTerrain'))
 
-function ConfigError() {
-  return <div className="min-h-screen flex items-center justify-center bg-ink-900 px-6 text-center"><div className="max-w-sm"><p className="text-lg font-bold text-white">Configuration manquante</p><p className="mt-2 text-sm text-ink-300">Les variables d'environnement Supabase (<code>VITE_SUPABASE_URL</code>, <code>VITE_SUPABASE_PUBLISHABLE_KEY</code>) ne sont pas définies pour ce déploiement. Ajoutez-les dans Cloudflare Pages/Workers → Settings → Variables and Secrets, puis relancez un déploiement.</p></div></div>
-}
 function Gate({ children }: { children: React.ReactNode }) { const { loading } = useAuth(); if (loading) return <Splash />; return <>{children}</> }
 function RequireAuth({ children }: { children: React.ReactNode }) { const { session } = useAuth(); if (!session) return <Navigate to="/login" replace />; return <>{children}</> }
 function RoleRedirect() { const { session, profile } = useAuth(); if (!session) return <Navigate to="/login" replace />; if (!profile) return <Splash />; if (profile.role === 'vm') return <Navigate to="/app" replace />; return <Navigate to="/admin" replace /> }
@@ -70,7 +67,6 @@ function RequireManagement({ children }: { children: React.ReactNode }) { const 
 function RequireAdmin({ children }: { children: React.ReactNode }) { const { profile } = useAuth(); if (!profile) return <Splash />; if (profile.role !== 'admin') return <Navigate to="/admin" replace />; return <>{children}</> }
 
 export default function App() {
-  if (!import.meta.env.VITE_SUPABASE_URL || !import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY) return <ConfigError />
   return <AuthProvider><PushRegistration /><GlobalFeedbackPopup /><Gate><Routes>
     <Route path="/login" element={<Login />} /><Route path="/" element={<RoleRedirect />} />
     <Route path="/app" element={<RequireAuth><VmShell /></RequireAuth>}>
