@@ -6,6 +6,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatCard } from '@/components/ui/StatCard'
 import { IconCheckCircle, IconX, IconClock, IconCalendar, IconPill, IconUsers, IconAlert, IconSend, IconEye } from '@/components/ui/icons'
 import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { isoWeekMonday, nowBenin, deadlineSoumission } from '@/lib/time'
 import { JOURS } from '@/lib/rules'
@@ -109,43 +110,35 @@ export default function ManagementProgrammes() {
   const [derogBusy, setDerogBusy] = useState(false)
 
   async function load() {
-    const [{ data }, { data: br }, { data: fu }, vms, equipes, derogs] = await Promise.all([
-      supabase
-        .from('programmes_hebdomadaires')
-        .select('*, profiles!programmes_hebdomadaires_vm_id_fkey(full_name, equipe_id), programme_conformite(cible, quota_attendu, quantite_programmee, statut)')
-        .in('statut', ['BROUILLON', 'SOUMIS', 'VALIDE', 'VERROUILLE'])
-        .order('semaine_debut', { ascending: false })
-        .limit(100),
-      supabase
-        .from('programmes_hebdomadaires')
-        .select('id, semaine_debut, mode_pharmacie_uniquement, vm_id, delai_supplementaire_jusqu_a, profiles!programmes_hebdomadaires_vm_id_fkey(full_name)')
-        .eq('statut', 'BROUILLON')
-        .order('semaine_debut', { ascending: false })
-        .limit(100),
-      supabase.from('fusions_secteurs').select('*').order('created_at', { ascending: false }).limit(10),
-      supabase.from('profiles').select('id, full_name').eq('role', 'vm').eq('actif', true).order('full_name'),
-      supabase.from('equipes').select('id, nom').order('nom'),
-      (supabase as any).from('derogations_planning').select('*').order('semaine_debut', { ascending: false }).limit(100)
-    ])
-    setProgrammes((data as unknown as ProgrammeRow[]) ?? [])
-    setBrouillons((br as unknown as BrouillonRow[]) ?? [])
-    setFusions((fu as unknown as FusionRow[]) ?? [])
-    setVmOptions(((vms as any)?.data ?? []) as { id: string; full_name: string }[])
-    setEquipeOptions(((equipes as any)?.data ?? []) as { id: string; nom: string }[])
-    setDerogationsPlanning((((derogs as any)?.data ?? []) as DerogationPlanningRow[]))
-    setLoading(false)
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session expirée. Reconnectez-vous.')
+      const result = await provisitApi<{
+        programmes: ProgrammeRow[]
+        brouillons: BrouillonRow[]
+        fusions: FusionRow[]
+        vms: { id: string; full_name: string }[]
+        equipes: { id: string; nom: string }[]
+        derogations: DerogationPlanningRow[]
+      }>('/api/management/programmes', { token })
+      setProgrammes(result.programmes ?? [])
+      setBrouillons(result.brouillons ?? [])
+      setFusions(result.fusions ?? [])
+      setVmOptions(result.vms ?? [])
+      setEquipeOptions(result.equipes ?? [])
+      setDerogationsPlanning(result.derogations ?? [])
+      setForceMsg(null)
+    } catch (error) {
+      setForceMsg({ type: 'error', text: error instanceof Error ? error.message : 'Impossible de charger les programmes.' })
+    } finally {
+      setLoading(false)
+    }
   }
 
   useEffect(() => {
-    load()
-    // Sans ceci, un programme fraîchement soumis par un VM n'apparaît qu'après un
-    // rechargement manuel de la page — l'admin/superviseur voit la notification arriver
-    // mais pas le programme tant que l'écran n'est pas rouvert.
-    const channel = supabase
-      .channel('programmes-management')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'programmes_hebdomadaires' }, load)
-      .subscribe()
-    return () => { supabase.removeChannel(channel) }
+    void load()
+    const refresh = window.setInterval(() => { void load() }, 30000)
+    return () => window.clearInterval(refresh)
   }, [])
 
   const deadlinePassee = (semaineDebut: string) => nowBenin().isAfter(deadlineSoumission(semaineDebut))
@@ -188,42 +181,39 @@ export default function ManagementProgrammes() {
     setDetailLignes([])
     setDetailQuotas([])
     setDetailEquipeNom('')
-    const equipeId = p.profiles?.equipe_id
-    const [{ data }, { data: validations }, { data: quotas }, { data: equipe }] = await Promise.all([
-      supabase.from('programme_lignes')
-        .select('id, jour, type_visite, clients(id, nom, potentiel, specialite, centre)')
-        .eq('programme_id', p.id).order('ordre'),
-      supabase.from('programme_jours_validation').select('jour, statut, soumis_at').eq('programme_id', p.id),
-      equipeId ? supabase.from('quotas_cibles').select('cible, libelle, quota_hebdomadaire').eq('equipe_id', equipeId).order('ordre') : Promise.resolve({ data: [] as any[] }),
-      equipeId ? supabase.from('equipes').select('nom').eq('id', equipeId).maybeSingle() : Promise.resolve({ data: null as any })
-    ])
-    setDetailLignes((data as unknown as LigneRow[]) ?? [])
-    setDetailQuotas((quotas ?? []) as { cible: string; libelle: string; quota_hebdomadaire: number }[])
-    setDetailEquipeNom(equipe?.nom ?? '')
-    setDetailJours(Object.fromEntries((validations ?? []).map((v: any) => [v.jour, { statut: v.statut, soumis_at: v.soumis_at }])))
-    setDetailLoading(false)
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session expirée. Reconnectez-vous.')
+      const result = await provisitApi<{
+        detail: { lignes: LigneRow[]; validations: { jour: string; statut: string; soumis_at?: string | null }[]; quotas: { cible: string; libelle: string; quota_hebdomadaire: number }[]; equipe_nom: string }
+      }>(`/api/management/programmes?programme_id=${encodeURIComponent(p.id)}`, { token })
+      setDetailLignes(result.detail?.lignes ?? [])
+      setDetailQuotas(result.detail?.quotas ?? [])
+      setDetailEquipeNom(result.detail?.equipe_nom ?? '')
+      setDetailJours(Object.fromEntries((result.detail?.validations ?? []).map((v) => [v.jour, { statut: v.statut, soumis_at: v.soumis_at }])))
+    } catch (error) {
+      setForceMsg({ type: 'error', text: error instanceof Error ? error.message : 'Impossible de charger le détail.' })
+    } finally {
+      setDetailLoading(false)
+    }
   }
 
   async function chargerClientsSamedi(programme: ProgrammeRow) {
     setSamediLoading(true)
     setSamediClientId('')
-    const { data, error } = await supabase
-      .from('portefeuille')
-      .select('clients(id, nom, potentiel, specialite, centre, secteur, actif)')
-      .eq('vm_id', programme.vm_id)
-      .order('client_id')
-    if (error) {
-      setForceMsg({ type: 'error', text: 'Impossible de charger le portefeuille de Chadrac : ' + error.message })
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session expirée. Reconnectez-vous.')
+      const result = await provisitApi<{ saturday_clients: { id: string; nom: string; potentiel: string; specialite: string | null; centre: string | null }[] }>(
+        `/api/management/programmes?saturday_programme_id=${encodeURIComponent(programme.id)}`, { token }
+      )
+      setSamediClients(result.saturday_clients ?? [])
+    } catch (error) {
+      setForceMsg({ type: 'error', text: 'Impossible de charger le portefeuille : ' + (error instanceof Error ? error.message : 'erreur inconnue') })
       setSamediClients([])
-    } else {
-      const dejaProgrammes = new Set(detailLignes.map((ligne) => ligne.clients?.id).filter(Boolean))
-      const clients = ((data ?? []) as unknown as { clients: { id: string; nom: string; potentiel: string; specialite: string | null; centre: string | null; secteur: string | null; actif: boolean } | null }[])
-        .map((row) => row.clients)
-        .filter((client): client is NonNullable<typeof client> => !!client && client.actif && client.secteur === 'A' && !dejaProgrammes.has(client.id))
-        .map(({ id, nom, potentiel, specialite, centre }) => ({ id, nom, potentiel, specialite, centre }))
-      setSamediClients(clients)
+    } finally {
+      setSamediLoading(false)
     }
-    setSamediLoading(false)
   }
 
   async function ajouterClientSamedi() {
@@ -353,11 +343,17 @@ export default function ManagementProgrammes() {
     setDerogProgrammeId(programmeId)
     setDerogClientId('')
     setDerogClients([])
-    const vmId = brouillons.find((b) => b.id === programmeId)?.vm_id
-    if (!vmId) return
-    const { data } = await supabase.from('portefeuille').select('clients(id, nom)').eq('vm_id', vmId).order('client_id')
-    setDerogClients(((data ?? []) as unknown as { clients: { id: string; nom: string } | null }[])
-      .map((r) => r.clients).filter((c): c is { id: string; nom: string } => !!c))
+    if (!programmeId) return
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session expirée. Reconnectez-vous.')
+      const result = await provisitApi<{ derogation_clients: { id: string; nom: string }[] }>(
+        `/api/management/programmes?derogation_programme_id=${encodeURIComponent(programmeId)}`, { token }
+      )
+      setDerogClients(result.derogation_clients ?? [])
+    } catch (error) {
+      setForceMsg({ type: 'error', text: error instanceof Error ? error.message : 'Impossible de charger les clients.' })
+    }
   }
 
   async function accorderDerogation() {
