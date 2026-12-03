@@ -5,6 +5,7 @@ import { isoWeekMonday } from '@/lib/time'
 import dayjs from 'dayjs'
 import type { Database } from '@/types/database'
 import { getOfflineSnapshot, saveOfflineSnapshot } from '@/lib/offlineCache'
+import { provisitApi } from '@/lib/provisitApi'
 
 type Programme = Database['public']['Tables']['programmes_hebdomadaires']['Row']
 type Ligne = Database['public']['Tables']['programme_lignes']['Row'] & {
@@ -149,8 +150,27 @@ export function usePlanning() {
 
     const debutMois = dayjs(semaineDebut).startOf('month').format('YYYY-MM-DD')
     const finMois = dayjs(semaineDebut).add(4, 'day').startOf('month').add(1, 'month').format('YYYY-MM-DD')
-    const [{ data: lignesData, error: lignesError }, { data: portefeuilleData, error: portefeuilleError }, { data: visitesData, error: visitesError }, { data: vmSecteursData, error: vmSecteursError }] = await Promise.all([
-      supabase.from('programme_lignes').select('*, clients(id, nom, potentiel, specialite, centre)').eq('programme_id', prog!.id).order('ordre'),
+    let lignesData: Ligne[] = []
+    let lignesError: Error | null = null
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous pour actualiser le planning.')
+      const planningApi = await provisitApi<{ programme: Programme | null; lignes: Array<{
+        id: string; programme_id: string; client_id: string; jour: Ligne['jour'];
+        type_visite: Ligne['type_visite']; ordre: number; created_at: string;
+        client_nom: string; centre: string | null; specialite: string | null;
+        potentiel: string | null; secteur: string | null;
+      }> }>(`/api/vm/planning?week=${semaineDebut}`, { token })
+      if (planningApi.programme?.id !== prog!.id) throw new Error('Le planning D1 ne correspond pas au programme sélectionné.')
+      lignesData = (planningApi.lignes ?? []).map((row) => ({
+        id: row.id, programme_id: row.programme_id, client_id: row.client_id,
+        jour: row.jour, type_visite: row.type_visite, ordre: row.ordre, created_at: row.created_at,
+        clients: { id: row.client_id, nom: row.client_nom, potentiel: row.potentiel, specialite: row.specialite, centre: row.centre }
+      })) as Ligne[]
+    } catch (cause) {
+      lignesError = cause instanceof Error ? cause : new Error('Impossible de charger les lignes du planning via Provisit.')
+    }
+    const [{ data: portefeuilleData, error: portefeuilleError }, { data: visitesData, error: visitesError }, { data: vmSecteursData, error: vmSecteursError }] = await Promise.all([
       supabase.from('portefeuille').select('client_id').eq('vm_id', vmId),
       supabase.from('visites').select('client_id, jour').eq('vm_id', vmId).in('statut', ['REALISEE', 'HORS_PROGRAMME']).gte('jour', debutMois).lt('jour', finMois),
       supabase.from('vm_secteurs').select('secteur').eq('vm_id', vmId)
