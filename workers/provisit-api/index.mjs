@@ -1752,6 +1752,35 @@ async function managementClients(request, env, origin) {
   }, 200, origin);
 }
 
+async function managementDashboardOverview(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  if (!["admin","superviseur","superviseur_obs"].includes(session.role)) return json({ error: "role_not_allowed" }, 403, origin);
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone:"Africa/Porto-Novo", year:"numeric", month:"2-digit", day:"2-digit" }).format(new Date());
+  const next = new Date(today + "T00:00:00Z");
+  next.setUTCDate(next.getUTCDate() + ((8 - next.getUTCDay()) % 7 || 7));
+  const nextWeek = next.toISOString().slice(0,10);
+  const teamRows = await env.PROVISIT_DB.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all();
+  const teamIds = (teamRows.results || []).map(r => r.equipe_id);
+  const scope = session.role === "admin" ? "" : teamIds.length ? " AND p.equipe_id IN (" + teamIds.map(()=>"?").join(",") + ")" : " AND 1=0";
+  const bindScope = session.role === "admin" ? [] : teamIds;
+  const [notifications, closures, programmes, birthdays, ownVisits] = await Promise.all([
+    env.PROVISIT_DB.prepare("SELECT id,titre,corps,created_at FROM notifications WHERE profile_id IS NULL OR profile_id=? ORDER BY created_at DESC LIMIT 8").bind(session.id).all(),
+    env.PROVISIT_DB.prepare("SELECT c.id,c.vm_id,c.statut,c.heure_cloture,c.photo_path,c.en_retard,p.full_name AS vm_name FROM clotures_journalieres c JOIN profiles p ON p.id=c.vm_id WHERE c.jour=?"+(scope ? " AND p.equipe_id IN ("+teamIds.map(()=>"?").join(",")+")" : "")+" ORDER BY p.full_name").bind(today,...(session.role === "admin" ? [] : teamIds)).all(),
+    env.PROVISIT_DB.prepare("SELECT vm_id FROM programmes_hebdomadaires WHERE semaine_debut=?").bind(nextWeek).all(),
+    env.PROVISIT_DB.prepare("SELECT a.id,a.nom AS full_name,a.date_anniversaire,'vm' AS role FROM anniversaires_collaborateurs a ORDER BY a.date_anniversaire").all(),
+    session.role === "superviseur" ? env.PROVISIT_DB.prepare("SELECT COUNT(*) AS count FROM visites WHERE vm_id=? AND jour=? AND statut='REALISEE'").bind(session.id,today).first() : Promise.resolve({count:0})
+  ]);
+  const closureRows = (closures.results || []);
+  return json({
+    date:today, semaine_prochaine:nextWeek,
+    alertes:notifications.results || [], clotures:closureRows,
+    programmes_semaine_prochaine:(programmes.results || []).map(r=>r.vm_id),
+    anniversaires:birthdays.results || [],
+    superviseur_visites:Number(ownVisits?.count || 0)
+  },200,origin);
+}
+
 async function managementDashboardProgress(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
@@ -1925,6 +1954,7 @@ export default {
     if (url.pathname === "/api/push/devices" && ["GET", "POST", "DELETE"].includes(request.method)) return pushDevice(request, env, origin || "");
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
+    if (url.pathname === "/api/management/dashboard/overview" && request.method === "GET") return managementDashboardOverview(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/progress" && request.method === "GET") return managementDashboardProgress(request, env, origin || "");
     if (url.pathname === "/api/management/portfolio" && request.method === "GET") return managementPortfolio(request, env, origin || "");
     if (url.pathname === "/api/management/clients" && request.method === "GET") return managementClients(request, env, origin || "");
