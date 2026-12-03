@@ -342,6 +342,24 @@ async function vmPortfolio(request, env, origin) {
   }, 200, origin);
 }
 
+async function vmProgrammes(request, env, origin, weeksParam) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const weeks = [...new Set(String(weeksParam || "").split(",").map(value => value.trim()).filter(Boolean))];
+  if (!weeks.length || weeks.length > 2 || weeks.some(value =>
+    !validIsoDate(value) || new Date(value + "T00:00:00Z").getUTCDay() !== 1
+  )) {
+    return json({ error: "invalid_week_list" }, 400, origin);
+  }
+  const placeholders = weeks.map(() => "?").join(", ");
+  const rows = await env.PROVISIT_DB.prepare(
+    `SELECT * FROM programmes_hebdomadaires
+     WHERE vm_id = ? AND semaine_debut IN (${placeholders})
+     ORDER BY semaine_debut`
+  ).bind(auth.session.id, ...weeks).all();
+  return json({ data: rows.results || [] }, 200, origin);
+}
+
 async function vmPlanningMetrics(request, env, origin, from, to) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -680,6 +698,7 @@ export default {
     if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
+    if (url.pathname === "/api/vm/programmes" && request.method === "GET") return vmProgrammes(request, env, origin || "", url.searchParams.get("weeks"));
     if (url.pathname === "/api/vm/planning/metrics" && request.method === "GET") return vmPlanningMetrics(request, env, origin || "", url.searchParams.get("from"), url.searchParams.get("to"));
     if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
     const vmLineDeleteMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
