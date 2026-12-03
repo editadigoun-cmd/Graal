@@ -1304,8 +1304,8 @@ async function finishVmGarde(request,env,origin){
   await env.PROVISIT_DB.prepare("UPDATE gardes SET statut='TERMINEE',terminee_at=?,photo_path=?,photo_paths=?,photo_latitude=?,photo_longitude=? WHERE id=? AND vm_id=?").bind(now,paths[0],JSON.stringify(paths),lat,lon,garde.id,auth.session.id).run();
   const vm=await env.PROVISIT_DB.prepare("SELECT full_name,equipe_id FROM profiles WHERE id=?").bind(auth.session.id).first();
   const recipients=await env.PROVISIT_DB.prepare(
-    "SELECT DISTINCT profile_id FROM (SELECT superviseur_id AS profile_id FROM superviseur_equipes WHERE equipe_id=? UNION SELECT id AS profile_id FROM profiles WHERE role='admin') WHERE profile_id IS NOT NULL"
-  ).bind(vm?.equipe_id||"").all();
+    "SELECT superviseur_id AS profile_id FROM superviseur_equipes WHERE equipe_id=? AND superviseur_id IS NOT NULL UNION SELECT id AS profile_id FROM profiles WHERE role='admin' AND NOT EXISTS (SELECT 1 FROM superviseur_equipes WHERE equipe_id=? AND superviseur_id IS NOT NULL)"
+  ).bind(vm?.equipe_id||"",vm?.equipe_id||"").all();
   const notificationStatements=(recipients.results||[]).map(r=>env.PROVISIT_DB.prepare(
     "INSERT INTO notifications (id,profile_id,type,titre,corps,lue,metadata,created_at) VALUES (?,?,'GARDE_TERMINEE','Garde terminée',?,0,?,?)"
   ).bind(crypto.randomUUID(),r.profile_id,(vm?.full_name||"Un VM")+" a terminé sa garde du "+jour+".",JSON.stringify({vm_id:auth.session.id,jour}),now));
