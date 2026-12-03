@@ -6,7 +6,7 @@ import { Switch } from '@/components/ui/Switch'
 import { AvatarUpload } from '@/components/ui/AvatarUpload'
 import { IconCheck, IconLock, IconLogout, IconBell } from '@/components/ui/icons'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { isPushSupported, isSubscribedToPush, subscribeToPush, unsubscribeFromPush } from '@/lib/pushNotifications'
 
 const ROLE_LABEL: Record<string, string> = { admin: 'Administrateur', superviseur: 'Superviseur', superviseur_obs: 'Superviseur OBS · Observateur', vm: 'Visiteur médical' }
@@ -34,10 +34,10 @@ export default function ManagementProfil() {
     if (!profile) return
     setFullName(profile.full_name)
     setPhone(profile.phone ?? '')
-    if (profile.role === 'superviseur' || profile.role === 'superviseur_obs') {
-      supabase.from('superviseur_equipes').select('equipes(nom)').eq('superviseur_id', profile.id)
-        .then(({ data }) => setEquipesSupervisees((data ?? []).map((d: any) => d.equipes?.nom).filter(Boolean)))
-    }
+    const token = localStorage.getItem('provisit_access_token') || ''
+    provisitApi<{ supervised_teams: string[] }>('/api/profile/summary', { token })
+      .then(data => setEquipesSupervisees(data.supervised_teams ?? []))
+      .catch(() => setEquipesSupervisees([]))
     setPushSupported(isPushSupported())
     isSubscribedToPush(profile.id).then(setPushEnabled)
   }, [profile])
@@ -61,8 +61,12 @@ export default function ManagementProfil() {
     if (!profile) return
     setSavingInfo(true)
     setInfoError('')
-    const { error } = await supabase.from('profiles').update({ full_name: fullName, phone: phone || null }).eq('id', profile.id)
-    if (error) { setSavingInfo(false); setInfoError(error.message); return }
+    try {
+      const token = localStorage.getItem('provisit_access_token') || ''
+      await provisitApi('/api/profile', { token, method: 'PATCH', body: { full_name: fullName, phone } })
+    } catch (error) {
+      setSavingInfo(false); setInfoError(error instanceof Error ? error.message : 'Enregistrement impossible.'); return
+    }
     await refreshProfile()
     setSavingInfo(false)
     setInfoSaved(true)
@@ -81,9 +85,13 @@ export default function ManagementProfil() {
       return
     }
     setSavingPassword(true)
-    const { error } = await supabase.auth.updateUser({ password })
+    let passwordError = ''
+    try {
+      const token = localStorage.getItem('provisit_access_token') || ''
+      await provisitApi('/api/profile/password', { token, method: 'POST', body: { password } })
+    } catch (error) { passwordError = error instanceof Error ? error.message : 'Modification impossible.' }
     setSavingPassword(false)
-    if (error) setPasswordMsg({ type: 'error', text: error.message })
+    if (passwordError) setPasswordMsg({ type: 'error', text: passwordError })
     else {
       setPasswordMsg({ type: 'success', text: 'Mot de passe mis à jour.' })
       setPassword('')
