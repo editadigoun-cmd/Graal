@@ -805,11 +805,13 @@ async function saveVmVisit(request, env, origin) {
     line = await env.PROVISIT_DB.prepare(
       `SELECT pl.id, pl.client_id, pl.type_visite, pl.jour, pl.programme_id,
               p.statut AS programme_statut, p.semaine_debut,
-              jv.statut AS jour_statut
+              jv.statut AS jour_statut, vr.jour_report AS date_report
        FROM programme_lignes pl
        JOIN programmes_hebdomadaires p ON p.id=pl.programme_id
        LEFT JOIN programme_jours_validation jv
          ON jv.programme_id=pl.programme_id AND jv.jour=pl.jour
+       LEFT JOIN visites_reportees vr
+         ON vr.programme_ligne_id=pl.id AND vr.vm_id=p.vm_id
        WHERE pl.id=? AND p.vm_id=? LIMIT 1`
     ).bind(lineId, auth.session.id).first();
     if (!line) return json({ error: "programme_line_not_found" }, 404, origin);
@@ -817,11 +819,13 @@ async function saveVmVisit(request, env, origin) {
     if (!["VALIDE","VERROUILLE"].includes(line.programme_statut) && line.jour_statut !== "VALIDE") {
       return json({ error: "programme_not_validated" }, 403, origin);
     }
-    if (line.jour !== new Date(jour+"T12:00:00Z").toLocaleDateString("fr-FR",{weekday:"long",timeZone:"UTC"}).toUpperCase()) {
-      const map={LUNDI:0,MARDI:1,MERCREDI:2,JEUDI:3,VENDREDI:4,SAMEDI:5};
-      const date=new Date(line.semaine_debut+"T12:00:00Z"); date.setUTCDate(date.getUTCDate()+(map[line.jour]??-99));
-      if(date.toISOString().slice(0,10)!==jour) return json({error:"visit_date_mismatch"},400,origin);
-    }
+    const weekdayOffset={LUNDI:0,MARDI:1,MERCREDI:2,JEUDI:3,VENDREDI:4,SAMEDI:5};
+    const sourceDate=new Date(line.semaine_debut+"T12:00:00Z");
+    const offset=weekdayOffset[String(line.jour||"").trim().toUpperCase()];
+    if(offset===undefined)return json({error:"invalid_programme_weekday"},400,origin);
+    sourceDate.setUTCDate(sourceDate.getUTCDate()+offset);
+    const expectedVisitDate=line.date_report||sourceDate.toISOString().slice(0,10);
+    if(expectedVisitDate!==jour)return json({error:"visit_date_mismatch",message:"Cette visite est prévue à une autre date. Vérifiez le report de la visite."},400,origin);
     clientId=line.client_id;
   } else {
     if (!String(body.motif_hors_programme_commentaire||"").trim()) return json({error:"visit_reason_required"},400,origin);
