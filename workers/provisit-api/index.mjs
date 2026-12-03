@@ -1781,6 +1781,73 @@ async function managementDashboardOverview(request, env, origin) {
   },200,origin);
 }
 
+async function managementDashboardMetrics(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  if (!["admin","superviseur","superviseur_obs"].includes(session.role)) return json({ error: "role_not_allowed" }, 403, origin);
+  const now = new Date();
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone:"Africa/Porto-Novo", year:"numeric", month:"2-digit", day:"2-digit" }).format(now);
+  const monthStart = today.slice(0,7) + "-01";
+  const monday = new Date(today + "T00:00:00Z");
+  monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+  const weekStart = monday.toISOString().slice(0,10);
+  const links = ["superviseur","superviseur_obs"].includes(session.role)
+    ? await env.PROVISIT_DB.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all()
+    : { results: [] };
+  const teamIds = (links.results || []).map(row => row.equipe_id).filter(Boolean);
+  if (session.role !== "admin" && !teamIds.length) return json({ sous_visites: [], scores_ponderes: [] }, 200, origin);
+  const scopeSql = session.role === "admin" ? "" : " AND p.equipe_id IN (" + teamIds.map(() => "?").join(",") + ")";
+  const scopeParams = session.role === "admin" ? [] : teamIds;
+  const [frequency, justifications, weighted] = await Promise.all([
+    env.PROVISIT_DB.prepare(
+      `SELECT c.id AS client_id,c.nom,c.potentiel,c.frequence_visite_mensuelle,p.vm_id,
+              p.full_name AS vm_nom,p.equipe_id,
+              SUM(CASE WHEN v.id IS NOT NULL THEN 1 ELSE 0 END) AS visites_mois_courant
+       FROM clients c
+       JOIN portefeuille pf ON pf.client_id=c.id
+       JOIN profiles p ON p.id=pf.vm_id AND p.role='vm' AND p.actif=1
+       LEFT JOIN visites v ON v.client_id=c.id AND v.vm_id=p.id AND v.statut='REALISEE' AND v.jour>=?
+       WHERE c.actif=1 AND c.frequence_visite_mensuelle>0 ${scopeSql}
+       GROUP BY c.id,c.nom,c.potentiel,c.frequence_visite_mensuelle,p.vm_id,p.full_name,p.equipe_id
+       HAVING SUM(CASE WHEN v.id IS NOT NULL THEN 1 ELSE 0 END)<c.frequence_visite_mensuelle
+       ORDER BY p.full_name,c.nom`
+    ).bind(monthStart,...scopeParams).all(),
+    env.PROVISIT_DB.prepare(
+      `SELECT jf.client_id,jf.vm_id FROM justifications_frequence jf
+       JOIN profiles p ON p.id=jf.vm_id WHERE jf.mois=? ${scopeSql.replaceAll("p.equipe_id","p.equipe_id")}`
+    ).bind(monthStart,...scopeParams).all(),
+    env.PROVISIT_DB.prepare(
+      `SELECT ph.vm_id, p.full_name AS vm_nom, p.equipe_id,
+              SUM(COALESCE(ps.poids,1)) AS points_prevus,
+              SUM(CASE WHEN v.statut='REALISEE' THEN COALESCE(ps.poids,1) ELSE 0 END) AS points_realises
+       FROM programme_lignes pl
+       JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id
+       JOIN profiles p ON p.id=ph.vm_id AND p.role='vm'
+       JOIN clients c ON c.id=pl.client_id
+       LEFT JOIN poids_specialite_visite ps ON ps.equipe_id=p.equipe_id AND ps.specialite=c.specialite
+       LEFT JOIN visites v ON v.programme_ligne_id=pl.id AND v.vm_id=ph.vm_id
+       LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour
+       WHERE ph.semaine_debut=? AND pl.type_visite='MEDICAL'
+         AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE') ${scopeSql}
+       GROUP BY ph.vm_id,p.full_name,p.equipe_id
+       ORDER BY p.full_name`
+    ).bind(weekStart,...scopeParams).all()
+  ]);
+  const justified = new Set((justifications.results || []).map(row => row.client_id + ":" + row.vm_id));
+  const sousVisites = (frequency.results || []).map(row => ({
+    client_id: row.client_id, nom: row.nom, potentiel: row.potentiel, vm_id: row.vm_id,
+    vm_nom: row.vm_nom, equipe_id: row.equipe_id,
+    visites_mois_courant: Number(row.visites_mois_courant || 0),
+    frequence_visite_mensuelle: Number(row.frequence_visite_mensuelle || 0),
+    justifie: justified.has(row.client_id + ":" + row.vm_id)
+  }));
+  const scoresPonderes = (weighted.results || []).map(row => ({
+    vm_id: row.vm_id, vm_nom: row.vm_nom, equipe_id: row.equipe_id,
+    score: Number(row.points_prevus) > 0 ? Math.round(1000 * Number(row.points_realises || 0) / Number(row.points_prevus)) / 10 : 0
+  }));
+  return json({ sous_visites: sousVisites, scores_ponderes: scoresPonderes, mois: monthStart, semaine_debut: weekStart }, 200, origin);
+}
+
 async function managementDashboardProgress(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
@@ -1955,6 +2022,7 @@ export default {
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/overview" && request.method === "GET") return managementDashboardOverview(request, env, origin || "");
+    if (url.pathname === "/api/management/dashboard/metrics" && request.method === "GET") return managementDashboardMetrics(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/progress" && request.method === "GET") return managementDashboardProgress(request, env, origin || "");
     if (url.pathname === "/api/management/portfolio" && request.method === "GET") return managementPortfolio(request, env, origin || "");
     if (url.pathname === "/api/management/clients" && request.method === "GET") return managementClients(request, env, origin || "");
