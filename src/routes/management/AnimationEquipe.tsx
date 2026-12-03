@@ -152,7 +152,7 @@ export default function ManagementAnimationEquipe() {
               <Card key={a.id} className="flex items-center gap-3">
                 <div className="rounded-xl bg-royal-50 p-2 text-royal-600"><IconStethoscope className="h-4 w-4" /></div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs font-semibold text-ink-800">{TYPE_LABEL[a.type]}{a.vm_name ? ` · ${a.profiles.full_name}` : ''}</p>
+                  <p className="text-xs font-semibold text-ink-800">{TYPE_LABEL[a.type]}{a.vm_name ? ` · ${a.vm_name}` : ''}</p>
                   <p className="text-[10px] text-ink-400">{dayjs(a.jour).format('DD/MM/YYYY')}</p>
                   {a.notes && <p className="text-[11px] text-ink-500 mt-1">{a.notes}</p>}
                 </div>
