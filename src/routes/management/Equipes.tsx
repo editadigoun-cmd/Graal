@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatCard } from '@/components/ui/StatCard'
 import { IconPlus, IconUsers, IconCheckCircle, IconSearch, IconSend, IconLock, IconX } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import type { Database } from '@/types/database'
 
@@ -42,35 +42,38 @@ export default function ManagementEquipes() {
   const [memberForm, setMemberForm] = useState({ full_name: '', role: 'vm' as Role, equipe_id: '', secteur: 'A' as 'A' | 'B' })
   const [savingMember, setSavingMember] = useState(false)
 
+  const token = session?.access_token ?? ''
   async function load() {
-    const [{ data: eq }, { data: pr }, { data: se }] = await Promise.all([
-      supabase.from('equipes').select('*').order('nom'),
-      supabase.from('profiles').select('*').order('full_name'),
-      supabase.from('superviseur_equipes').select('*')
-    ])
-    setEquipes(eq ?? [])
-    setProfiles(pr ?? [])
-    setSuperviseurEquipes(se ?? [])
-    setLoading(false)
+    try {
+      const data = await provisitApi<{equipes:Equipe[];profiles:Profile[];superviseur_equipes:SuperviseurEquipe[]}>('/api/management/team-members',{token})
+      setEquipes(data.equipes ?? [])
+      setProfiles(data.profiles ?? [])
+      setSuperviseurEquipes(data.superviseur_equipes ?? [])
+    } catch (error) {
+      setNotice({type:'error',text:error instanceof Error ? error.message : 'Impossible de charger les équipes.'})
+    } finally { setLoading(false) }
   }
   useEffect(() => { load() }, [])
 
+  async function mutate(payload: Record<string, unknown>) {
+    return provisitApi('/api/management/team-members',{token,method:'PATCH',body:payload})
+  }
   async function assignerEquipe(superviseurId: string, equipeId: string) {
     if (!equipeId) return
-    const { error } = await supabase.from('superviseur_equipes').insert({ superviseur_id: superviseurId, equipe_id: equipeId })
-    if (error) setNotice({ type: 'error', text: error.message }); else load()
+    try { await mutate({action:'assign_team',superviseur_id:superviseurId,equipe_id:equipeId}); await load() }
+    catch (error) { setNotice({type:'error',text:error instanceof Error ? error.message : 'Erreur lors du rattachement.'}) }
   }
   async function retirerEquipe(superviseurId: string, equipeId: string) {
-    const { error } = await supabase.from('superviseur_equipes').delete().eq('superviseur_id', superviseurId).eq('equipe_id', equipeId)
-    if (error) setNotice({ type: 'error', text: error.message }); else load()
+    try { await mutate({action:'remove_team',superviseur_id:superviseurId,equipe_id:equipeId}); await load() }
+    catch (error) { setNotice({type:'error',text:error instanceof Error ? error.message : 'Erreur lors du retrait.'}) }
   }
   async function changerEquipe(profileId: string, equipeId: string) {
-    const { error } = await supabase.from('profiles').update({ equipe_id: equipeId || null }).eq('id', profileId)
-    if (error) setNotice({ type: 'error', text: error.message }); else load()
+    try { await mutate({action:'set_team',id:profileId,equipe_id:equipeId || null}); await load() }
+    catch (error) { setNotice({type:'error',text:error instanceof Error ? error.message : 'Erreur de mise à jour.'}) }
   }
   async function changerSecteur(profileId: string, secteur: string) {
-    const { error } = await supabase.from('profiles').update({ secteur: (secteur || null) as 'A' | 'B' | null }).eq('id', profileId)
-    if (error) setNotice({ type: 'error', text: error.message }); else load()
+    try { await mutate({action:'set_sector',id:profileId,secteur:secteur || null}); await load() }
+    catch (error) { setNotice({type:'error',text:error instanceof Error ? error.message : 'Erreur de mise à jour.'}) }
   }
   function ouvrirModification(p: Profile) {
     setMemberEditing(p)
@@ -83,72 +86,66 @@ export default function ManagementEquipes() {
     if (!full_name) { setNotice({ type: 'error', text: 'Le nom est obligatoire.' }); return }
     if (memberForm.role === 'vm' && !memberForm.equipe_id) { setNotice({ type: 'error', text: 'Sélectionnez une équipe pour ce VM.' }); return }
     setSavingMember(true); setNotice(null)
-    const payload = {
-      full_name,
-      role: memberForm.role,
-      equipe_id: memberForm.role === 'vm' ? memberForm.equipe_id : null,
-      secteur: memberForm.role === 'vm' ? memberForm.secteur : null
-    }
-    const { error } = await supabase.from('profiles').update(payload).eq('id', memberEditing.id)
-    if (error) {
-      setNotice({ type: 'error', text: error.message })
-      setSavingMember(false)
-      return
-    }
-    if (['superviseur', 'superviseur_obs'].includes(memberEditing.role) && !['superviseur', 'superviseur_obs'].includes(memberForm.role)) {
-      const { error: removeError } = await supabase.from('superviseur_equipes').delete().eq('superviseur_id', memberEditing.id)
-      if (removeError) setNotice({ type: 'error', text: removeError.message })
-    }
-    setSavingMember(false)
-    setMemberEditing(null)
-    setNotice({ type: 'success', text: 'Les informations du membre ont été mises à jour.' })
-    await load()
+    try {
+      await mutate({action:'update_member',id:memberEditing.id,full_name,role:memberForm.role,equipe_id:memberForm.role === 'vm' ? memberForm.equipe_id : null,secteur:memberForm.role === 'vm' ? memberForm.secteur : null})
+      setMemberEditing(null)
+      setNotice({type:'success',text:'Les informations du membre ont été mises à jour.'})
+      await load()
+    } catch (error) {
+      setNotice({type:'error',text:error instanceof Error ? error.message : 'Impossible de modifier ce membre.'})
+    } finally { setSavingMember(false) }
   }
   async function toggleActif(p: Profile) {
     setRowBusy(p.id); setNotice(null)
-    const { error } = await supabase.from('profiles').update({ actif: !p.actif }).eq('id', p.id)
-    setRowBusy(null)
-    if (error) setNotice({ type: 'error', text: error.message }); else { setNotice({ type: 'success', text: p.actif ? `${p.full_name} a été désactivé(e).` : `${p.full_name} a été réactivé(e).` }); load() }
+    try {
+      await mutate({action:'set_active',id:p.id,actif:!p.actif})
+      setNotice({type:'success',text:p.actif ? `${p.full_name} a été désactivé(e).` : `${p.full_name} a été réactivé(e).`})
+      await load()
+    } catch (error) { setNotice({type:'error',text:error instanceof Error ? error.message : 'Erreur de mise à jour.'}) }
+    finally { setRowBusy(null) }
   }
   async function renvoyerInvitation(p: Profile) {
-    if (!p.email) return
     setRowBusy(p.id); setNotice(null)
-    const { data: sess } = await supabase.auth.getSession(); const token = sess.session?.access_token
     try {
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/create-user`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ email: p.email, resend: true }) })
-      const body = await res.json(); if (!res.ok) throw new Error(body.error ?? 'Erreur inconnue')
-      setNotice({ type: 'success', text: `Invitation renvoyée à ${p.email}.` })
-    } catch (err) { setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Erreur inconnue' }) } finally { setRowBusy(null) }
+      await mutate({action:'resend_invitation',id:p.id})
+      setNotice({type:'success',text:`Invitation renvoyée à ${p.email}.`})
+    } catch (error) { setNotice({type:'error',text:error instanceof Error ? error.message : 'Erreur lors de l’envoi.'}) }
+    finally { setRowBusy(null) }
   }
   async function modifierEmail(id: string) {
     const email = editEmailValue.trim(); if (!email) return
     setRowBusy(id); setNotice(null)
-    const { data: sess } = await supabase.auth.getSession(); const token = sess.session?.access_token
     try {
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/update-user-email`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ id, email }) })
-      const body = await res.json(); if (!res.ok) throw new Error(body.error ?? 'Erreur inconnue')
-      setNotice({ type: 'success', text: `Email mis à jour (${email}), invitation renvoyée.` }); setEditingEmailId(null); load()
-    } catch (err) { setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Erreur inconnue' }) } finally { setRowBusy(null) }
+      await mutate({action:'update_email',id,email})
+      setNotice({type:'success',text:`Email mis à jour (${email}), invitation renvoyée.`})
+      setEditingEmailId(null); await load()
+    } catch (error) { setNotice({type:'error',text:error instanceof Error ? error.message : 'Erreur de mise à jour.'}) }
+    finally { setRowBusy(null) }
   }
   async function supprimerDefinitivement(p: Profile) {
-    if (!window.confirm(`Supprimer définitivement le compte de ${p.full_name} ?\n\nCette action est irréversible.`)) return
+    if (!window.confirm(`Supprimer définitivement le compte de ${p.full_name} ?\\n\\nCette action est irréversible.`)) return
     setRowBusy(p.id); setNotice(null)
-    const { data: sess } = await supabase.auth.getSession(); const token = sess.session?.access_token
     try {
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/delete-user`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ id: p.id }) })
-      const body = await res.json(); if (!res.ok) throw new Error(body.error ?? 'Erreur inconnue')
-      setNotice({ type: 'success', text: `${p.full_name} a été supprimé(e) définitivement.` }); load()
-    } catch (err) { setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Erreur inconnue' }) } finally { setRowBusy(null) }
+      await mutate({action:'delete_member',id:p.id})
+      setNotice({type:'success',text:`${p.full_name} a été supprimé(e) définitivement.`})
+      await load()
+    } catch (error) { setNotice({type:'error',text:error instanceof Error ? error.message : 'Erreur de suppression.'}) }
+    finally { setRowBusy(null) }
   }
   function fermerModal() { setModalOpen(false); setForm(EMPTY_FORM); setCreationMsg(null) }
   async function creerCompte(e: React.FormEvent) {
     e.preventDefault(); setCreating(true); setCreationMsg(null)
-    const { data: session } = await supabase.auth.getSession(); const token = session.session?.access_token
     try {
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/create-user`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ email: form.email, full_name: form.full_name, role: form.role, secteur: form.role === 'vm' ? form.secteur : null, equipe_id: form.role === 'vm' ? form.equipe_id || null : null }) })
-      const body = await res.json(); if (!res.ok) throw new Error(body.error ?? 'Erreur inconnue')
-      setCreationMsg({ type: 'success', text: `Invitation envoyée à ${body.email}.` }); setForm(EMPTY_FORM); load()
-    } catch (err) { setCreationMsg({ type: 'error', text: err instanceof Error ? err.message : 'Erreur inconnue' }) } finally { setCreating(false) }
+      const body = await provisitApi<{email:string}>('/api/management/team-members',{token,method:'POST',body:{
+        email:form.email,full_name:form.full_name,role:form.role,
+        secteur:form.role === 'vm' ? form.secteur : null,
+        equipe_id:form.role === 'vm' ? form.equipe_id || null : null
+      }})
+      setCreationMsg({type:'success',text:`Invitation envoyée à ${body.email}.`})
+      setForm(EMPTY_FORM); await load()
+    } catch (error) {
+      setCreationMsg({type:'error',text:error instanceof Error ? error.message : 'Impossible de créer ce compte.'})
+    } finally { setCreating(false) }
   }
 
   const equipeNomById = useMemo(() => Object.fromEntries(equipes.map((e) => [e.id, e.nom])), [equipes])
