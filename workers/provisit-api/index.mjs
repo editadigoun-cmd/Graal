@@ -582,6 +582,44 @@ async function saveVmVisit(request, env, origin) {
   catch(error){console.error("VM_VISIT_SAVE_FAILED",String(error));return json({error:"visit_save_failed"},500,origin);}
 }
 
+
+function pdfEscape(value) {
+  return String(value ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\x20-\x7E]/g, "?").replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+}
+function buildDailySheetPdf({date,weekday,vmName,sector,medical,pharmacy}) {
+  const W=841.89,H=595.28,margin=40,cw=W-80,streams=[];
+  const page=(title,rows)=>{
+    const a=[];
+    const t=(x,y,size,value,bold=false,color="0.08 0.20 0.38")=>a.push("BT /F"+(bold?2:1)+" "+size+" Tf "+color+" rg "+x+" "+y+" Td ("+pdfEscape(value)+") Tj ET");
+    a.push("0.08 0.29 0.68 rg 0 588 842 7 re f");
+    t(40,550,17,"GRAAL MEDICAL SOLUTIONS",true);
+    t(270,550,15,"FICHE JOURNALIERE",true);
+    t(270,531,9,weekday+" - "+date);
+    a.push("0.96 0.975 0.995 rg 40 465 762 42 re f");
+    t(50,489,7,"VISITEUR MEDICAL",true,"0.38 0.42 0.48");t(50,474,10,vmName,true);
+    t(430,489,7,"SECTEUR",true,"0.38 0.42 0.48");t(430,474,10,sector,true);
+    t(40,442,11,title,true);
+    const headers=title==="VOLET MEDICAL"?["Nom du prospect","Cachet prospect","Cachet centre","Produits presentes","Promesses obtenues","Prescriptions constatees"]:["Pharmacie programmee","Stocks disponibles","Negociations obtenues","Constat de prescription / veille"];
+    const widths=title==="VOLET MEDICAL"?[114,105,105,150,154,cw-628]:[150,180,180,cw-510];
+    let x=margin;const top=425,hh=34,rh=64;
+    headers.forEach((h,i)=>{a.push("0.08 0.29 0.68 rg "+x+" "+(top-hh)+" "+widths[i]+" "+hh+" re f");t(x+5,top-21,7,h,true,"1 1 1");x+=widths[i];});
+    const names=rows.map(r=>r.nom).concat(["",""]);
+    for(let r=0;r<Math.max(5,names.length);r++){let y=top-hh-(r+1)*rh;x=margin;for(let col=0;col<widths.length;col++){a.push("1 1 1 rg 0.25 0.31 0.40 RG "+x+" "+y+" "+widths[col]+" "+rh+" re B");if(col===0&&names[r])t(x+5,y+rh-17,8,names[r]);x+=widths[col];}}
+    t(40,28,7,title+" - "+rows.length+" visite(s)",false,"0.38 0.42 0.48");
+    streams.push(a.join("\n"));
+  };
+  page("VOLET MEDICAL",medical);page("VOLET PHARMACIE",pharmacy);
+  const objs=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [5 0 R 7 0 R] /Count 2 >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"];
+  for(let i=0;i<2;i++){const p=5+i*2,st=streams[i];objs.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "+W+" "+H+"] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents "+(p+1)+" 0 R >>");objs.push("<< /Length "+new TextEncoder().encode(st).length+" >>\nstream\n"+st+"\nendstream");}
+  let out="%PDF-1.4\n",offsets=[0];
+  objs.forEach((o,i)=>{offsets.push(new TextEncoder().encode(out).length);out+=(i+1)+" 0 obj\n"+o+"\nendobj\n";});
+  const xref=new TextEncoder().encode(out).length;out+="xref\n0 "+(objs.length+1)+"\n0000000000 65535 f \n";
+  for(let i=1;i<offsets.length;i++)out+=String(offsets[i]).padStart(10,"0")+" 00000 n \n";
+  out+="trailer\n<< /Size "+(objs.length+1)+" /Root 1 0 R >>\nstartxref\n"+xref+"\n%%EOF";
+  return new TextEncoder().encode(out);
+}
+
 async function vmDailySheet(request, env, origin, date) {
   const auth=await requireVm(request,env);
   if(auth.error)return json({error:"unauthorized"},auth.error.status,origin);
