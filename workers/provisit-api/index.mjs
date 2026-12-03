@@ -622,6 +622,28 @@ function buildDailySheetPdf({date,weekday,vmName,sector,medical,pharmacy}) {
   return new TextEncoder().encode(out);
 }
 
+async function vmOccasionals(request, env, origin, date) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  if (!validIsoDate(date)) return json({ error: "invalid_date" }, 400, origin);
+  const d = new Date(date + "T12:00:00Z");
+  const monday = new Date(d);
+  monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+  const sunday = new Date(monday);
+  sunday.setUTCDate(sunday.getUTCDate() + 6);
+  const weekStart = monday.toISOString().slice(0, 10);
+  const weekEnd = sunday.toISOString().slice(0, 10);
+  const row = await env.PROVISIT_DB.prepare(
+    `SELECT
+       SUM(CASE WHEN jour = ? THEN 1 ELSE 0 END) AS day_count,
+       COUNT(*) AS week_count
+     FROM visites
+     WHERE vm_id = ? AND hors_programme = 1
+       AND jour >= ? AND jour <= ? AND statut IN ('REALISEE','HORS_PROGRAMME')`
+  ).bind(date, auth.session.id, weekStart, weekEnd).first();
+  return json({ jour: Number(row?.day_count || 0), semaine: Number(row?.week_count || 0) }, 200, origin);
+}
+
 async function vmDailySheet(request, env, origin, date) {
   const auth=await requireVm(request,env);
   if(auth.error)return json({error:"unauthorized"},auth.error.status,origin);
@@ -844,6 +866,7 @@ export default {
     const vmLineMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
     if (vmLineMatch && request.method === "GET") return vmLineDetail(request, env, origin || "", decodeURIComponent(vmLineMatch[1]));
     if (url.pathname === "/api/vm/today" && request.method === "GET") return vmToday(request, env, origin || "", url.searchParams.get("date"));
+    if (url.pathname === "/api/vm/occasionals" && request.method === "GET") return vmOccasionals(request, env, origin || "", url.searchParams.get("date"));
     if (url.pathname === "/api/vm/visits" && request.method === "POST") return saveVmVisit(request, env, origin || "");
     if (url.pathname === "/api/vm/order-proof" && request.method === "POST") return uploadOrderProof(request, env, origin || "");
     if (url.pathname === "/api/auth/me" && request.method === "GET") return authMe(request, env, origin || "");
