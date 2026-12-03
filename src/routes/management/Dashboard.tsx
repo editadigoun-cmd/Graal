@@ -53,6 +53,7 @@ interface ClotureRow {
 export default function ManagementDashboard() {
   const { profile } = useAuth()
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [progress, setProgress] = useState<VmProgress[]>([])
   const [alertes, setAlertes] = useState<{ id: string; titre: string; corps: string | null; created_at: string }[]>([])
   const [moisExport, setMoisExport] = useState(nowBenin().format('YYYY-MM-01'))
@@ -69,7 +70,10 @@ export default function ManagementDashboard() {
   const [superviseurVisites, setSuperviseurVisites] = useState(0)
 
   useEffect(() => {
+    let active = true
     async function load() {
+      try {
+      setLoadError('')
       const today = todayBenin().format('YYYY-MM-DD')
       const semaineProchaine = isoWeekMonday(nowBenin().add(7, 'day')).format('YYYY-MM-DD')
       const token = localStorage.getItem('provisit_access_token')
@@ -118,9 +122,15 @@ export default function ManagementDashboard() {
       setSousVisites(cloudMetrics.sous_visites ?? [])
       setScoresPonderes((cloudMetrics.scores_ponderes ?? []).sort((a, b) => a.score - b.score))
 
-      setLoading(false)
+      if (active) setLoading(false)
+      } catch (error) {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Le tableau de bord n’a pas pu être chargé.')
+      } finally {
+        if (active) setLoading(false)
+      }
     }
-    load()
+    void load()
+    return () => { active = false }
   }, [profile?.id, profile?.role])
 
   async function exporterEvaluations() {
@@ -187,6 +197,8 @@ export default function ManagementDashboard() {
   ).map(([equipe, v]) => ({ equipe, taux: v.prevues ? Math.round((v.realisees / v.prevues) * 100) : 0 }))
 
   if (loading) return <div className="space-y-4"><Skeleton className="h-24" /><Skeleton className="h-64" /></div>
+
+  if (loadError) return <div className="space-y-4"><Card className="space-y-3 border border-red-200"><p className="font-bold text-red-700">Chargement du tableau de bord impossible</p><p className="text-sm text-ink-600">{loadError}</p><Button onClick={() => window.location.reload()}>Réessayer</Button></Card></div>
 
   return (
     <div className="space-y-6 pb-8">
