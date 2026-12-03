@@ -3203,6 +3203,44 @@ async function managementAnimationIndicators(request,env,origin){
  return json({data:rows,days},200,origin);
 }
 
+
+async function managementMonthlyGoals(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(s.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+ const db=env.PROVISIT_DB,url=new URL(request.url);
+ if(request.method==="GET"){
+  const lab=url.searchParams.get("lab")||"",from=url.searchParams.get("from")||"",to=url.searchParams.get("to")||"";
+  if(!/^\d{4}-\d{2}$/.test(from)||!/^\d{4}-\d{2}$/.test(to)||from>to)return json({error:"invalid_month_range"},400,origin);
+  const start=from+"-01",end=new Date(Date.UTC(Number(to.slice(0,4)),Number(to.slice(5,7)),1));end.setUTCMonth(end.getUTCMonth()+1);
+  const endDate=end.toISOString().slice(0,10);
+  const [labs,products]=await Promise.all([
+   db.prepare("SELECT id,nom FROM laboratoires ORDER BY nom").all(),
+   db.prepare("SELECT pp.produit_id AS id,p.nom,pp.pght FROM produits_pilotage pp JOIN produits p ON p.id=pp.produit_id WHERE pp.laboratoire_id=? ORDER BY p.nom").bind(lab).all()
+  ]);
+  const ids=(products.results||[]).map(x=>x.id);if(!ids.length)return json({labs:labs.results||[],products:[],objectives:[],sales:[]},200,origin);
+  const marks=ids.map(()=>"?").join(",");
+  const [objectives,sales]=await Promise.all([
+   db.prepare("SELECT produit_id,mois,objectif_quantite FROM objectifs_mensuels_produits WHERE produit_id IN ("+marks+") AND mois>=? AND mois<?").bind(...ids,start,endDate).all(),
+   db.prepare("SELECT produit_id,semaine_debut,quantite FROM ventes_hebdomadaires WHERE produit_id IN ("+marks+") AND semaine_debut>=? AND semaine_debut<?").bind(...ids,start,endDate).all()
+  ]);
+  return json({labs:labs.results||[],products:products.results||[],objectives:objectives.results||[],sales:sales.results||[]},200,origin);
+ }
+ const b=await requestJson(request),productId=String(b?.produit_id||""),month=String(b?.mois||"");
+ if(!productId||!/^\d{4}-\d{2}-01$/.test(month))return json({error:"invalid_goal"},400,origin);
+ if(request.method==="DELETE"){
+  await db.prepare("DELETE FROM objectifs_mensuels_produits WHERE produit_id=? AND mois=?").bind(productId,month).run();
+  return json({ok:true},200,origin);
+ }
+ const value=Number(b.objectif_quantite);if(!Number.isFinite(value)||value<0||value>100000000)return json({error:"invalid_goal_value"},400,origin);
+ const product=await db.prepare("SELECT produit_id FROM produits_pilotage WHERE produit_id=?").bind(productId).first();
+ if(!product)return json({error:"product_not_found"},404,origin);
+ const existing=await db.prepare("SELECT id FROM objectifs_mensuels_produits WHERE produit_id=? AND mois=? LIMIT 1").bind(productId,month).first();
+ const now=new Date().toISOString();
+ if(existing)await db.prepare("UPDATE objectifs_mensuels_produits SET objectif_quantite=?,updated_at=? WHERE id=?").bind(value,now,existing.id).run();
+ else await db.prepare("INSERT INTO objectifs_mensuels_produits(id,produit_id,mois,objectif_quantite,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(),productId,month,value,s.id,now,now).run();
+ return json({ok:true},200,origin);
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3253,6 +3291,7 @@ export default {
     if (supervisorLineMatch && request.method === "GET") return supervisorVisitsApi(request, env, origin || "", "detail", decodeURIComponent(supervisorLineMatch[1]));
     if (url.pathname === "/api/management/daily-reports" && request.method === "GET") return managementDailyReports(request, env, origin || "");
     if (url.pathname === "/api/management/duo-reports" && ["GET","POST"].includes(request.method)) return managementDuoReports(request, env, origin || "");
+    if (url.pathname === "/api/management/monthly-goals" && ["GET","POST","DELETE"].includes(request.method)) return managementMonthlyGoals(request,env,origin || "");
     if (url.pathname === "/api/management/sales-weekly" && request.method === "GET") return managementSalesWeekly(request, env, origin || "");
     if (url.pathname === "/api/management/anniversaires" && ["GET","POST","PATCH"].includes(request.method)) return managementAnniversaires(request, env, origin || "");
     if (url.pathname === "/api/vm/reporting/pdf" && request.method === "GET") return vmWeeklyReportingPdf(request, env, origin || "", url.searchParams.get("week"));
