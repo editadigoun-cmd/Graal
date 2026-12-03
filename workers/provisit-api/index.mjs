@@ -3445,7 +3445,8 @@ async function messagingApi(request,env,origin){
   if(callIds.length){const marks=callIds.map(()=>"?").join(",");recordings=(await db.prepare("SELECT * FROM appel_enregistrements WHERE appel_id IN ("+marks+") ORDER BY created_at").bind(...callIds).all()).results||[];}
   const ids=(messages.results||[]).filter(m=>m.sender_id!==s.id).map(m=>m.id);
   if(ids.length){const marks=ids.map(()=>"?").join(",");await db.batch(ids.map(id=>db.prepare("INSERT OR IGNORE INTO message_lectures(message_id,profile_id,lu_at) VALUES(?,?,?)").bind(id,s.id,new Date().toISOString())));}
-  return json({conversation:conv,participants:participants.results||[],messages:messages.results||[],calls:calls.results||[],recordings},200,origin);
+  const supervisedIds=s.role==="superviseur"?(await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(s.id).all()).results.map(x=>x.equipe_id):[];
+  return json({conversation:conv,participants:participants.results||[],messages:messages.results||[],calls:calls.results||[],recordings,supervisedIds},200,origin);
  }
  const b=await requestJson(request),action=String(b?.action||""),now=new Date().toISOString();
  if(action==="send_message"){
