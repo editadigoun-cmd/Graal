@@ -26,7 +26,7 @@ jobs:
       - name: Check that all frontend screens use Cloudflare APIs
         id: migration_gate
         run: |
-          if grep -R -nE "from ['\\"](@/lib/supabase|\\./supabase)['\\"]" src --include='*.ts' --include='*.tsx'; then
+          if grep -R -n "@/lib/supabase" src --include='*.ts' --include='*.tsx' || grep -R -n "from './supabase'" src --include='*.ts' --include='*.tsx' || grep -q '"@supabase/supabase-js"' package.json; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "::warning::Frontend deployment skipped: legacy Supabase data modules remain."
           else
