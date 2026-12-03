@@ -8,13 +8,12 @@ import { useGeolocation } from '@/hooks/useGeolocation'
 import { useVisitesDuJour } from '@/features/data/useVisitesDuJour'
 import { useOfflineClotureSync } from '@/hooks/useOfflineClotureSync'
 import { savePendingCloture, getPendingCloture, type MotifLocal } from '@/lib/offlineCloture'
-import { supabase } from '@/lib/supabase' // Lecture transitoire des référentiels
+// Les référentiels de clôture sont servis par l’API Cloudflare.
 import { provisitApi, provisitUpload } from '@/lib/provisitApi'
 import { compresserPhoto } from '@/lib/imageCompression'
 import { todayBenin, isoWeekMonday } from '@/lib/time'
-import type { Database } from '@/types/database'
 
-type Motif = Database['public']['Tables']['motifs_non_visite']['Row']
+type Motif = { id: string; libelle: string; ordre: number; actif: boolean }
 
 export default function Cloture() {
   const navigate = useNavigate()
@@ -39,20 +38,19 @@ export default function Cloture() {
   const fileRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    if (!session?.user.id) return
-    ;(async () => {
-      const { data: p } = await supabase.from('profiles').select('equipe_id').eq('id', session.user.id).maybeSingle()
-      if (p?.equipe_id) {
-        const { data: e } = await supabase.from('equipes').select('nom').eq('id', p.equipe_id).maybeSingle()
-        setOdypharm2((e?.nom ?? '').trim().toUpperCase() === 'ODYPHARM2')
-      }
-    })()
-  }, [session?.user.id])
-
-  useEffect(() => {
-    supabase.from('motifs_non_visite').select('*').eq('actif', true).order('ordre')
-      .then(({ data }) => setMotifs((data ?? []).filter((m) => !m.libelle.includes('clôture forcée'))))
-  }, [])
+    if (!session?.access_token) return
+    let active = true
+    provisitApi<{odypharm2:boolean;motifs:Motif[]}>('/api/vm/closure/config',{token:session.access_token})
+      .then(data => {
+        if (!active) return
+        setOdypharm2(!!data.odypharm2)
+        setMotifs((data.motifs ?? []).filter(m => !m.libelle.toLowerCase().includes('clôture forcée')))
+      })
+      .catch(err => {
+        if (active) setError(err instanceof Error ? err.message : 'Impossible de charger les paramètres de clôture.')
+      })
+    return () => { active = false }
+  }, [session?.access_token])
 
   useEffect(() => {
     getPendingCloture().then((p) => setDoneOffline(!!p))
