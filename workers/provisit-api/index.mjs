@@ -2658,7 +2658,7 @@ async function managementZones(request,env,origin){
     const existing=await db.prepare("SELECT id FROM zones WHERE lower(nom)=lower(?) LIMIT 1").bind(nom).first();
     if(existing)return json({error:"zone_already_exists"},409,origin);
     const id=crypto.randomUUID();
-    await db.prepare("INSERT INTO zones(id,nom) VALUES(?,?)").bind(id,nom).run();
+    await db.prepare("INSERT INTO zones(id,nom,actif,created_at) VALUES(?,?,1,?)").bind(id,nom,new Date().toISOString()).run();
     return json({ok:true,id},201,origin);
   }
   if(action==="assign"){
