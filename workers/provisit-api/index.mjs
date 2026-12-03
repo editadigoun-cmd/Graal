@@ -505,13 +505,6 @@ async function vmToday(request, env, origin, date) {
      LEFT JOIN visite_manquante_motifs mvm ON mvm.programme_ligne_id = pl.id
      LEFT JOIN visites_reportees vr ON vr.programme_ligne_id = pl.id AND vr.vm_id = ph.vm_id
      WHERE ph.vm_id = ? AND ph.semaine_debut = ?
-       AND (
-         ph.statut IN ('VALIDE', 'VERROUILLE')
-         OR EXISTS (
-           SELECT 1 FROM programme_jours_validation pjv
-           WHERE pjv.programme_id = ph.id AND pjv.jour = pl.jour AND pjv.statut = 'VALIDE'
-         )
-       )
      ORDER BY pl.ordre`
   ).bind(auth.session.id, weekStart).all();
 
