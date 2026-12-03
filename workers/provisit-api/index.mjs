@@ -927,9 +927,18 @@ async function pushDevice(request, env, origin) {
     await env.PROVISIT_DB.prepare(
       "DELETE FROM push_devices WHERE token = ? AND profile_id <> ?"
     ).bind(token, session.id).run();
-    await env.PROVISIT_DB.prepare(
-      "INSERT INTO push_devices (id, profile_id, token, platform, created_at, updated_at) VALUES (?, ?, ?, 'android', ?, ?) ON CONFLICT(token) DO UPDATE SET profile_id = excluded.profile_id, platform = 'android', updated_at = excluded.updated_at"
-    ).bind(crypto.randomUUID(), session.id, token, now, now).run();
+    const existing = await env.PROVISIT_DB.prepare(
+      "SELECT id FROM push_devices WHERE token = ? LIMIT 1"
+    ).bind(token).first();
+    if (existing) {
+      await env.PROVISIT_DB.prepare(
+        "UPDATE push_devices SET profile_id = ?, platform = 'android', updated_at = ? WHERE id = ?"
+      ).bind(session.id, now, existing.id).run();
+    } else {
+      await env.PROVISIT_DB.prepare(
+        "INSERT INTO push_devices (id, profile_id, token, platform, created_at, updated_at) VALUES (?, ?, ?, 'android', ?, ?)"
+      ).bind(crypto.randomUUID(), session.id, token, now, now).run();
+    }
     return json({ ok: true }, 200, origin);
   }
   if (request.method === "DELETE") {
