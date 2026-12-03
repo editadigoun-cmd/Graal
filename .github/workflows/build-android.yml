@@ -19,6 +19,7 @@ on:
 
 jobs:
   build:
+    if: false # Re-enable after Cloudflare-only frontend migration
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
