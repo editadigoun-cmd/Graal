@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import dayjs from 'dayjs'
 import { Card } from '@/components/ui/Card'
-import { supabase } from '@/lib/supabase'
+import { useAuth } from '@/features/auth/AuthProvider'
+import { provisitApi } from '@/lib/provisitApi'
 
 type Month = { key: string; label: string }
 type Row = { id: string; nom: string; pght: number; goals: Record<string, number | null>; actual: Record<string, number> }
@@ -10,11 +11,54 @@ function fiscalMonths(startYear: number): Month[] { return monthNames.map((label
 function money(n: number) { return n.toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' €' }
 function csvDownload(name: string, rows: (string|number)[][]) { const csv = rows.map(r => r.map(v => '"' + String(v ?? '').replace(/"/g, '""') + '"').join(';')).join('\r\n'); const blob = new Blob([new Uint8Array([0xef,0xbb,0xbf]),csv], {type:'text/csv;charset=utf-8'}); const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=name; a.click(); URL.revokeObjectURL(url) }
 export default function ObjectifCommercial() {
+  const { session } = useAuth()
   const [labs,setLabs]=useState<{id:string;nom:string}[]>([]); const [lab,setLab]=useState(''); const [year,setYear]=useState(dayjs().month()>=3?dayjs().year():dayjs().year()-1); const [mode,setMode]=useState<'units'|'ca'>('units'); const [rows,setRows]=useState<Row[]>([]); const [loading,setLoading]=useState(false); const [error,setError]=useState('')
   const months=useMemo(()=>fiscalMonths(year),[year])
-  useEffect(()=>{supabase.from('laboratoires').select('id,nom').order('nom').then(({data})=>{setLabs(data??[]);if(data?.length)setLab(v=>v||data[0].id)})},[])
-  useEffect(()=>{if(!lab)return;let alive=true;async function load(){setLoading(true);setError('');const {data:catalogue,error:ec}=await (supabase as any).from('produits_pilotage').select('produit_id,pght,produits(nom)').eq('laboratoire_id',lab) as {data:Array<{produit_id:string;pght:number|string;produits:{nom:string}|{nom:string}[]|null}>|null;error:{message:string}|null};if(ec){setError(ec.message);setLoading(false);return};const ids=(catalogue??[]).map((item:{produit_id:string})=>item.produit_id);if(!ids.length){setRows([]);setLoading(false);return};const monthKeys=months.map(m=>m.key);const {data:objectives,error:eo}=await supabase.from('objectifs_mensuels_produits').select('produit_id,mois,objectif_quantite').in('produit_id',ids).in('mois',monthKeys);const {data:sales,error:es}=await supabase.from('ventes_hebdomadaires').select('produit_id,semaine_debut,quantite').in('produit_id',ids).gte('semaine_debut',monthKeys[0]).lte('semaine_debut',months[11].key);if(eo||es){setError(eo?.message??es?.message??'Erreur de chargement');setLoading(false);return};const goalMap=new Map((objectives??[]).map(o=>[o.produit_id+'|'+o.mois,Number(o.objectif_quantite)]));const actualMap=new Map<string,number>();for(const s of sales??[]){const m=dayjs(s.semaine_debut).startOf('month').format('YYYY-MM-DD');const k=s.produit_id+'|'+m;actualMap.set(k,(actualMap.get(k)??0)+Number(s.quantite))};const next:Row[]=(catalogue??[]).map((item:{produit_id:string;pght:number|string;produits:{nom:string}|{nom:string}[]|null})=>({id:item.produit_id,nom:(Array.isArray(item.produits)?item.produits[0]?.nom:item.produits?.nom)??'—',pght:Number(item.pght),goals:Object.fromEntries(monthKeys.map(m=>[m,goalMap.get(item.produit_id+'|'+m)??null])),actual:Object.fromEntries(monthKeys.map(m=>[m,actualMap.get(item.produit_id+'|'+m)??0]))})).sort((a:Row,b:Row)=>a.nom.localeCompare(b.nom));if(alive){setRows(next);setLoading(false)}}load();return()=>{alive=false}},[lab,year,months])
-  async function saveGoal(productId:string,month:string,value:number|null){const {error:e}=value===null?await supabase.from('objectifs_mensuels_produits').delete().eq('produit_id',productId).eq('mois',month):await supabase.from('objectifs_mensuels_produits').upsert({produit_id:productId,mois:month,objectif_quantite:value},{onConflict:'produit_id,mois'});if(e){setError(e.message);return};setRows(prev=>prev.map(r=>r.id===productId?{...r,goals:{...r.goals,[month]:value}}:r))}
+  useEffect(()=>{
+    if(!session?.access_token)return
+    let active=true
+    provisitApi<{labs:{id:string;nom:string}[]}>('/api/management/monthly-goals?from='+dayjs().format('YYYY-MM')+'&to='+dayjs().format('YYYY-MM'),{token:session.access_token})
+      .then(data=>{if(active){setLabs(data.labs??[]);if(data.labs?.length)setLab(v=>v||data.labs[0].id)}})
+      .catch(e=>{if(active)setError(e instanceof Error?e.message:'Chargement des laboratoires impossible.')})
+    return()=>{active=false}
+  },[session?.access_token])
+  useEffect(()=>{
+    if(!lab||!session?.access_token)return
+    let alive=true
+    async function load(){
+      setLoading(true);setError('')
+      try{
+        const data=await provisitApi<{products:{id:string;nom:string;pght:number|string}[];objectives:{produit_id:string;mois:string;objectif_quantite:number|string}[];sales:{produit_id:string;semaine_debut:string;quantite:number|string}[]}>(
+          '/api/management/monthly-goals?lab='+encodeURIComponent(lab)+'&from='+months[0].key.slice(0,7)+'&to='+months[11].key.slice(0,7),
+          {token:session!.access_token}
+        )
+        if(!alive)return
+        const goalMap=new Map(data.objectives.map(o=>[o.produit_id+'|'+o.mois,Number(o.objectif_quantite)]))
+        const actualMap=new Map<string,number>()
+        for(const sale of data.sales){
+          const m=dayjs(sale.semaine_debut).startOf('month').format('YYYY-MM-DD')
+          const key=sale.produit_id+'|'+m
+          actualMap.set(key,(actualMap.get(key)??0)+Number(sale.quantite))
+        }
+        const next:Row[]=data.products.map(p=>({
+          id:p.id,nom:p.nom,pght:Number(p.pght),
+          goals:Object.fromEntries(months.map(m=>[m.key,goalMap.get(p.id+'|'+m.key)??null])),
+          actual:Object.fromEntries(months.map(m=>[m.key,actualMap.get(p.id+'|'+m.key)??0]))
+        })).sort((a,b)=>a.nom.localeCompare(b.nom))
+        setRows(next)
+      }catch(e){if(alive)setError(e instanceof Error?e.message:'Erreur de chargement.')}
+      finally{if(alive)setLoading(false)}
+    }
+    void load()
+    return()=>{alive=false}
+  },[lab,year,months,session?.access_token])
+  async function saveGoal(productId:string,month:string,value:number|null){
+    if(!session?.access_token)return
+    try{
+      await provisitApi('/api/management/monthly-goals',{token:session.access_token,method:value===null?'DELETE':'POST',body:{produit_id:productId,mois:month,objectif_quantite:value}})
+      setRows(prev=>prev.map(r=>r.id===productId?{...r,goals:{...r.goals,[month]:value}}:r))
+    }catch(e){setError(e instanceof Error?e.message:'Objectif non enregistré.')}
+  }
   const totals=useMemo(()=>months.map(m=>rows.reduce((acc,r)=>acc+((r.goals[m.key]??0)*(mode==='ca'?r.pght:1)),0)),[months,rows,mode])
   return <div className="space-y-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-xl font-extrabold text-ink-800 font-display">Objectif commercial</h1><p className="text-sm text-ink-400">Budget annuel par produit · exercice fiscal Avril → Mars</p></div><button onClick={()=>csvDownload('objectifs-commerciaux-'+year+'.csv',[['Produit',...months.map(m=>m.label),'Total'],...rows.map(r=>[r.nom,...months.map(m=>mode==='ca'?(r.goals[m.key]??'')===''?'':Number(r.goals[m.key])*r.pght:r.goals[m.key]??''),months.reduce((s,m)=>s+(r.goals[m.key]??0),0)])])} className="rounded-xl border px-3 py-2 text-sm font-semibold">Exporter CSV</button></div>
   <Card className="p-4"><div className="flex flex-wrap items-end gap-3"><label className="text-xs font-semibold text-ink-500">Laboratoire<select value={lab} onChange={e=>setLab(e.target.value)} className="mt-1 block min-w-44 rounded-xl border p-2 text-sm">{labs.map(l=><option key={l.id} value={l.id}>{l.nom}</option>)}</select></label><label className="text-xs font-semibold text-ink-500">Exercice fiscal<select value={year} onChange={e=>setYear(Number(e.target.value))} className="mt-1 block rounded-xl border p-2 text-sm">{Array.from({length:7},(_,i)=>dayjs().year()-4+i).map(y=><option key={y} value={y}>{y}/{y+1}</option>)}</select></label><div className="ml-auto flex rounded-lg border p-1 text-sm"><button onClick={()=>setMode('units')} className={'rounded-md px-3 py-1.5 '+(mode==='units'?'bg-teal-700 text-white':'')}>Unités</button><button onClick={()=>setMode('ca')} className={'rounded-md px-3 py-1.5 '+(mode==='ca'?'bg-teal-700 text-white':'')}>Chiffre d'affaires (€)</button></div></div><p className="mt-3 text-xs text-ink-400">Les objectifs sont saisis en unités. Le mode CA affiche et calcule leur valeur en euros à partir du PGHT.</p></Card>
