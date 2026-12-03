@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { IconCalendar, IconCheckCircle, IconAlert } from '@/components/ui/icons'
 
@@ -11,7 +11,8 @@ type Absence = { id: string; vm_id: string; date_debut: string; date_fin: string
 const MOTIFS = [{ value: 'PERMISSION', label: 'Permission' }, { value: 'MALADIE', label: 'Maladie' }, { value: 'AUTRE', label: 'Autre absence justifiée' }]
 
 export default function GestionAbsences() {
-  const { profile } = useAuth()
+  const { profile, session } = useAuth()
+  const token = session?.access_token ?? ''
   const [vms, setVms] = useState<VM[]>([])
   const [rows, setRows] = useState<Absence[]>([])
   const [vmId, setVmId] = useState('')
@@ -24,14 +25,14 @@ export default function GestionAbsences() {
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
 
   async function load() {
-    const [{ data: people }, { data: absences, error }] = await Promise.all([
-      supabase.from('profiles').select('id, full_name').eq('role', 'vm').eq('actif', true).order('full_name'),
-      (supabase as any).from('absences_vm').select('*, profiles!absences_vm_vm_id_fkey(full_name)').eq('statut', 'VALIDEE').order('date_debut', { ascending: false }).limit(150)
-    ])
-    setVms((people ?? []) as VM[])
-    setRows((absences ?? []) as Absence[])
-    if (error) setMessage({ ok: false, text: error.message })
-    setLoading(false)
+    try {
+      const data = await provisitApi<{vms:VM[];absences:Absence[]}>('/api/management/absences',{token})
+      setVms(data.vms ?? [])
+      setRows(data.absences ?? [])
+      setMessage(null)
+    } catch (error) {
+      setMessage({ok:false,text:error instanceof Error ? error.message : 'Impossible de charger les absences.'})
+    } finally { setLoading(false) }
   }
 
   useEffect(() => { load() }, [])
@@ -39,24 +40,27 @@ export default function GestionAbsences() {
   async function enregistrer() {
     if (!vmId || !debut || !fin || fin < debut || !profile?.id) return
     setSaving(true); setMessage(null)
-    const { error } = await (supabase as any).from('absences_vm').insert({
-      vm_id: vmId, date_debut: debut, date_fin: fin, motif,
-      commentaire: commentaire.trim() || null, cree_par: profile.id, valide_par: profile.id
-    })
-    setSaving(false)
-    if (error) setMessage({ ok: false, text: error.message })
-    else {
-      setMessage({ ok: true, text: 'Absence validée. Les journées concernées sont neutralisées dans les taux de réalisation.' })
+    try {
+      await provisitApi('/api/management/absences',{token,method:'POST',body:{
+        vm_id:vmId,date_debut:debut,date_fin:fin,motif,commentaire:commentaire.trim() || null
+      }})
+      setMessage({ok:true,text:'Absence validée. Les journées concernées sont neutralisées dans les taux de réalisation.'})
       setDebut(''); setFin(''); setCommentaire('')
       await load()
-    }
+    } catch (error) {
+      setMessage({ok:false,text:error instanceof Error ? error.message : 'Impossible d’enregistrer cette absence.'})
+    } finally { setSaving(false) }
   }
 
   async function annuler(id: string) {
     if (!window.confirm('Annuler cette absence ? Les journées seront réintégrées dans le calcul du rendement.')) return
-    const { error } = await (supabase as any).from('absences_vm').update({ statut: 'ANNULEE' }).eq('id', id)
-    setMessage(error ? { ok: false, text: error.message } : { ok: true, text: 'Absence annulée et calculs rétablis.' })
-    if (!error) await load()
+    try {
+      await provisitApi('/api/management/absences',{token,method:'PATCH',body:{id}})
+      setMessage({ok:true,text:'Absence annulée et calculs rétablis.'})
+      await load()
+    } catch (error) {
+      setMessage({ok:false,text:error instanceof Error ? error.message : 'Impossible d’annuler cette absence.'})
+    }
   }
 
   const nomMotif = (value: string) => MOTIFS.find(m => m.value === value)?.label ?? value
