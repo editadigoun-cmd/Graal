@@ -342,6 +342,54 @@ async function vmPortfolio(request, env, origin) {
   }, 200, origin);
 }
 
+async function createVmProgramme(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const body = await requestJson(request);
+  const week = body?.semaine_debut;
+  if (!validIsoDate(week) || new Date(week + "T00:00:00Z").getUTCDay() !== 1) {
+    return json({ error: "invalid_week_start" }, 400, origin);
+  }
+  const requestedSector = body?.secteur;
+  if (requestedSector !== null && requestedSector !== undefined &&
+      requestedSector !== auth.session.secteur) {
+    return json({ error: "invalid_sector" }, 400, origin);
+  }
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  await env.PROVISIT_DB.prepare(
+    `INSERT OR IGNORE INTO programmes_hebdomadaires
+      (id, vm_id, semaine_debut, statut, mode_pharmacie_uniquement, created_at, updated_at, secteur)
+     VALUES (?, ?, ?, 'BROUILLON', 0, ?, ?, ?)`
+  ).bind(id, auth.session.id, week, now, now,
+    requestedSector === undefined ? (auth.session.secteur || null) : requestedSector).run();
+  const programme = await env.PROVISIT_DB.prepare(
+    "SELECT * FROM programmes_hebdomadaires WHERE vm_id = ? AND semaine_debut = ? LIMIT 1"
+  ).bind(auth.session.id, week).first();
+  if (!programme) return json({ error: "programme_creation_failed" }, 500, origin);
+  return json({ data: programme }, 200, origin);
+}
+
+async function updateVmProgrammeSector(request, env, origin, programmeId) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const body = await requestJson(request);
+  const sector = body?.secteur;
+  if (sector !== null && sector !== auth.session.secteur) {
+    return json({ error: "invalid_sector" }, 400, origin);
+  }
+  const result = await env.PROVISIT_DB.prepare(
+    `UPDATE programmes_hebdomadaires
+     SET secteur = ?, updated_at = ?
+     WHERE id = ? AND vm_id = ? AND statut = 'BROUILLON' AND secteur IS NULL`
+  ).bind(sector, new Date().toISOString(), programmeId, auth.session.id).run();
+  const programme = await env.PROVISIT_DB.prepare(
+    "SELECT * FROM programmes_hebdomadaires WHERE id = ? AND vm_id = ? LIMIT 1"
+  ).bind(programmeId, auth.session.id).first();
+  if (!programme) return json({ error: "programme_not_found" }, 404, origin);
+  return json({ data: programme, changed: Number(result.meta?.changes || 0) > 0 }, 200, origin);
+}
+
 async function vmPlanningDerogations(request, env, origin, week) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -729,6 +777,9 @@ export default {
     if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
+    if (url.pathname === "/api/vm/programmes" && request.method === "POST") return createVmProgramme(request, env, origin || "");
+    const vmProgrammeSectorMatch = url.pathname.match(/^\/api\/vm\/programmes\/([^/]+)\/sector$/);
+    if (vmProgrammeSectorMatch && request.method === "PATCH") return updateVmProgrammeSector(request, env, origin || "", decodeURIComponent(vmProgrammeSectorMatch[1]));
     if (url.pathname === "/api/vm/programmes" && request.method === "GET") return vmProgrammes(request, env, origin || "", url.searchParams.get("weeks"));
     if (url.pathname === "/api/vm/planning/derogations" && request.method === "GET") return vmPlanningDerogations(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/planning/metrics" && request.method === "GET") return vmPlanningMetrics(request, env, origin || "", url.searchParams.get("from"), url.searchParams.get("to"));
