@@ -507,159 +507,81 @@ async function saveVmVisit(request, env, origin) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
   const body = await requestJson(request);
+  const isOut = body?.hors_programme === true;
   const lineId = typeof body?.programme_ligne_id === "string" ? body.programme_ligne_id : "";
   const jour = body?.jour;
-  const latitude = Number(body?.latitude);
-  const longitude = Number(body?.longitude);
+  const latitude = Number(body?.latitude), longitude = Number(body?.longitude);
   const products = Array.isArray(body?.produits_ids) ? [...new Set(body.produits_ids.filter(x => typeof x === "string"))] : [];
-  if (!lineId || !validIsoDate(jour) || !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
-      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 || products.length > 100) {
+  const manual = isOut && !body?.client_id;
+  if ((!isOut && !lineId) || !validIsoDate(jour) ||
+      !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 ||
+      products.length > 100 || !["MEDICAL","PHARMACIE"].includes(body?.type_visite)) {
     return json({ error: "invalid_visit_payload" }, 400, origin);
   }
-  const line = await env.PROVISIT_DB.prepare(
-    `SELECT pl.id, pl.client_id, pl.type_visite FROM programme_lignes pl
-     JOIN programmes_hebdomadaires p ON p.id = pl.programme_id
-     WHERE pl.id = ? AND p.vm_id = ? LIMIT 1`
-  ).bind(lineId, auth.session.id).first();
-  if (!line) return json({ error: "programme_line_not_found" }, 404, origin);
-  const profile = await env.PROVISIT_DB.prepare(
-    "SELECT equipe_id FROM profiles WHERE id = ? AND actif = 1 LIMIT 1"
-  ).bind(auth.session.id).first();
-  if (!profile) return json({ error: "account_unavailable" }, 403, origin);
-  if (products.length) {
-    if (!profile.equipe_id) return json({ error: "product_scope_unavailable" }, 403, origin);
-    const placeholders = products.map(() => "?").join(",");
-    const owned = await env.PROVISIT_DB.prepare(
-      `SELECT id FROM produits WHERE actif = 1 AND equipe_id = ? AND id IN (${placeholders})`
-    ).bind(profile.equipe_id, ...products).all();
-    if ((owned.results || []).length !== products.length) {
-      return json({ error: "invalid_or_unassigned_product" }, 400, origin);
+  let line = null, clientId = body?.client_id || null;
+  if (!isOut) {
+    line = await env.PROVISIT_DB.prepare(
+      `SELECT pl.id, pl.client_id, pl.type_visite, pl.jour, pl.programme_id,
+              p.statut AS programme_statut, p.semaine_debut
+       FROM programme_lignes pl JOIN programmes_hebdomadaires p ON p.id=pl.programme_id
+       WHERE pl.id=? AND p.vm_id=? LIMIT 1`
+    ).bind(lineId, auth.session.id).first();
+    if (!line) return json({ error: "programme_line_not_found" }, 404, origin);
+    if (line.type_visite !== body.type_visite) return json({ error: "visit_type_mismatch" }, 400, origin);
+    if (!["VALIDE","VERROUILLE"].includes(line.programme_statut)) return json({ error: "programme_not_validated" }, 403, origin);
+    if (line.jour !== new Date(jour+"T12:00:00Z").toLocaleDateString("fr-FR",{weekday:"long",timeZone:"UTC"}).toUpperCase()) {
+      const map={LUNDI:0,MARDI:1,MERCREDI:2,JEUDI:3,VENDREDI:4,SAMEDI:5};
+      const date=new Date(line.semaine_debut+"T12:00:00Z"); date.setUTCDate(date.getUTCDate()+(map[line.jour]??-99));
+      if(date.toISOString().slice(0,10)!==jour) return json({error:"visit_date_mismatch"},400,origin);
     }
-  }
-  if (typeof body?.commande_photo_path === "string" &&
-      !body.commande_photo_path.startsWith(`order-proofs/${auth.session.id}/`)) {
-    return json({ error: "invalid_order_proof_path" }, 400, origin);
-  }
-  const existing = await env.PROVISIT_DB.prepare(
-    "SELECT id FROM visites WHERE programme_ligne_id = ? AND vm_id = ? LIMIT 1"
-  ).bind(lineId, auth.session.id).first();
-  const visitId = existing?.id || crypto.randomUUID();
-  const allowed = [
-    "cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees",
-    "stock_disponible","commande_obtenue","veille_concurrentielle","cachets_obtenus",
-    "engagements_prescription","produits_habituels_prescription","constats_prescription",
-    "resume_visite","stock_observe","commande_photo_path","activites_menees"
-  ];
-  const values = {};
-  for (const key of allowed) if (body[key] !== undefined) values[key] = body[key];
-  const bool = (v) => v === true || v === 1 ? 1 : 0;
-  const now = new Date().toISOString();
-  const columns = [
-    "id","programme_ligne_id","client_id","vm_id","jour","type_visite","statut","hors_programme",
-    "cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees",
-    "stock_disponible","commande_obtenue","veille_concurrentielle","horodatage","latitude","longitude","created_at",
-    "cachets_obtenus","engagements_prescription","produits_habituels_prescription","constats_prescription",
-    "resume_visite","stock_observe","commande_photo_path","activites_menees"
-  ];
-  const row = [
-    visitId,lineId,line.client_id,auth.session.id,jour,line.type_visite,"REALISEE",0,
-    bool(values.cachet_prospect),bool(values.cachet_centre),values.promesses_obtenues ?? null,
-    values.promesses_libre ?? null,Math.max(0,Number(values.prescriptions_constatees)||0),
-    values.stock_disponible ?? null,values.commande_obtenue ?? null,values.veille_concurrentielle ?? null,
-    now,latitude,longitude,now,values.cachets_obtenus ?? null,values.engagements_prescription ?? null,
-    values.produits_habituels_prescription ?? null,values.constats_prescription ?? null,
-    values.resume_visite ?? null,values.stock_observe ?? null,values.commande_photo_path ?? null,
-    values.activites_menees ?? null
-  ];
-  const statements = [];
-  if (existing) {
-    statements.push(env.PROVISIT_DB.prepare(
-      `UPDATE visites SET ${columns.slice(4).map(c => c + " = ?").join(", ")} WHERE id = ? AND vm_id = ?`
-    ).bind(...row.slice(4),visitId,auth.session.id));
-    statements.push(env.PROVISIT_DB.prepare("DELETE FROM visite_produits WHERE visite_id = ?").bind(visitId));
+    clientId=line.client_id;
   } else {
-    statements.push(env.PROVISIT_DB.prepare(
-      `INSERT INTO visites (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`
-    ).bind(...row));
-  }
-  for (const productId of products) {
-    statements.push(env.PROVISIT_DB.prepare(
-      "INSERT OR IGNORE INTO visite_produits (visite_id, produit_id) VALUES (?, ?)"
-    ).bind(visitId, productId));
-  }
-  try {
-    await env.PROVISIT_DB.batch(statements);
-    return json({ ok: true, id: visitId }, 200, origin);
-  } catch (error) {
-    console.error("VM_VISIT_SAVE_FAILED", String(error));
-    return json({ error: "visit_save_failed" }, 500, origin);
-  }
-}
-
-
-function pdfEscape(value) {
-  return String(value ?? "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "")
-    .replace(/[^\\x20-\\x7E]/g, "?").replace(/\\\\/g, "\\\\\\\\").replace(/\\(/g, "\\\\(").replace(/\\)/g, "\\\\)");
-}
-function buildDailySheetPdf({ date, weekday, vmName, sector, medical, pharmacy }) {
-  const W=841.89,H=595.28, margin=40, width=W-2*margin;
-  const objects=[];
-  const pages=[];
-  const addPage=(title,rows)=>{
-    const ops=[];
-    const rect=(x,y,w,h,fill,stroke)=>{ops.push(`q ${fill? "0.93 0.96 0.99 rg":"1 1 1 rg"} ${stroke?"0.25 0.31 0.40 RG":"0.25 0.31 0.40 RG"} ${x} ${y} ${w} ${h} re B Q`);};
-    const text=(x,y,size,value,bold=false,color="0.08 0.20 0.38")=>{ops.push(`BT /F${bold?"2":"1"} ${size} Tf ${color} rg ${x} ${y} Td (${pdfEscape(value)}) Tj ET`);};
-    ops.push("0.08 0.29 0.68 rg 0 588 841.89 7 re f");
-    text(margin,550,17,"GRAAL MEDICAL SOLUTIONS",true);
-    text(250,550,15,"FICHE JOURNALIERE",true);
-    text(250,531,9,`${weekday} - ${date}`);
-    ops.push("0.96 0.975 0.995 rg 40 465 761.89 42 re f");
-    text(50,489,7,"VISITEUR MEDICAL",true,"0.38 0.42 0.48");
-    text(50,474,10,vmName,true);
-    text(430,489,7,"SECTEUR",true,"0.38 0.42 0.48");
-    text(430,474,10,sector,true);
-    text(40,442,11,title,true);
-    const headers=title==="VOLET MEDICAL"
-      ? ["Nom du prospect","Cachet prospect","Cachet centre","Produits presentes","Promesses obtenues","Prescriptions constatees"]
-      : ["Pharmacie programmee","Stocks disponibles","Negociations obtenues","Constat de prescription / veille"];
-    const widths=title==="VOLET MEDICAL"?[114,105,105,150,154,width-628]:[150,180,180,width-510];
-    let x=margin; const top=425, hh=34, rh=64;
-    headers.forEach((h,i)=>{ops.push(`0.08 0.29 0.68 rg ${x} ${top-hh} ${widths[i]} ${hh} re f`);text(x+5,top-21,7,h,true,"1 1 1");x+=widths[i];});
-    const values=[...rows.map(r=>r.nom), "", ""];
-    const count=Math.max(5,values.length);
-    for(let r=0;r<count;r++){
-      const y=top-hh-r*rh-rh; x=margin;
-      for(let c=0;c<widths.length;c++){
-        ops.push(`1 1 1 rg 0.25 0.31 0.40 RG ${x} ${y} ${widths[c]} ${rh} re B`);
-        if(c===0 && values[r]) text(x+5,y+rh-17,8,values[r],false);
-        x+=widths[c];
-      }
+    if (!String(body.motif_hors_programme_commentaire||"").trim()) return json({error:"visit_reason_required"},400,origin);
+    if (manual && (!String(body.client_nom_libre||"").trim() || !String(body.client_centre_libre||"").trim() ||
+      (body.type_visite==="MEDICAL" && !String(body.client_specialite_libre||"").trim()))) {
+      return json({error:"manual_client_fields_required"},400,origin);
     }
-    text(40,28,7,`DOCUMENT TERRAIN - ${title} - ${rows.length} visite(s)`,false,"0.38 0.42 0.48");
-    const stream=ops.join("\\n");
-    pages.push(stream);
-  };
-  addPage("VOLET MEDICAL",medical);
-  addPage("VOLET PHARMACIE",pharmacy);
-  const push=(s)=>objects.push(s);
-  push("<< /Type /Catalog /Pages 2 0 R >>");
-  push("<< /Type /Pages /Kids [5 0 R 7 0 R] /Count 2 >>");
-  push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
-  push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>");
-  for(let i=0;i<2;i++){
-    const pageObj=5+i*2, contentObj=6+i*2;
-    push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObj} 0 R >>`);
-    const stream=pages[i];
-    push(`<< /Length ${new TextEncoder().encode(stream).length} >>\\nstream\\n${stream}\\nendstream`);
+    if (!manual) {
+      const owned=await env.PROVISIT_DB.prepare(
+        "SELECT c.id FROM portefeuille pf JOIN clients c ON c.id=pf.client_id WHERE pf.vm_id=? AND c.id=? AND c.actif=1 LIMIT 1"
+      ).bind(auth.session.id,clientId).first();
+      if(!owned)return json({error:"client_not_in_portfolio"},403,origin);
+    }
+    const weekStart=(()=>{const d=new Date(jour+"T12:00:00Z");d.setUTCDate(d.getUTCDate()-((d.getUTCDay()+6)%7));return d.toISOString().slice(0,10)})();
+    const stats=await env.PROVISIT_DB.prepare(
+      "SELECT SUM(CASE WHEN jour=? THEN 1 ELSE 0 END) AS today_count, COUNT(*) AS week_count FROM visites WHERE vm_id=? AND hors_programme=1 AND jour>=? AND jour<=?"
+    ).bind(jour,auth.session.id,weekStart,(()=>{const d=new Date(weekStart+"T12:00:00Z");d.setUTCDate(d.getUTCDate()+6);return d.toISOString().slice(0,10)})()).first();
+    if(Number(stats?.today_count||0)>=2)return json({error:"daily_occasionals_limit"},400,origin);
+    if(Number(stats?.week_count||0)>=7)return json({error:"weekly_occasionals_limit"},400,origin);
   }
-  let pdf="%PDF-1.4\\n", offsets=[0];
-  objects.forEach((obj,i)=>{offsets.push(new TextEncoder().encode(pdf).length);pdf+=`${i+1} 0 obj\\n${obj}\\nendobj\\n`;});
-  const xref=new TextEncoder().encode(pdf).length;
-  pdf+=`xref\\n0 ${objects.length+1}\\n0000000000 65535 f \\n`;
-  for(let i=1;i<offsets.length;i++)pdf+=String(offsets[i]).padStart(10,"0")+" 00000 n \\n";
-  pdf+=`trailer\\n<< /Size ${objects.length+1} /Root 1 0 R >>\\nstartxref\\n${xref}\\n%%EOF`;
-  return new TextEncoder().encode(pdf);
+  const profile=await env.PROVISIT_DB.prepare("SELECT equipe_id FROM profiles WHERE id=? AND actif=1 LIMIT 1").bind(auth.session.id).first();
+  if(!profile)return json({error:"account_unavailable"},403,origin);
+  if(products.length){
+    if(!profile.equipe_id)return json({error:"product_scope_unavailable"},403,origin);
+    const placeholders=products.map(()=>"?").join(",");
+    const owned=await env.PROVISIT_DB.prepare(`SELECT id FROM produits WHERE actif=1 AND equipe_id=? AND id IN (${placeholders})`).bind(profile.equipe_id,...products).all();
+    if((owned.results||[]).length!==products.length)return json({error:"invalid_or_unassigned_product"},400,origin);
+  }
+  if(typeof body.commande_photo_path==="string"&&!body.commande_photo_path.startsWith(`order-proofs/${auth.session.id}/`))return json({error:"invalid_order_proof_path"},400,origin);
+  const existing=!isOut?await env.PROVISIT_DB.prepare("SELECT id FROM visites WHERE programme_ligne_id=? AND vm_id=? LIMIT 1").bind(lineId,auth.session.id).first():null;
+  const id=existing?.id||crypto.randomUUID(),now=new Date().toISOString();
+  const allowed=["cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees","stock_disponible","commande_obtenue","veille_concurrentielle","cachets_obtenus","engagements_prescription","produits_habituels_prescription","constats_prescription","resume_visite","stock_observe","commande_photo_path","activites_menees"];
+  const v={};for(const key of allowed)if(body[key]!==undefined)v[key]=body[key];
+  const columns=["id","programme_ligne_id","client_id","vm_id","jour","type_visite","statut","hors_programme","motif_hors_programme_id","motif_hors_programme_commentaire","client_nom_libre","client_specialite_libre","client_centre_libre","cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees","stock_disponible","commande_obtenue","veille_concurrentielle","horodatage","latitude","longitude","created_at","cachets_obtenus","engagements_prescription","produits_habituels_prescription","constats_prescription","resume_visite","stock_observe","commande_photo_path","activites_menees"];
+  const row=[id,isOut?null:lineId,clientId,auth.session.id,jour,body.type_visite,"REALISEE",isOut?1:0,body.motif_hors_programme_id||null,body.motif_hors_programme_commentaire||null,body.client_nom_libre||null,body.client_specialite_libre||null,body.client_centre_libre||null,v.cachet_prospect===true?1:0,v.cachet_centre===true?1:0,v.promesses_obtenues??null,v.promesses_libre??null,Math.max(0,Number(v.prescriptions_constatees)||0),v.stock_disponible??null,v.commande_obtenue??null,v.veille_concurrentielle??null,now,latitude,longitude,now,v.cachets_obtenus??null,v.engagements_prescription??null,v.produits_habituels_prescription??null,v.constats_prescription??null,v.resume_visite??null,v.stock_observe??null,v.commande_photo_path??null,v.activites_menees??null];
+  const statements=[];
+  if(existing){
+    statements.push(env.PROVISIT_DB.prepare(`UPDATE visites SET ${columns.slice(4).map(c=>c+" = ?").join(", ")} WHERE id=? AND vm_id=?`).bind(...row.slice(4),id,auth.session.id));
+    statements.push(env.PROVISIT_DB.prepare("DELETE FROM visite_produits WHERE visite_id=?").bind(id));
+  }else{
+    statements.push(env.PROVISIT_DB.prepare(`INSERT INTO visites (${columns.join(",")}) VALUES (${columns.map(()=>"?").join(",")})`).bind(...row));
+  }
+  for(const productId of products)statements.push(env.PROVISIT_DB.prepare("INSERT OR IGNORE INTO visite_produits (visite_id,produit_id) VALUES (?,?)").bind(id,productId));
+  try{await env.PROVISIT_DB.batch(statements);return json({ok:true,id},200,origin);}
+  catch(error){console.error("VM_VISIT_SAVE_FAILED",String(error));return json({error:"visit_save_failed"},500,origin);}
 }
+
 async function vmDailySheet(request, env, origin, date) {
   const auth=await requireVm(request,env);
   if(auth.error)return json({error:"unauthorized"},auth.error.status,origin);
