@@ -2232,6 +2232,101 @@ async function managementVad(request, env, origin) {
   return json({ error: "unknown_action" }, 400, origin);
 }
 
+
+async function managementActivityPlans(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({error:"session_invalid"},401,origin);
+  if (!["admin","superviseur","superviseur_obs"].includes(session.role)) return json({error:"role_not_allowed"},403,origin);
+  const db=env.PROVISIT_DB, isAdmin=session.role==="admin";
+  const teams=(await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all()).results||[];
+  const teamIds=teams.map(x=>x.equipe_id);
+  const url=new URL(request.url);
+  if(request.method==="GET"){
+    const month=url.searchParams.get("month");
+    if(month&&!/^\\d{4}-\\d{2}-01$/.test(month))return json({error:"invalid_month"},400,origin);
+    if(!isAdmin&&!teamIds.length)return json({equipes:[],supervisedIds:[],plans:[],deadline:null},200,origin);
+    const marks=teamIds.map(()=>"?").join(",");
+    const [equipes,plans,deadline]=await Promise.all([
+      isAdmin?db.prepare("SELECT id,nom,actif,created_at FROM equipes ORDER BY nom").all():
+        db.prepare("SELECT id,nom,actif,created_at FROM equipes WHERE id IN ("+marks+") ORDER BY nom").bind(...teamIds).all(),
+      db.prepare(`SELECT p.*,pr.full_name AS superviseur_nom FROM plans_activites_mensuels p LEFT JOIN profiles pr ON pr.id=p.superviseur_id ${isAdmin?"":"WHERE p.equipe_id IN ("+marks+")"} ORDER BY p.mois DESC,p.created_at DESC LIMIT 300`).bind(...(isAdmin?[]:teamIds)).all(),
+      session.role==="superviseur"&&month?db.prepare("SELECT nouvelle_limite FROM delais_supplementaires_mensuels WHERE type_plan='ACTIVITE' AND superviseur_id=? AND mois=? LIMIT 1").bind(session.id,month).first():Promise.resolve(null)
+    ]);
+    return json({equipes:equipes.results||[],supervisedIds:teamIds,plans:(plans.results||[]).map(p=>({...p,contenu:parseJson(p.contenu,{})})),deadline:deadline?.nouvelle_limite||null},200,origin);
+  }
+  if(request.method!=="POST")return json({error:"method_not_allowed"},405,origin);
+  const body=await requestJson(request),action=body?.action,now=new Date().toISOString();
+  if(action==="submit"){
+    if(session.role!=="superviseur")return json({error:"role_not_allowed"},403,origin);
+    const teamId=typeof body.equipe_id==="string"?body.equipe_id:"",month=typeof body.mois==="string"?body.mois:"";
+    const content=body.contenu&&typeof body.contenu==="object"?body.contenu:{};
+    const textValue=typeof content.texte==="string"?content.texte.trim().slice(0,20000):"";
+    const files=Array.isArray(content.fichiers)?content.fichiers.filter(f=>f&&typeof f.path==="string"&&typeof f.name==="string").slice(0,5):[];
+    if(!teamId||!teamIds.includes(teamId)||!/^\\d{4}-\\d{2}-01$/.test(month)||!textValue||files.length>5)return json({error:"invalid_plan",message:"Vérifiez l’équipe, le mois et le contenu du plan."},400,origin);
+    const ext=await db.prepare("SELECT nouvelle_limite FROM delais_supplementaires_mensuels WHERE type_plan='ACTIVITE' AND superviseur_id=? AND mois=? LIMIT 1").bind(session.id,month).first();
+    const deadline=ext?.nouvelle_limite?new Date(ext.nouvelle_limite):new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7))-2,25,22,59,59));
+    if(Date.now()>deadline.getTime())return json({error:"deadline_passed",message:"Le délai de soumission est dépassé."},403,origin);
+    for(const file of files){
+      if(!file.path.startsWith("activity-plans/"+session.id+"/"+month+"/"))return json({error:"invalid_attachment_path"},400,origin);
+      const obj=await env.PROVISIT_FILES?.head(file.path);
+      if(!obj||obj.customMetadata?.superviseur_id!==session.id||obj.customMetadata?.equipe_id!==teamId)return json({error:"attachment_not_found"},400,origin);
+    }
+    const existing=await db.prepare("SELECT id,statut FROM plans_activites_mensuels WHERE equipe_id=? AND mois=? ORDER BY created_at DESC LIMIT 1").bind(teamId,month).first();
+    if(existing&&!["BROUILLON","REFUSE"].includes(existing.statut||"SOUMIS"))return json({error:"plan_locked",message:"Ce plan est déjà soumis ou validé."},409,origin);
+    const id=existing?.id||crypto.randomUUID(),serialized=JSON.stringify({texte:textValue,fichiers:files});
+    if(existing)await db.prepare("UPDATE plans_activites_mensuels SET superviseur_id=?,contenu=?,statut='SOUMIS',motif_rejet=NULL,soumis_at=?,valide_at=NULL,valide_par=NULL WHERE id=?").bind(session.id,serialized,now,id).run();
+    else await db.prepare("INSERT INTO plans_activites_mensuels(id,equipe_id,superviseur_id,mois,contenu,soumis_at,created_at,statut,motif_rejet,valide_at,valide_par) VALUES(?,?,?,?,?,?,?,'SOUMIS',NULL,NULL,NULL)").bind(id,teamId,session.id,month,serialized,now,now).run();
+    return json({ok:true,id},existing?200:201,origin);
+  }
+  if(action==="decision"){
+    if(!isAdmin)return json({error:"admin_required"},403,origin);
+    const id=typeof body.id==="string"?body.id:"",status=body.statut,reason=typeof body.motif_rejet==="string"?body.motif_rejet.trim().slice(0,2000):"";
+    if(!id||!["VALIDE","REFUSE"].includes(status)||(status==="REFUSE"&&!reason))return json({error:"invalid_decision"},400,origin);
+    const result=await db.prepare("UPDATE plans_activites_mensuels SET statut=?,motif_rejet=?,valide_at=?,valide_par=? WHERE id=? AND statut='SOUMIS'").bind(status,status==="REFUSE"?reason:null,now,session.id,id).run();
+    if(!result.meta?.changes)return json({error:"plan_not_pending"},409,origin);
+    return json({ok:true},200,origin);
+  }
+  return json({error:"unknown_action"},400,origin);
+}
+
+async function uploadActivityPlanFile(request,env,origin){
+  const session=await authenticatedSession(request,env);
+  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+  if(session.role!=="superviseur")return json({error:"role_not_allowed"},403,origin);
+  if(!env.PROVISIT_FILES)return json({error:"file_storage_unavailable"},503,origin);
+  const form=await request.formData(),file=form.get("file"),teamId=String(form.get("equipe_id")||""),month=String(form.get("mois")||"");
+  const assigned=await env.PROVISIT_DB.prepare("SELECT 1 AS ok FROM superviseur_equipes WHERE superviseur_id=? AND equipe_id=?").bind(session.id,teamId).first();
+  if(!assigned||!/^\\d{4}-\\d{2}-01$/.test(month)||!file||typeof file.arrayBuffer!=="function"||file.size<1||file.size>20*1024*1024)return json({error:"invalid_activity_attachment"},400,origin);
+  const allowed=new Set(["application/pdf","application/msword","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.ms-excel","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.ms-powerpoint","application/vnd.openxmlformats-officedocument.presentationml.presentation","image/jpeg","image/png","image/webp"]);
+  if(!allowed.has(file.type))return json({error:"invalid_activity_attachment_type"},400,origin);
+  const ext=(String(file.name||"fichier").split(".").pop()||"bin").toLowerCase().replace(/[^a-z0-9]/g,"").slice(0,8);
+  const key="activity-plans/"+session.id+"/"+month+"/"+crypto.randomUUID()+"."+ext;
+  await env.PROVISIT_FILES.put(key,file.stream(),{httpMetadata:{contentType:file.type},customMetadata:{superviseur_id:session.id,equipe_id:teamId,mois:month,name:String(file.name||"Fichier").slice(0,180)}});
+  return json({ok:true,file:{path:key,name:String(file.name||"Fichier").slice(0,180),type:file.type,size:file.size}},201,origin);
+}
+
+async function downloadActivityPlanFile(request,env,origin){
+  const session=await authenticatedSession(request,env);
+  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+  if(!["admin","superviseur","superviseur_obs"].includes(session.role))return json({error:"role_not_allowed"},403,origin);
+  if(!env.PROVISIT_FILES)return json({error:"file_storage_unavailable"},503,origin);
+  const path=new URL(request.url).searchParams.get("path")||"";
+  const match=path.match(/^activity-plans\\/([0-9a-f-]{36})\\/(\\d{4}-\\d{2}-01)\\/([0-9a-f-]{36})\\.([a-z0-9]{1,8})$/i);
+  if(!match)return json({error:"invalid_file_path"},400,origin);
+  const [,supervisorId,month]=match;
+  const plan=await env.PROVISIT_DB.prepare("SELECT equipe_id,contenu FROM plans_activites_mensuels WHERE superviseur_id=? AND mois=? ORDER BY created_at DESC LIMIT 1").bind(supervisorId,month).first();
+  const parsed=parseJson(plan?.contenu,{});
+  const allowedFiles=Array.isArray(parsed?.fichiers)?parsed.fichiers:[];
+  if(!plan||!allowedFiles.some(f=>f.path===path))return json({error:"file_not_found"},404,origin);
+  if(session.role!=="admin"){
+    const assignment=await env.PROVISIT_DB.prepare("SELECT 1 AS ok FROM superviseur_equipes WHERE superviseur_id=? AND equipe_id=?").bind(session.id,plan.equipe_id).first();
+    if(!assignment&&session.id!==supervisorId)return json({error:"forbidden"},403,origin);
+  }
+  const object=await env.PROVISIT_FILES.get(path);
+  if(!object||object.customMetadata?.superviseur_id!==supervisorId||object.customMetadata?.equipe_id!==plan.equipe_id)return json({error:"file_not_found"},404,origin);
+  return new Response(object.body,{status:200,headers:{"content-type":object.httpMetadata?.contentType||"application/octet-stream","content-disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(object.customMetadata?.name||"document"),"cache-control":"private, no-store","x-content-type-options":"nosniff",...(origin?{"access-control-allow-origin":origin,"access-control-allow-headers":"Authorization, Content-Type","vary":"Origin"}:{})}});
+}
+
 async function managementProgrammes(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({error:"session_invalid"},401,origin);
@@ -2674,6 +2769,9 @@ export default {
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
     if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
+    if (url.pathname === "/api/management/activity-plans" && ["GET","POST"].includes(request.method)) return managementActivityPlans(request, env, origin || "");
+    if (url.pathname === "/api/management/activity-plans/files" && request.method === "POST") return uploadActivityPlanFile(request, env, origin || "");
+    if (url.pathname === "/api/management/activity-plans/file" && request.method === "GET") return downloadActivityPlanFile(request, env, origin || "");
     if (url.pathname === "/api/management/vad" && ["GET","POST"].includes(request.method)) return managementVad(request, env, origin || "");
     if (url.pathname === "/api/management/programmes" && request.method === "GET") return managementProgrammes(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/overview" && request.method === "GET") return managementDashboardOverview(request, env, origin || "");
