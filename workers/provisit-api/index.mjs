@@ -127,7 +127,7 @@ async function issueEmailOtp(request, env, origin, purpose) {
      WHERE lower(u.email) = ? AND u.deleted_at IS NULL AND p.actif = 1 LIMIT 1`
   ).bind(email).first();
 
-  const eligible = user && (purpose === "password_recovery" || Boolean(user.invited_at));
+  // Tout compte actif peut confirmer son adresse et définir/réinitialiser son mot de passe.\n  const eligible = Boolean(user);
   if (!eligible) return json({ ok: true, message: "Si ce compte est éligible, un code sera envoyé par e-mail." }, 200, origin);
 
   const now = new Date();
@@ -171,7 +171,7 @@ async function verifyEmailOtp(request, env, origin, purpose) {
   const user = await env.PROVISIT_DB.prepare(
     "SELECT u.id, u.email, u.invited_at FROM auth_users u JOIN profiles p ON p.id = u.id WHERE lower(u.email) = ? AND u.deleted_at IS NULL AND p.actif = 1 LIMIT 1"
   ).bind(email).first();
-  if (!user || (purpose === "first_login" && !user.invited_at)) {
+  if (!user) {
     return json({ error: "invalid_or_expired_code", message: "Code invalide ou expiré." }, 400, origin);
   }
   const otp = await env.PROVISIT_DB.prepare(
