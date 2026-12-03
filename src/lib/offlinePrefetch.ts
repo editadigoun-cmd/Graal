@@ -51,6 +51,7 @@ export async function prechargerDonneesHorsLigne(vmId: string): Promise<void> {
       .map(row => ({
         ...row,
         id: String(row.client_id ?? row.id ?? ''),
+        nom: String(row.nom ?? ''),
         actif: row.actif === undefined ? true : Boolean(row.actif)
       }))
       .filter(row => row.id && row.actif)
