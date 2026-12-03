@@ -2127,6 +2127,8 @@ export default {
     if (url.pathname === "/api/management/team-members" && ["GET","POST","PATCH"].includes(request.method)) return managementTeamMembers(request, env, origin || "");
     if (url.pathname === "/api/management/absences" && ["GET","POST","PATCH"].includes(request.method)) return managementAbsences(request, env, origin || "");
     if (url.pathname === "/api/management/anniversaires" && ["GET","POST","PATCH"].includes(request.method)) return managementAnniversaires(request, env, origin || "");
+    if (url.pathname === "/api/vm/reporting" && ["GET","POST"].includes(request.method)) return vmWeeklyReporting(request, env, origin || "");
+    if (url.pathname === "/api/management/reporting" && ["GET","PATCH"].includes(request.method)) return managementWeeklyReporting(request, env, origin || "");
     if (url.pathname === "/api/management/anniversaires/photo" && request.method === "POST") return uploadBirthdayPhoto(request, env, origin || "");
     if (url.pathname.startsWith("/api/public/birthday-photo/") && request.method === "GET") return publicBirthdayPhoto(request, env);
     if (url.pathname === "/api/tournees" && ["GET","POST"].includes(request.method)) return tourneesApi(request, env, origin || "");
@@ -2355,6 +2357,96 @@ async function tourneesApi(request, env, origin) {
   }
 }
 
+
+
+function validWeekStart(value){
+  if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const d=new Date(value+"T00:00:00Z");
+  return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===value&&d.getUTCDay()===1;
+}
+async function vmWeeklyReporting(request,env,origin){
+  const session=await authenticatedSession(request,env);
+  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+  if(session.role!=="vm")return json({error:"role_not_allowed"},403,origin);
+  const url=new URL(request.url),week=url.searchParams.get("week");
+  if(!validWeekStart(week))return json({error:"invalid_week"},400,origin);
+  const db=env.PROVISIT_DB;
+  if(request.method==="GET"){
+    const [report,targets,teamTargets,teamWeights,vmWeights,progress,score]=await Promise.all([
+      db.prepare("SELECT * FROM reporting_hebdomadaire WHERE vm_id=? AND semaine_debut=? LIMIT 1").bind(session.id,week).first(),
+      db.prepare("SELECT cible,libelle,quota_hebdomadaire,ordre FROM vm_quotas_cibles WHERE vm_id=? ORDER BY ordre").bind(session.id).all(),
+      db.prepare("SELECT cible,libelle,quota_hebdomadaire,ordre FROM quotas_cibles WHERE equipe_id=? ORDER BY ordre").bind(session.equipe_id||"").all(),
+      db.prepare("SELECT specialite,poids FROM poids_specialite_visite WHERE equipe_id=?").bind(session.equipe_id||"").all(),
+      db.prepare("SELECT specialite,poids FROM vm_poids_specialite_visite WHERE vm_id=?").bind(session.id).all(),
+      db.prepare(`SELECT CASE WHEN pl.type_visite='PHARMACIE' THEN 'PHARMACIES' ELSE COALESCE(csm.cible,'AUTRES_SPECIALITES') END AS cible,
+        COUNT(DISTINCT pl.id) AS prevues,
+        COUNT(DISTINCT CASE WHEN v.id IS NOT NULL THEN pl.id END) AS realisees
+        FROM programmes_hebdomadaires ph JOIN programme_lignes pl ON pl.programme_id=ph.id
+        JOIN clients c ON c.id=pl.client_id
+        LEFT JOIN cible_specialite_map csm ON csm.equipe_id=? AND csm.specialite=c.specialite
+        LEFT JOIN visites v ON v.programme_ligne_id=pl.id AND v.statut='REALISEE'
+        LEFT JOIN programme_jours_validation jv ON jv.programme_id=ph.id AND jv.jour=pl.jour
+        WHERE ph.vm_id=? AND ph.semaine_debut=? AND (ph.statut IN ('VALIDE','VERROUILLE') OR jv.statut='VALIDE')
+        GROUP BY 1 ORDER BY 1`).bind(session.equipe_id||"",session.id,week).all(),
+      db.prepare(`SELECT SUM(COALESCE(vw.poids,tw.poids,1)) AS points_prevus,
+        SUM(CASE WHEN v.id IS NOT NULL THEN COALESCE(vw.poids,tw.poids,1) ELSE 0 END) AS points_realises
+        FROM programmes_hebdomadaires ph JOIN programme_lignes pl ON pl.programme_id=ph.id
+        JOIN clients c ON c.id=pl.client_id
+        LEFT JOIN visites v ON v.programme_ligne_id=pl.id AND v.statut='REALISEE'
+        LEFT JOIN programme_jours_validation jv ON jv.programme_id=ph.id AND jv.jour=pl.jour
+        LEFT JOIN vm_poids_specialite_visite vw ON vw.vm_id=ph.vm_id AND vw.specialite=c.specialite
+        LEFT JOIN poids_specialite_visite tw ON tw.equipe_id=? AND tw.specialite=c.specialite
+        WHERE ph.vm_id=? AND ph.semaine_debut=? AND pl.type_visite='MEDICAL'
+          AND (ph.statut IN ('VALIDE','VERROUILLE') OR jv.statut='VALIDE')`).bind(session.equipe_id||"",session.id,week).first()
+    ]);
+    const targetRows=(targets.results||[]).length?(targets.results||[]):(teamTargets.results||[]);
+    const progressMap=new Map((progress.results||[]).map(x=>[x.cible,x]));
+    const taux=targetRows.map(t=>{const p=progressMap.get(t.cible)||{};const prevues=Number(p.prevues||0),realisees=Number(p.realisees||0);return {cible:t.cible,libelle:t.libelle,prevues,realisees,taux:prevues?realisees/prevues:0,quota_hebdomadaire:t.quota_hebdomadaire};});
+    const planned=Number(score?.points_prevus||0),done=Number(score?.points_realises||0);
+    return json({reporting:report||{},taux,scorePondere:planned?{score_pondere_pourcentage:Math.round(done/planned*1000)/10}:null},200,origin);
+  }
+  if(request.method==="POST"){
+    const body=await requestJson(request),fields=["analyse_generale","points_forts","veille_concurrentielle","suggestions","appreciation_personnelle"];
+    const values=fields.map(k=>typeof body?.[k]==="string"?body[k].slice(0,10000):null);
+    const existing=await db.prepare("SELECT id FROM reporting_hebdomadaire WHERE vm_id=? AND semaine_debut=?").bind(session.id,week).first();
+    const now=new Date().toISOString();
+    if(existing){
+      await db.prepare("UPDATE reporting_hebdomadaire SET analyse_generale=?,points_forts=?,veille_concurrentielle=?,suggestions=?,appreciation_personnelle=?,updated_at=? WHERE id=?").bind(...values,now,existing.id).run();
+      return json({ok:true,id:existing.id},200,origin);
+    }
+    const id=crypto.randomUUID();
+    await db.prepare("INSERT INTO reporting_hebdomadaire(id,vm_id,semaine_debut,analyse_generale,points_forts,veille_concurrentielle,suggestions,appreciation_personnelle,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(id,session.id,week,...values,now,now).run();
+    return json({ok:true,id},201,origin);
+  }
+  return json({error:"method_not_allowed"},405,origin);
+}
+
+async function managementWeeklyReporting(request,env,origin){
+  const session=await authenticatedSession(request,env);
+  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+  const admin=session.role==="admin",supervisor=session.role==="superviseur",readOnly=session.role==="superviseur_obs";
+  if(!admin&&!supervisor&&!readOnly)return json({error:"role_not_allowed"},403,origin);
+  const db=env.PROVISIT_DB,url=new URL(request.url),week=url.searchParams.get("week");
+  if(!validWeekStart(week))return json({error:"invalid_week"},400,origin);
+  const teams=admin?{results:(await db.prepare("SELECT id,nom FROM equipes ORDER BY nom").all()).results||[]}:await db.prepare("SELECT e.id,e.nom FROM superviseur_equipes se JOIN equipes e ON e.id=se.equipe_id WHERE se.superviseur_id=? ORDER BY e.nom").bind(session.id).all();
+  const teamIds=(teams.results||[]).map(x=>x.id);
+  const rows=admin
+    ? await db.prepare("SELECT r.*,p.full_name,p.equipe_id FROM reporting_hebdomadaire r JOIN profiles p ON p.id=r.vm_id WHERE r.semaine_debut=? ORDER BY r.created_at DESC").bind(week).all()
+    : teamIds.length
+      ? await db.prepare("SELECT r.*,p.full_name,p.equipe_id FROM reporting_hebdomadaire r JOIN profiles p ON p.id=r.vm_id WHERE r.semaine_debut=? AND p.equipe_id IN ("+teamIds.map(()=>"?").join(",")+") ORDER BY r.created_at DESC").bind(week,...teamIds).all()
+      : {results:[]};
+  if(request.method==="GET")return json({rows:rows.results||[],equipes:teams.results||[]},200,origin);
+  if(request.method!=="PATCH")return json({error:"method_not_allowed"},405,origin);
+  if(readOnly)return json({error:"read_only_role"},403,origin);
+  const body=await requestJson(request),id=String(body?.id||"");
+  const row=(rows.results||[]).find(x=>x.id===id);
+  if(!row)return json({error:"reporting_not_found"},404,origin);
+  const appreciation=typeof body?.appreciation==="string"?body.appreciation.slice(0,10000):null;
+  const recommandations=typeof body?.recommandations==="string"?body.recommandations.slice(0,10000):null;
+  if(admin)await db.prepare("UPDATE reporting_hebdomadaire SET appreciation_admin=?,recommandations_admin=?,visa_admin_id=?,visa_admin_at=?,updated_at=? WHERE id=?").bind(appreciation,recommandations,session.id,new Date().toISOString(),new Date().toISOString(),id).run();
+  else await db.prepare("UPDATE reporting_hebdomadaire SET appreciation_superviseur=?,recommandations_superviseur=?,visa_superviseur_id=?,visa_horodatage=?,updated_at=? WHERE id=?").bind(appreciation,recommandations,session.id,new Date().toISOString(),new Date().toISOString(),id).run();
+  return json({ok:true},200,origin);
+}
 
 async function managementAnniversaires(request, env, origin) {
   const session=await authenticatedSession(request,env);
