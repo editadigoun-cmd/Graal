@@ -1,10 +1,10 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import type { Session } from '@supabase/supabase-js'
 import type { Database } from '@/types/database'
 import { getOfflineSnapshot, saveOfflineSnapshot, clearOfflineSnapshots } from '@/lib/offlineCache'
 import { provisitApi } from '@/lib/provisitApi'
 
 type Profile = Database['public']['Tables']['profiles']['Row']
+type Session = { access_token: string; token_type: string; expires_in: number; expires_at: number; refresh_token: string; user: { id: string; email: string } }
 interface AuthState {
   session: Session | null
   profile: Profile | null
@@ -20,7 +20,7 @@ function makeSession(token: string, user: { id: string; email: string }, expires
   const expires = expiresAt ? Math.floor(new Date(expiresAt).getTime() / 1000) : Math.floor(Date.now() / 1000) + 86400
   return {
     access_token: token, token_type: 'bearer', expires_in: Math.max(0, expires - Math.floor(Date.now() / 1000)),
-    expires_at: expires, refresh_token: '', user: { id: user.id, email: user.email } as Session['user']
+    expires_at: expires, refresh_token: '', user: { id: user.id, email: user.email }
   } as Session
 }
 
