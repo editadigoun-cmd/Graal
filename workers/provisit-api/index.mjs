@@ -64,7 +64,7 @@ function safeProfile(row) {
   return {
     id: row.id, full_name: row.full_name, role: row.role,
     secteur: row.secteur, equipe_id: row.equipe_id, phone: row.phone,
-    avatar_url: row.avatar_url, actif: Boolean(row.actif),
+    avatar_url: typeof row.avatar_url === "string" && row.avatar_url.startsWith(`avatars/${row.id}/`) ? `https://provisit-api.ccds22431.workers.dev/api/public/avatar/${row.id}` : row.avatar_url, actif: Boolean(row.actif),
     created_at: row.created_at, updated_at: row.updated_at,
     email: row.email, zone_id: row.zone_id,
     date_anniversaire: row.date_anniversaire
@@ -2109,6 +2109,7 @@ export default {
 
     if (url.pathname.startsWith("/api/public/avatar/") && request.method === "GET") return publicAvatar(request, env);
     if (url.pathname === "/api/profile/avatar" && request.method === "POST") return uploadOwnAvatar(request, env, origin || "");
+    if (url.pathname === "/api/management/team-members" && ["GET","POST","PATCH"].includes(request.method)) return managementTeamMembers(request, env, origin || "");
     if (url.pathname === "/api/profile/summary" && request.method === "GET") return profileSummary(request, env, origin || "");
     if (url.pathname === "/api/profile" && request.method === "PATCH") return updateOwnProfile(request, env, origin || "");
     if (url.pathname === "/api/profile/password" && request.method === "POST") return changeOwnPassword(request, env, origin || "");
@@ -2166,6 +2167,183 @@ export default {
 
 
 
+
+async function managementTeamMembers(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error:"session_invalid" },401,origin);
+  if (!["admin","superviseur","superviseur_obs"].includes(session.role)) return json({ error:"role_not_allowed" },403,origin);
+  const isAdmin = session.role === "admin";
+  if (request.method === "GET") {
+    const [allTeams, assignments] = await Promise.all([
+      env.PROVISIT_DB.prepare("SELECT id, nom, actif, created_at FROM equipes ORDER BY nom").all(),
+      env.PROVISIT_DB.prepare("SELECT superviseur_id, equipe_id FROM superviseur_equipes").all()
+    ]);
+    const teamIds = isAdmin ? (allTeams.results || []).map(x => x.id) :
+      (assignments.results || []).filter(x => x.superviseur_id === session.id).map(x => x.equipe_id);
+    const visibleTeams = (allTeams.results || []).filter(x => teamIds.includes(x.id));
+    let profiles;
+    if (isAdmin) {
+      profiles = await env.PROVISIT_DB.prepare(
+        `SELECT p.*, u.email AS account_email FROM profiles p
+         LEFT JOIN auth_users u ON u.id=p.id
+         WHERE u.deleted_at IS NULL OR u.id IS NULL ORDER BY p.full_name`
+      ).all();
+    } else if (teamIds.length) {
+      const marks = teamIds.map(() => "?").join(",");
+      profiles = await env.PROVISIT_DB.prepare(
+        `SELECT p.*, u.email AS account_email FROM profiles p
+         LEFT JOIN auth_users u ON u.id=p.id
+         WHERE p.role='vm' AND p.equipe_id IN (${marks}) AND (u.deleted_at IS NULL OR u.id IS NULL)
+         ORDER BY p.full_name`
+      ).bind(...teamIds).all();
+    } else {
+      profiles = { results: [] };
+    }
+    const data = (profiles.results || []).map(p => ({ ...safeProfile(p), email:p.account_email || p.email || null }));
+    return json({
+      equipes: visibleTeams,
+      profiles: data,
+      superviseur_equipes: (assignments.results || []).filter(x => isAdmin || x.superviseur_id === session.id)
+    },200,origin);
+  }
+  if (!isAdmin) return json({ error:"role_not_allowed" },403,origin);
+  const body = await requestJson(request);
+  const now = new Date().toISOString();
+  if (request.method === "POST") {
+    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    const fullName = typeof body?.full_name === "string" ? body.full_name.trim() : "";
+    const role = body?.role;
+    const secteur = role === "vm" ? (body?.secteur === "B" ? "B" : "A") : null;
+    const equipeId = role === "vm" && typeof body?.equipe_id === "string" ? body.equipe_id : null;
+    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254 || fullName.length < 2 || fullName.length > 120 ||
+        !["vm","superviseur","superviseur_obs","admin"].includes(role) || (role === "vm" && !equipeId)) {
+      return json({ error:"invalid_member",message:"Vérifiez l’email, le nom, le rôle et l’équipe du VM." },400,origin);
+    }
+    if (role === "vm" && !await env.PROVISIT_DB.prepare("SELECT id FROM equipes WHERE id=? AND actif=1").bind(equipeId).first()) {
+      return json({ error:"team_not_found" },400,origin);
+    }
+    if (await env.PROVISIT_DB.prepare("SELECT id FROM auth_users WHERE lower(email)=? AND deleted_at IS NULL").bind(email).first()) {
+      return json({ error:"email_already_used",message:"Cette adresse email est déjà utilisée." },409,origin);
+    }
+    const id = crypto.randomUUID();
+    try {
+      await env.PROVISIT_DB.batch([
+        env.PROVISIT_DB.prepare("INSERT INTO auth_users (id,email,invited_at,created_at,updated_at) VALUES (?,?,?,?,?)").bind(id,email,now,now,now),
+        env.PROVISIT_DB.prepare("INSERT INTO profiles (id,full_name,role,secteur,equipe_id,actif,created_at,updated_at,email) VALUES (?,?,?,?,?,1,?,?,?)").bind(id,fullName,role,secteur,equipeId,now,now,email)
+      ]);
+      const inviteRequest = new Request("https://provisit-api.ccds22431.workers.dev/api/auth/first-login/request", {
+        method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({email})
+      });
+      const inviteResponse = await issueEmailOtp(inviteRequest,env,origin,"first_login");
+      if (!inviteResponse.ok) {
+        await env.PROVISIT_DB.batch([
+          env.PROVISIT_DB.prepare("UPDATE auth_users SET deleted_at=?, updated_at=? WHERE id=?").bind(now,now,id),
+          env.PROVISIT_DB.prepare("UPDATE profiles SET actif=0, updated_at=? WHERE id=?").bind(now,id)
+        ]);
+        return json({error:"invitation_failed",message:"Le compte n’a pas pu être invité. Vérifiez la configuration email puis réessayez."},503,origin);
+      }
+      return json({ok:true,id,email},201,origin);
+    } catch (error) {
+      console.error("MANAGEMENT_CREATE_MEMBER_FAILED",String(error));
+      return json({error:"member_creation_failed",message:"Impossible de créer ce compte."},500,origin);
+    }
+  }
+  if (request.method === "PATCH") {
+    const action = body?.action;
+    const id = typeof body?.id === "string" ? body.id : "";
+    if (action === "assign_team" || action === "remove_team") {
+      const supervisorId = typeof body?.superviseur_id === "string" ? body.superviseur_id : "";
+      const teamId = typeof body?.equipe_id === "string" ? body.equipe_id : "";
+      const supervisor = await env.PROVISIT_DB.prepare("SELECT id FROM profiles WHERE id=? AND role IN ('superviseur','superviseur_obs') AND actif=1").bind(supervisorId).first();
+      const team = await env.PROVISIT_DB.prepare("SELECT id FROM equipes WHERE id=?").bind(teamId).first();
+      if (!supervisor || !team) return json({error:"invalid_team_assignment"},400,origin);
+      if (action === "assign_team") await env.PROVISIT_DB.prepare("INSERT OR IGNORE INTO superviseur_equipes (superviseur_id,equipe_id) VALUES (?,?)").bind(supervisorId,teamId).run();
+      else await env.PROVISIT_DB.prepare("DELETE FROM superviseur_equipes WHERE superviseur_id=? AND equipe_id=?").bind(supervisorId,teamId).run();
+      return json({ok:true},200,origin);
+    }
+    if (action === "update_member") {
+      const fullName = typeof body.full_name === "string" ? body.full_name.trim() : "";
+      const role = body.role;
+      const equipeId = role === "vm" && typeof body.equipe_id === "string" ? body.equipe_id : null;
+      const secteur = role === "vm" && ["A","B"].includes(body.secteur) ? body.secteur : null;
+      if (!id || fullName.length < 2 || fullName.length > 120 || !["vm","superviseur","superviseur_obs","admin"].includes(role) || (role === "vm" && !equipeId)) {
+        return json({error:"invalid_member_update"},400,origin);
+      }
+      if (id === session.id && role !== "admin") return json({error:"cannot_change_own_role"},400,origin);
+      if (role === "vm" && !await env.PROVISIT_DB.prepare("SELECT id FROM equipes WHERE id=? AND actif=1").bind(equipeId).first()) return json({error:"team_not_found"},400,origin);
+      const current = await env.PROVISIT_DB.prepare("SELECT id,role FROM profiles WHERE id=?").bind(id).first();
+      if (!current) return json({error:"member_not_found"},404,origin);
+      await env.PROVISIT_DB.batch([
+        env.PROVISIT_DB.prepare("UPDATE profiles SET full_name=?, role=?, equipe_id=?, secteur=?, updated_at=? WHERE id=?").bind(fullName,role,equipeId,secteur,now,id),
+        ...(["superviseur","superviseur_obs"].includes(current.role) && !["superviseur","superviseur_obs"].includes(role)
+          ? [env.PROVISIT_DB.prepare("DELETE FROM superviseur_equipes WHERE superviseur_id=?").bind(id)] : [])
+      ]);
+      sessionCache.clear();
+      return json({ok:true},200,origin);
+    }
+    if (action === "set_team" || action === "set_sector" || action === "set_active") {
+      if (!id) return json({error:"member_id_required"},400,origin);
+      if (action === "set_active") {
+        if (id === session.id) return json({error:"cannot_disable_own_account"},400,origin);
+        if (typeof body.actif !== "boolean") return json({error:"invalid_active_state"},400,origin);
+        await env.PROVISIT_DB.prepare("UPDATE profiles SET actif=?,updated_at=? WHERE id=?").bind(body.actif?1:0,now,id).run();
+        if (!body.actif) await env.PROVISIT_DB.prepare("UPDATE auth_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL").bind(now,id).run();
+      } else if (action === "set_team") {
+        const teamId = body.equipe_id || null;
+        if (teamId && !await env.PROVISIT_DB.prepare("SELECT id FROM equipes WHERE id=? AND actif=1").bind(teamId).first()) return json({error:"team_not_found"},400,origin);
+        await env.PROVISIT_DB.prepare("UPDATE profiles SET equipe_id=?,updated_at=? WHERE id=? AND role='vm'").bind(teamId,now,id).run();
+      } else {
+        const secteur = body.secteur || null;
+        if (secteur !== null && !["A","B"].includes(secteur)) return json({error:"invalid_sector"},400,origin);
+        await env.PROVISIT_DB.prepare("UPDATE profiles SET secteur=?,updated_at=? WHERE id=? AND role='vm'").bind(secteur,now,id).run();
+      }
+      sessionCache.clear();
+      return json({ok:true},200,origin);
+    }
+    if (action === "update_email") {
+      const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+      if (!id || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length>254) return json({error:"invalid_email"},400,origin);
+      if (await env.PROVISIT_DB.prepare("SELECT id FROM auth_users WHERE lower(email)=? AND id<>? AND deleted_at IS NULL").bind(email,id).first()) return json({error:"email_already_used",message:"Cette adresse email est déjà utilisée."},409,origin);
+      const user = await env.PROVISIT_DB.prepare("SELECT id FROM auth_users WHERE id=? AND deleted_at IS NULL").bind(id).first();
+      if (!user) return json({error:"member_not_found"},404,origin);
+      await env.PROVISIT_DB.batch([
+        env.PROVISIT_DB.prepare("UPDATE auth_users SET email=?,updated_at=? WHERE id=?").bind(email,now,id),
+        env.PROVISIT_DB.prepare("UPDATE profiles SET email=?,updated_at=? WHERE id=?").bind(email,now,id),
+        env.PROVISIT_DB.prepare("UPDATE auth_identities SET email=?,updated_at=? WHERE user_id=?").bind(email,now,id),
+        env.PROVISIT_DB.prepare("UPDATE auth_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL").bind(now,id)
+      ]);
+      sessionCache.clear();
+      const inviteRequest = new Request("https://provisit-api.ccds22431.workers.dev/api/auth/first-login/request",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email})});
+      const inviteResponse = await issueEmailOtp(inviteRequest,env,origin,"first_login");
+      if (!inviteResponse.ok) return json({error:"email_updated_invitation_failed",message:"Email modifié, mais l’invitation n’a pas pu être envoyée."},503,origin);
+      return json({ok:true,email},200,origin);
+    }
+    if (action === "resend_invitation") {
+      if (!id) return json({error:"member_id_required"},400,origin);
+      const user = await env.PROVISIT_DB.prepare("SELECT email FROM auth_users WHERE id=? AND deleted_at IS NULL").bind(id).first();
+      if (!user?.email) return json({error:"member_not_found"},404,origin);
+      const inviteRequest = new Request("https://provisit-api.ccds22431.workers.dev/api/auth/first-login/request",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email:user.email})});
+      const response = await issueEmailOtp(inviteRequest,env,origin,"first_login");
+      if (!response.ok) return json({error:"invitation_failed",message:"L’invitation n’a pas pu être envoyée."},503,origin);
+      return json({ok:true,email:user.email},200,origin);
+    }
+    if (action === "delete_member") {
+      if (!id || id === session.id) return json({error:"cannot_delete_member"},400,origin);
+      const user = await env.PROVISIT_DB.prepare("SELECT id FROM auth_users WHERE id=? AND deleted_at IS NULL").bind(id).first();
+      if (!user) return json({error:"member_not_found"},404,origin);
+      await env.PROVISIT_DB.batch([
+        env.PROVISIT_DB.prepare("UPDATE auth_users SET deleted_at=?,updated_at=? WHERE id=?").bind(now,now,id),
+        env.PROVISIT_DB.prepare("UPDATE profiles SET actif=0,updated_at=? WHERE id=?").bind(now,id),
+        env.PROVISIT_DB.prepare("UPDATE auth_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL").bind(now,id),
+        env.PROVISIT_DB.prepare("DELETE FROM superviseur_equipes WHERE superviseur_id=?").bind(id)
+      ]);
+      sessionCache.clear();
+      return json({ok:true},200,origin);
+    }
+  }
+  return json({error:"method_not_allowed"},405,origin);
+}
+
 async function uploadOwnAvatar(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error:"session_invalid" },401,origin);
@@ -2182,7 +2360,7 @@ async function uploadOwnAvatar(request, env, origin) {
   await env.PROVISIT_FILES.put(path,file.stream(),{httpMetadata:{contentType:file.type,cacheControl:"public, max-age=86400"}});
   const url = `https://provisit-api.ccds22431.workers.dev/api/public/avatar/${session.id}`;
   const previous = await env.PROVISIT_DB.prepare("SELECT avatar_url FROM profiles WHERE id=?").bind(session.id).first();
-  await env.PROVISIT_DB.prepare("UPDATE profiles SET avatar_url=?, updated_at=? WHERE id=?").bind(url,new Date().toISOString(),session.id).run();
+  await env.PROVISIT_DB.prepare("UPDATE profiles SET avatar_url=?, updated_at=? WHERE id=?").bind(path,new Date().toISOString(),session.id).run();
   if (previous?.avatar_url && previous.avatar_url.startsWith(`avatars/${session.id}/`)) {
     try { await env.PROVISIT_FILES.delete(previous.avatar_url); } catch {}
   }
