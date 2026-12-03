@@ -1058,7 +1058,7 @@ async function vmDashboard(request, env, origin) {
   const weekStart = new Date(today + "T00:00:00Z");
   weekStart.setUTCDate(weekStart.getUTCDate() - 6);
   const weekFrom = weekStart.toISOString().slice(0, 10);
-  const [daily, coverage, frequency, punctuality, closure, thresholdRow] = await Promise.all([
+  const [daily, coverage, frequency, punctuality, closure, monthlyDaily, thresholdRow] = await Promise.all([
     env.PROVISIT_DB.prepare(
       `SELECT date(ph.semaine_debut, CASE pl.jour
          WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days'
@@ -1116,6 +1116,28 @@ async function vmDashboard(request, env, origin) {
          SUM(CASE WHEN statut = 'CLOTUREE' AND en_retard = 0 THEN 1 ELSE 0 END) AS conformes
        FROM clotures_journalieres WHERE vm_id = ? AND jour >= ? AND jour < date(?, '+1 month')`
     ).bind(vmId, monthStart, monthStart).first(),
+    env.PROVISIT_DB.prepare(
+      `SELECT date(ph.semaine_debut, CASE pl.jour
+         WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days'
+         WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days'
+         WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days'
+         ELSE '+0 days' END) AS jour,
+       COUNT(*) AS prevues,
+       SUM(CASE WHEN v.statut = 'REALISEE' THEN 1 ELSE 0 END) AS realisees
+       FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id = pl.programme_id
+       LEFT JOIN visites v ON v.programme_ligne_id = pl.id
+       WHERE ph.vm_id = ? AND ph.statut IN ('VALIDE','VERROUILLE')
+         AND date(ph.semaine_debut, CASE pl.jour
+           WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days'
+           WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days'
+           WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days'
+           ELSE '+0 days' END) >= ? AND date(ph.semaine_debut, CASE pl.jour
+           WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days'
+           WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days'
+           WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days'
+           ELSE '+0 days' END) < date(?, '+1 month')
+       GROUP BY jour`
+    ).bind(vmId, monthStart, monthStart).all(),
     env.PROVISIT_DB.prepare("SELECT value FROM parametres WHERE key = 'score_mensuel_minimal' LIMIT 1").first()
   ]);
   const dailyRows = daily.results || [];
@@ -1123,8 +1145,9 @@ async function vmDashboard(request, env, origin) {
   const pct = (a, b) => b ? (Number(a || 0) / Number(b)) : 1;
   const tauxCouverture = pct(frequency?.conformes, frequency?.total) * 100;
   const ponctualite = pct(punctuality?.a_temps, punctuality?.total) * 100;
-  const execution = dailyRows.length
-    ? dailyRows.reduce((sum, row) => sum + pct(row.visites_realisees, row.visites_prevues), 0) / dailyRows.length * 100
+  const monthlyRows = monthlyDaily.results || [];
+  const execution = monthlyRows.length
+    ? monthlyRows.reduce((sum, row) => sum + pct(row.realisees, row.prevues), 0) / monthlyRows.length * 100
     : 100;
   const discipline = pct(closure?.conformes, closure?.total) * 100;
   const scoreMensuel = tauxCouverture * .30 + ponctualite * .15 + execution * .30 + discipline * .25;
