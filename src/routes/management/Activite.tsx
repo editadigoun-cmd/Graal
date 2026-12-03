@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Card } from '@/components/ui/Card'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { IconActivity, IconSearch, IconUser, IconUsers, IconSettings, IconCalendar, IconCheckCircle, IconChat } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import type { Database } from '@/types/database'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
@@ -40,27 +40,16 @@ export default function ManagementActivite() {
   useEffect(() => {
     let active = true
     async function load() {
-      const { data: authData } = await supabase.auth.getUser()
-      const userId = authData.user?.id
-      if (!userId) { setRows([]); setLoading(false); return }
-      const { data: me } = await supabase.from('profiles').select('role').eq('id', userId).maybeSingle()
-      let query = supabase.from('activity_log').select('*').order('created_at', { ascending: false }).limit(500)
-      if (me?.role === 'superviseur') {
-        const { data: teamIds, error: teamError } = await supabase.rpc('supervised_equipe_ids')
-        if (teamError || !teamIds?.length) {
-          if (active) { setRows([]); setLoading(false) }
-          return
-        }
-        const { data: members, error: membersError } = await supabase
-          .from('profiles').select('id').eq('role', 'vm').in('equipe_id', teamIds)
-        if (membersError || !members?.length) {
-          if (active) { setRows([]); setLoading(false) }
-          return
-        }
-        query = query.in('actor_id', members.map(member => member.id))
+      try {
+        const token = localStorage.getItem('provisit_access_token')
+        if (!token) throw new Error('Session expirée. Reconnectez-vous.')
+        const result = await provisitApi<{data:ActivityRow[]}>('/api/management/activity', { token })
+        if (active) setRows(result.data ?? [])
+      } catch {
+        if (active) setRows([])
+      } finally {
+        if (active) setLoading(false)
       }
-      const { data } = await query
-      if (active) { setRows((data ?? []) as ActivityRow[]); setLoading(false) }
     }
     void load()
     return () => { active = false }
