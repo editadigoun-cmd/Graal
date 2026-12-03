@@ -630,6 +630,120 @@ async function submitVmPlanningDay(request, env, origin) {
   return json({ data: { statut: "SOUMIS", message: "Journée soumise avec succès." } }, 200, origin);
 }
 
+async function submitVmPlanningWeek(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const body = await requestJson(request);
+  const programmeId = typeof body?.programme_id === "string" ? body.programme_id : "";
+  if (!programmeId) return json({ error: "invalid_programme_id" }, 400, origin);
+  const programme = await env.PROVISIT_DB.prepare(
+    "SELECT * FROM programmes_hebdomadaires WHERE id=? AND vm_id=? LIMIT 1"
+  ).bind(programmeId, auth.session.id).first();
+  if (!programme) return json({ error: "programme_not_found" }, 404, origin);
+  if (programme.statut !== "BROUILLON") return json({ error: "programme_already_submitted" }, 409, origin);
+  const [paramRows, profile, lines] = await Promise.all([
+    env.PROVISIT_DB.prepare("SELECT key,value FROM parametres WHERE key IN ('heure_limite_soumission_programme','max_visites_jour','visites_minimum_medical_jour','visites_minimum_pharmacie_jour','poids_visite_moyen_reduit_pourcentage','seuil_faible_jeudi_pourcentage_max')").all(),
+    env.PROVISIT_DB.prepare("SELECT equipe_id FROM profiles WHERE id=?").bind(auth.session.id).first(),
+    env.PROVISIT_DB.prepare(
+      "SELECT pl.id,pl.jour,pl.type_visite,c.specialite,c.potentiel FROM programme_lignes pl JOIN clients c ON c.id=pl.client_id WHERE pl.programme_id=?"
+    ).bind(programmeId).all()
+  ]);
+  const settings = Object.fromEntries((paramRows.results || []).map(row => [row.key, row.value]));
+  const numberSetting = (key, fallback) => {
+    const raw = settings[key];
+    const parsed = Number(typeof raw === "string" ? raw.replace(/^"|"$/g, "") : raw);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+  const hourRaw = settings.heure_limite_soumission_programme;
+  const hour = typeof hourRaw === "string" ? hourRaw.replace(/^"|"$/g, "") : "14:00";
+  const deadlineDate = new Date(programme.semaine_debut + "T00:00:00Z");
+  deadlineDate.setUTCDate(deadlineDate.getUTCDate() - 2);
+  const deadline = new Date(deadlineDate.toISOString().slice(0,10) + "T" + (/^([01]\\d|2[0-3]):[0-5]\\d$/.test(hour) ? hour : "14:00") + ":00+01:00");
+  if (programme.delai_supplementaire_jusqu_a && new Date(programme.delai_supplementaire_jusqu_a) > deadline) deadline.setTime(new Date(programme.delai_supplementaire_jusqu_a).getTime());
+  if (Date.now() > deadline.getTime()) {
+    return json({ data: { statut: "REJETE_HORS_DELAI", message: "Délai de soumission dépassé." } }, 200, origin);
+  }
+  const rows = lines.results || [];
+  if (!rows.length) return json({ error: "Le programme est vide." }, 400, origin);
+  const dayCounts = new Map();
+  for (const row of rows) dayCounts.set(row.jour, (dayCounts.get(row.jour) || 0) + 1);
+  const maxPerDay = numberSetting("max_visites_jour", 22);
+  if ([...dayCounts.values()].some(count => count > maxPerDay)) return json({ error: `Limite quotidienne dépassée : maximum ${maxPerDay} visites.` }, 400, origin);
+  const fawaz = auth.session.id === "e86efe52-ed01-4d04-8eec-e539fd1e4b30";
+  if (!programme.mode_pharmacie_uniquement && !fawaz && auth.session.id !== "bb2519e6-04d8-4740-b878-a0b999ad7606") {
+    const minMedical = numberSetting("visites_minimum_medical_jour", 15);
+    const minPharmacy = numberSetting("visites_minimum_pharmacie_jour", 3);
+    const reducedWeight = numberSetting("poids_visite_moyen_reduit_pourcentage", 2.5);
+    if (new Set(rows.map(row => row.jour)).size < 5) return json({ error: "Le programme doit couvrir les 5 jours de la semaine." }, 400, origin);
+    for (const day of ["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI"]) {
+      const dayRows = rows.filter(row => row.jour === day);
+      const medical = dayRows.filter(row => row.type_visite === "MEDICAL");
+      const medium = ["LUNDI","MARDI","MERCREDI"].includes(day) ? medical.filter(row => row.potentiel === "MOYEN").length : 0;
+      const weighted = (medical.length - medium) * (minMedical > 0 ? 100 / minMedical : 0) + medium * reducedWeight;
+      const pharmacies = dayRows.filter(row => row.type_visite === "PHARMACIE").length;
+      if (weighted < 99.99 || pharmacies < minPharmacy) {
+        return json({ error: `Minimum non atteint le ${day} : ${weighted.toFixed(1)}% de programmation médicale pondérée et ${pharmacies} pharmacie(s) (minimum ${minPharmacy}).` }, 400, origin);
+      }
+    }
+  }
+  const thursday = rows.filter(row => row.jour === "JEUDI");
+  const low = thursday.filter(row => row.potentiel === "FAIBLE").length;
+  const lowRatio = thursday.length ? low / thursday.length : 0;
+  if (lowRatio > numberSetting("seuil_faible_jeudi_pourcentage_max", 50) / 100) {
+    return json({ error: "Part de clients FAIBLE le jeudi trop élevée." }, 400, origin);
+  }
+  const teamId = profile?.equipe_id || null;
+  let targets = [];
+  const individual = await env.PROVISIT_DB.prepare(
+    "SELECT cible,quota_hebdomadaire FROM vm_quotas_cibles WHERE vm_id=?"
+  ).bind(auth.session.id).all();
+  if ((individual.results || []).length) targets = individual.results;
+  else if (teamId) {
+    const team = await env.PROVISIT_DB.prepare(
+      "SELECT cible,quota_hebdomadaire FROM quotas_cibles WHERE equipe_id=?"
+    ).bind(teamId).all();
+    targets = team.results || [];
+  }
+  const targetCounts = new Map();
+  if (teamId) {
+    const mappings = await env.PROVISIT_DB.prepare(
+      "SELECT cible,specialite FROM cible_specialite_map WHERE equipe_id=?"
+    ).bind(teamId).all();
+    const bySpecialty = new Map((mappings.results || []).map(row => [row.specialite,row.cible]));
+    for (const row of rows) {
+      const target = bySpecialty.get(row.specialite);
+      if (target) targetCounts.set(target, (targetCounts.get(target) || 0) + 1);
+    }
+  }
+  const now = new Date().toISOString();
+  const statements = [
+    env.PROVISIT_DB.prepare("DELETE FROM programme_conformite WHERE programme_id=?").bind(programmeId)
+  ];
+  for (const target of targets) {
+    const count = targetCounts.get(target.cible) || 0;
+    const quota = Number(target.quota_hebdomadaire) || 0;
+    const status = count === quota ? "CONFORME" : count < quota ? "SOUS_COUVERT" : "SUR_COUVERT";
+    statements.push(env.PROVISIT_DB.prepare(
+      "INSERT INTO programme_conformite (id,programme_id,cible,quota_attendu,quantite_programmee,statut,created_at) VALUES (?,?,?,?,?,?,?)"
+    ).bind(crypto.randomUUID(),programmeId,target.cible,quota,count,status,now));
+  }
+  statements.push(env.PROVISIT_DB.prepare(
+    "UPDATE programmes_hebdomadaires SET statut='SOUMIS',soumis_at=?,updated_at=? WHERE id=? AND vm_id=? AND statut='BROUILLON'"
+  ).bind(now,now,programmeId,auth.session.id));
+  try {
+    await env.PROVISIT_DB.batch(statements);
+  } catch (error) {
+    console.error("VM_PLANNING_WEEK_SUBMIT_FAILED",String(error));
+    return json({ error: "planning_submission_failed" },500,origin);
+  }
+  const report = targets.map(target => {
+    const count = targetCounts.get(target.cible) || 0;
+    const quota = Number(target.quota_hebdomadaire) || 0;
+    return { cible: target.cible, quota_attendu: quota, quantite_programmee: count, statut: count === quota ? "CONFORME" : count < quota ? "SOUS_COUVERT" : "SUR_COUVERT" };
+  });
+  return json({ data: { statut: "SOUMIS", conformite: report } },200,origin);
+}
+
 async function vmPlanning(request, env, origin, date) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -1758,6 +1872,7 @@ export default {
     if (url.pathname === "/api/vm/planning/config" && request.method === "GET") return vmPlanningConfig(request, env, origin || "", url.searchParams.get("programme_id"));
     if (url.pathname === "/api/vm/planning/lines" && request.method === "POST") return addVmPlanningLines(request, env, origin || "");
     if (url.pathname === "/api/vm/planning/submit-day" && request.method === "POST") return submitVmPlanningDay(request, env, origin || "");
+    if (url.pathname === "/api/vm/planning/submit-week" && request.method === "POST") return submitVmPlanningWeek(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/programmes" && request.method === "POST") return createVmProgramme(request, env, origin || "");
     const vmProgrammeSectorMatch = url.pathname.match(/^\/api\/vm\/programmes\/([^/]+)\/sector$/);
