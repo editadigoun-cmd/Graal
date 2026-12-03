@@ -3011,6 +3011,120 @@ async function saveVmClientJustification(request,env,origin,clientId){
  return json({justification:saved},200,origin);
 }
 
+
+async function managementAnimation(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(!["admin","superviseur","superviseur_obs"].includes(s.role))return json({error:"role_not_allowed"},403,origin);
+ const db=env.PROVISIT_DB;
+ const teams=s.role==="admin"?[]:(await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(s.id).all()).results||[];
+ const teamIds=teams.map(x=>x.equipe_id);
+ if(request.method==="GET"){
+  const [eq,vm,act]=await Promise.all([
+   db.prepare("SELECT id,nom,actif,created_at FROM equipes ORDER BY nom").all(),
+   db.prepare("SELECT id,full_name,role,equipe_id,actif FROM profiles WHERE role='vm' ORDER BY full_name").all(),
+   db.prepare("SELECT a.*,p.full_name AS vm_name FROM activites_animation a LEFT JOIN profiles p ON p.id=a.vm_id ORDER BY a.jour DESC,a.created_at DESC LIMIT 300").all()
+  ]);
+  const visible=(act.results||[]).filter(a=>s.role==="admin"||teamIds.includes(a.equipe_id));
+  return json({equipes:(eq.results||[]).filter(e=>s.role==="admin"||teamIds.includes(e.id)),vms:(vm.results||[]).filter(v=>s.role==="admin"||teamIds.includes(v.equipe_id)),activites:visible,supervisedIds:teamIds},200,origin);
+ }
+ if(request.method==="POST"){
+  const b=await requestJson(request),type=String(b?.type||""),team=String(b?.equipe_id||""),vmId=typeof b?.vm_id==="string"?b.vm_id:null;
+  const types=["POINT_QUOTIDIEN","REUNION_LUNDI","REUNION_MERCREDI","CHALLENGE","FORMATION_CONTINUE","COACHING_TERRAIN","ARGUMENTAIRE_VM"];
+  if(!types.includes(type)||!team)return json({error:"invalid_activity"},400,origin);
+  if(s.role!=="admin"&&!teamIds.includes(team))return json({error:"team_forbidden"},403,origin);
+  if(type==="COACHING_TERRAIN"||type==="ARGUMENTAIRE_VM"){
+   if(!vmId)return json({error:"vm_required"},400,origin);
+   const vm=await db.prepare("SELECT id FROM profiles WHERE id=? AND role='vm' AND equipe_id=? AND actif=1").bind(vmId,team).first();
+   if(!vm)return json({error:"vm_not_in_team"},400,origin);
+  }
+  const day=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()),id=crypto.randomUUID(),now=new Date().toISOString();
+  await db.prepare("INSERT INTO activites_animation(id,superviseur_id,equipe_id,vm_id,type,jour,notes,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(id,s.id,team,vmId,type,day,typeof b.notes==="string"?b.notes.slice(0,5000):null,now).run();
+  return json({ok:true,id},201,origin);
+ }
+ return json({error:"method_not_allowed"},405,origin);
+}
+
+async function managementForums(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(s.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+ const db=env.PROVISIT_DB;
+ if(request.method==="GET"){
+  const [forums,people,parts]=await Promise.all([
+   db.prepare("SELECT id,nom,type,created_at FROM conversations WHERE type IN ('GROUPE','FORUM','EQUIPE','FORUM_MANAGER') ORDER BY created_at DESC").all(),
+   db.prepare("SELECT id,full_name,role,avatar_url,actif FROM profiles WHERE actif=1 ORDER BY full_name").all(),
+   db.prepare("SELECT conversation_id,profile_id FROM conversation_participants").all()
+  ]);
+  const members=new Map();for(const p of parts.results||[]){const a=members.get(p.conversation_id)||[];a.push({profile_id:p.profile_id});members.set(p.conversation_id,a);}
+  return json({forums:(forums.results||[]).map(f=>({...f,conversation_participants:members.get(f.id)||[]})),people:people.results||[]},200,origin);
+ }
+ const b=await requestJson(request),action=String(b?.action||"");
+ if(request.method==="POST"&&action==="create"){
+  const name=String(b.nom||"").trim();if(!name||name.length>160)return json({error:"invalid_name"},400,origin);
+  const id=crypto.randomUUID(),now=new Date().toISOString();
+  await db.prepare("INSERT INTO conversations(id,nom,type,created_by,created_at) VALUES(?,?,'GROUPE',?,?)").bind(id,name,s.id,now).run();
+  return json({id},201,origin);
+ }
+ if(request.method==="PATCH"&&action==="rename"){
+  const id=String(b.id||""),name=String(b.nom||"").trim();if(!id||!name||name.length>160)return json({error:"invalid_forum"},400,origin);
+  const r=await db.prepare("UPDATE conversations SET nom=? WHERE id=? AND type IN ('GROUPE','FORUM','EQUIPE','FORUM_MANAGER')").bind(name,id).run();
+  return r.meta?.changes?json({ok:true},200,origin):json({error:"forum_not_found"},404,origin);
+ }
+ if(request.method==="POST"&&action==="member"){
+  const id=String(b.conversation_id||""),person=String(b.profile_id||"");
+  const conv=await db.prepare("SELECT id FROM conversations WHERE id=? AND type IN ('GROUPE','FORUM','EQUIPE','FORUM_MANAGER')").bind(id).first();
+  const p=await db.prepare("SELECT id FROM profiles WHERE id=? AND actif=1").bind(person).first();
+  if(!conv||!p)return json({error:"invalid_member"},400,origin);
+  await db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,profile_id,joined_at) VALUES(?,?,?)").bind(id,person,new Date().toISOString()).run();
+  return json({ok:true},200,origin);
+ }
+ if(request.method==="DELETE"&&action==="member"){
+  await db.prepare("DELETE FROM conversation_participants WHERE conversation_id=? AND profile_id=?").bind(String(b.conversation_id||""),String(b.profile_id||"")).run();
+  return json({ok:true},200,origin);
+ }
+ if(request.method==="DELETE"&&action==="delete"){
+  const id=String(b.id||"");if(!id)return json({error:"invalid_forum"},400,origin);
+  const conv=await db.prepare("SELECT id FROM conversations WHERE id=? AND type IN ('GROUPE','FORUM','EQUIPE','FORUM_MANAGER')").bind(id).first();
+  if(!conv)return json({error:"forum_not_found"},404,origin);
+  await db.batch([
+   db.prepare("DELETE FROM message_lectures WHERE message_id IN (SELECT id FROM messages WHERE conversation_id=?)").bind(id),
+   db.prepare("DELETE FROM messages WHERE conversation_id=?").bind(id),
+   db.prepare("DELETE FROM conversation_participants WHERE conversation_id=?").bind(id),
+   db.prepare("DELETE FROM appels_programmes WHERE conversation_id=?").bind(id),
+   db.prepare("DELETE FROM conversations WHERE id=?").bind(id)
+  ]);
+  return json({ok:true},200,origin);
+ }
+ return json({error:"unknown_forum_action"},400,origin);
+}
+
+async function managementWeeklyActivityReports(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(!["admin","superviseur","superviseur_obs"].includes(s.role))return json({error:"role_not_allowed"},403,origin);
+ const db=env.PROVISIT_DB;
+ const teamIds=s.role==="admin"?[]:((await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(s.id).all()).results||[]).map(x=>x.equipe_id);
+ if(request.method==="GET"){
+  if(s.role==="superviseur")return json({vms:[],rapports:[],supervisedIds:teamIds},200,origin);
+  const [vms,rows]=await Promise.all([
+   db.prepare("SELECT id,full_name,equipe_id FROM profiles WHERE role='vm' AND actif=1 ORDER BY full_name").all(),
+   db.prepare("SELECT * FROM rapports_activite_hebdomadaires ORDER BY semaine_debut DESC LIMIT 300").all()
+  ]);
+  const allowed=new Set((vms.results||[]).filter(v=>s.role==="admin"||teamIds.includes(v.equipe_id)).map(v=>v.id));
+  return json({vms:(vms.results||[]).filter(v=>allowed.has(v.id)),rapports:(rows.results||[]).filter(r=>s.role==="admin"||allowed.has(r.vm_id)),supervisedIds:teamIds},200,origin);
+ }
+ if(request.method==="POST"){
+  const b=await requestJson(request),vmId=String(b.vm_id||""),week=String(b.semaine_debut||"");
+  if(!vmId||!/^\d{4}-\d{2}-\d{2}$/.test(week))return json({error:"invalid_report"},400,origin);
+  const vm=await db.prepare("SELECT id,equipe_id FROM profiles WHERE id=? AND role='vm' AND actif=1").bind(vmId).first();
+  if(!vm||(s.role!=="admin"&&!teamIds.includes(vm.equipe_id)))return json({error:"vm_forbidden"},403,origin);
+  const existing=await db.prepare("SELECT id FROM rapports_activite_hebdomadaires WHERE vm_id=? AND semaine_debut=? LIMIT 1").bind(vmId,week).first();
+  const now=new Date().toISOString(),fields=[String(b.points_forts||"").slice(0,8000),String(b.points_faibles||"").slice(0,8000),String(b.commandes_obtenues||"").slice(0,8000),String(b.commandes_negociation||"").slice(0,8000),String(b.objectifs_semaine_suivante||"").slice(0,8000),String(b.commentaires||"").slice(0,8000)];
+  if(existing)await db.prepare("UPDATE rapports_activite_hebdomadaires SET points_forts=?,points_faibles=?,commandes_obtenues=?,commandes_negociation=?,objectifs_semaine_prochaine=?,commentaires=?,updated_at=? WHERE id=?").bind(...fields,now,existing.id).run();
+  else await db.prepare("INSERT INTO rapports_activite_hebdomadaires(id,superviseur_id,equipe_id,semaine_debut,vm_id,points_forts,points_faibles,commandes_obtenues,commandes_negociation,objectifs_semaine_prochaine,commentaires,couverture_prevue,couverture_realisee,taux_couverture,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,0,0,?,?)").bind(crypto.randomUUID(),s.id,vm.equipe_id,week,vmId,...fields,now,now).run();
+  return json({ok:true},200,origin);
+ }
+ return json({error:"method_not_allowed"},405,origin);
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3083,6 +3197,9 @@ export default {
     if (url.pathname === "/api/management/products" && ["GET","POST"].includes(request.method)) return managementProducts(request, env, origin || "");
     if (url.pathname === "/api/management/zones" && ["GET","POST"].includes(request.method)) return managementZones(request, env, origin || "");
     if (url.pathname === "/api/management/settings" && ["GET","POST"].includes(request.method)) return managementSettings(request, env, origin || "");
+    if (url.pathname === "/api/management/animation" && ["GET","POST"].includes(request.method)) return managementAnimation(request,env,origin || "");
+    if (url.pathname === "/api/management/forums" && ["GET","POST","PATCH","DELETE"].includes(request.method)) return managementForums(request,env,origin || "");
+    if (url.pathname === "/api/management/weekly-activity-reports" && ["GET","POST"].includes(request.method)) return managementWeeklyActivityReports(request,env,origin || "");
     if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
     if (url.pathname === "/api/management/monthly-deadlines" && ["GET","POST"].includes(request.method)) return managementMonthlyDeadlines(request, env, origin || "");
     if (url.pathname === "/api/management/activity-plans" && ["GET","POST"].includes(request.method)) return managementActivityPlans(request, env, origin || "");
