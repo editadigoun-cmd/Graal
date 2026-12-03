@@ -643,11 +643,11 @@ function buildDailySheetPdf({ date, weekday, vmName, sector, medical, pharmacy }
   addPage("VOLET PHARMACIE",pharmacy);
   const push=(s)=>objects.push(s);
   push("<< /Type /Catalog /Pages 2 0 R >>");
-  push("<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>");
+  push("<< /Type /Pages /Kids [5 0 R 7 0 R] /Count 2 >>");
   push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
   push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>");
   for(let i=0;i<2;i++){
-    const pageObj=6+i*2, contentObj=7+i*2;
+    const pageObj=5+i*2, contentObj=6+i*2;
     push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObj} 0 R >>`);
     const stream=pages[i];
     push(`<< /Length ${new TextEncoder().encode(stream).length} >>\\nstream\\n${stream}\\nendstream`);
