@@ -828,14 +828,21 @@ async function vmToday(request, env, origin, date) {
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
   if (!validIsoDate(date)) return json({ error: "invalid_date" }, 400, origin);
 
+  // Calculer la semaine et le jour côté serveur, dans le fuseau métier du Bénin.
+  // La date reçue par l'application est déjà une date civile YYYY-MM-DD.
   const target = new Date(date + "T12:00:00Z");
   const weekdayNames = ["DIMANCHE", "LUNDI", "MARDI", "MERCREDI", "JEUDI", "VENDREDI", "SAMEDI"];
   const weekday = weekdayNames[target.getUTCDay()];
   const monday = new Date(target);
-  const mondayOffset = (target.getUTCDay() + 6) % 7;
-  monday.setUTCDate(monday.getUTCDate() - mondayOffset);
+  monday.setUTCDate(monday.getUTCDate() - ((target.getUTCDay() + 6) % 7));
   const weekStart = monday.toISOString().slice(0, 10);
 
+  const offsets = {
+    LUNDI: 0, MONDAY: 0, MARDI: 1, TUESDAY: 1,
+    MERCREDI: 2, WEDNESDAY: 2, JEUDI: 3, THURSDAY: 3,
+    VENDREDI: 4, FRIDAY: 4, SAMEDI: 5, SATURDAY: 5,
+    DIMANCHE: 6, SUNDAY: 6
+  };
   const result = await env.PROVISIT_DB.prepare(
     `SELECT pl.id AS programme_ligne_id, pl.programme_id, pl.client_id,
             pl.jour, pl.type_visite, pl.ordre,
@@ -854,17 +861,8 @@ async function vmToday(request, env, origin, date) {
      ORDER BY pl.ordre`
   ).bind(auth.session.id, weekStart).all();
 
-  const offsets = {
-    LUNDI: 0, MONDAY: 0,
-    MARDI: 1, TUESDAY: 1,
-    MERCREDI: 2, WEDNESDAY: 2,
-    JEUDI: 3, THURSDAY: 3,
-    VENDREDI: 4, FRIDAY: 4,
-    SAMEDI: 5, SATURDAY: 5,
-    DIMANCHE: 6, SUNDAY: 6
-  };
   const lignes = (result.results || []).flatMap(row => {
-    const dayName = String(row.jour || "").trim().toLocaleUpperCase("fr-FR");
+    const dayName = String(row.jour || "").trim().toUpperCase();
     const offset = offsets[dayName];
     if (offset === undefined) return [];
     const sourceDate = new Date(weekStart + "T12:00:00Z");
@@ -896,7 +894,7 @@ async function vmToday(request, env, origin, date) {
       horodatage: row.horodatage
     }];
   });
-  return json({ date, jour: weekday, lignes }, 200, origin);
+  return json({ date, jour: weekday, semaine_debut: weekStart, total: lignes.length, lignes }, 200, origin);
 }
 
 export default {
