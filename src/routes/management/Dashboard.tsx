@@ -6,8 +6,7 @@ import { StatCard } from '@/components/ui/StatCard'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { Button } from '@/components/ui/Button'
 import { IconStethoscope, IconCheckCircle, IconAlert, IconUsers, IconDownload, IconCamera } from '@/components/ui/icons'
-import { provisitApi } from '@/lib/provisitApi'
-import { supabase } from '@/lib/supabase'
+import { provisitApi, provisitDownload } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { todayBenin, nowBenin, isoWeekMonday } from '@/lib/time'
 import dayjs from 'dayjs'
@@ -161,9 +160,16 @@ export default function ManagementDashboard() {
 
   async function voirPhoto(path: string, id: string) {
     setPhotoBusy(id)
-    const { data, error } = await supabase.storage.from('fiches-papier').createSignedUrl(path, 3600)
-    setPhotoBusy(null)
-    if (!error && data) window.open(data.signedUrl, '_blank', 'noopener,noreferrer')
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit introuvable.')
+      const blob = await provisitDownload(`/api/management/closure-photo?path=${encodeURIComponent(path)}`, token)
+      const url = URL.createObjectURL(blob)
+      const opened = window.open(url, '_blank', 'noopener,noreferrer')
+      if (!opened) URL.revokeObjectURL(url)
+    } finally {
+      setPhotoBusy(null)
+    }
   }
 
   const progressFiltre = equipeFilter ? progress.filter((p) => p.equipe_id === equipeFilter) : progress
