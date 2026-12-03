@@ -1027,6 +1027,20 @@ function beninDateTime() {
   return { date: `${get("year")}-${get("month")}-${get("day")}`, time: `${get("hour")}:${get("minute")}` };
 }
 
+
+async function vmClosureConfig(request, env, origin) {
+  const auth=await requireVm(request,env);
+  if (auth.error) return json({error:"unauthorized"},auth.error.status,origin);
+  const [profile,motifs]=await Promise.all([
+    env.PROVISIT_DB.prepare("SELECT e.nom AS equipe_nom FROM profiles p LEFT JOIN equipes e ON e.id=p.equipe_id WHERE p.id=? LIMIT 1").bind(auth.session.id).first(),
+    env.PROVISIT_DB.prepare("SELECT id,libelle,ordre,actif FROM motifs_non_visite WHERE actif=1 ORDER BY ordre").all()
+  ]);
+  return json({
+    odypharm2:(profile?.equipe_nom||"").trim().toUpperCase()==="ODYPHARM2",
+    motifs:(motifs.results||[]).filter(m=>!String(m.libelle||"").toLowerCase().includes("clôture forcée"))
+  },200,origin);
+}
+
 async function uploadClosurePhoto(request, env, origin) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -2146,6 +2160,7 @@ export default {
     if (url.pathname === "/api/vm/planning/metrics" && request.method === "GET") return vmPlanningMetrics(request, env, origin || "", url.searchParams.get("from"), url.searchParams.get("to"));
     if (url.pathname === "/api/vm/daily-sheet" && request.method === "GET") return vmDailySheet(request, env, origin || "", url.searchParams.get("date"));
     if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
+    if (url.pathname === "/api/vm/closure/config" && request.method === "GET") return vmClosureConfig(request, env, origin || "");
     if (url.pathname === "/api/vm/closure/photos" && request.method === "POST") return uploadClosurePhoto(request, env, origin || "");
     if (url.pathname === "/api/vm/closure/sync" && request.method === "POST") return syncVmClosure(request, env, origin || "");
     const vmLineDeleteMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
