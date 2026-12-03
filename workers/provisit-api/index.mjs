@@ -950,6 +950,65 @@ async function pushDevice(request, env, origin) {
   return json({ error: "method_not_allowed" }, 405, origin);
 }
 
+async function pushConfig(request, env, origin) {
+  const row = await env.PROVISIT_DB.prepare(
+    "SELECT value FROM parametres WHERE key = 'vapid_public_key' LIMIT 1"
+  ).first();
+  if (!row?.value) return json({ publicKey: null }, 200, origin);
+  let publicKey = row.value;
+  try { publicKey = JSON.parse(row.value); } catch {}
+  return json({ publicKey: typeof publicKey === "string" ? publicKey : null }, 200, origin);
+}
+
+async function pushSubscription(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  if (request.method === "GET") {
+    const row = await env.PROVISIT_DB.prepare(
+      "SELECT id FROM push_subscriptions WHERE profile_id = ? LIMIT 1"
+    ).bind(session.id).first();
+    return json({ subscribed: Boolean(row) }, 200, origin);
+  }
+  if (request.method === "POST") {
+    const body = await requestJson(request);
+    const endpoint = typeof body?.endpoint === "string" ? body.endpoint.trim() : "";
+    const p256dh = typeof body?.p256dh === "string" ? body.p256dh : "";
+    const auth = typeof body?.auth === "string" ? body.auth : "";
+    if (!endpoint.startsWith("https://") || endpoint.length > 4096 || !p256dh || !auth) {
+      return json({ error: "invalid_push_subscription" }, 400, origin);
+    }
+    const now = new Date().toISOString();
+    const existing = await env.PROVISIT_DB.prepare(
+      "SELECT id FROM push_subscriptions WHERE endpoint = ? LIMIT 1"
+    ).bind(endpoint).first();
+    if (existing) {
+      await env.PROVISIT_DB.prepare(
+        "UPDATE push_subscriptions SET profile_id = ?, p256dh = ?, auth = ? WHERE id = ?"
+      ).bind(session.id, p256dh, auth, existing.id).run();
+    } else {
+      await env.PROVISIT_DB.prepare(
+        "INSERT INTO push_subscriptions (id, profile_id, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+      ).bind(crypto.randomUUID(), session.id, endpoint, p256dh, auth, now).run();
+    }
+    return json({ ok: true }, 200, origin);
+  }
+  if (request.method === "DELETE") {
+    const body = await requestJson(request);
+    const endpoint = typeof body?.endpoint === "string" ? body.endpoint : "";
+    if (endpoint) {
+      await env.PROVISIT_DB.prepare(
+        "DELETE FROM push_subscriptions WHERE profile_id = ? AND endpoint = ?"
+      ).bind(session.id, endpoint).run();
+    } else {
+      await env.PROVISIT_DB.prepare(
+        "DELETE FROM push_subscriptions WHERE profile_id = ?"
+      ).bind(session.id).run();
+    }
+    return json({ ok: true }, 200, origin);
+  }
+  return json({ error: "method_not_allowed" }, 405, origin);
+}
+
 async function vmNotifications(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
@@ -1067,6 +1126,8 @@ export default {
     if (url.pathname === "/api/vm/notifications/unread" && request.method === "GET") return vmUnreadNotifications(request, env, origin || "");
     if (url.pathname === "/api/notifications" && ["GET", "PATCH"].includes(request.method)) return vmNotifications(request, env, origin || "");
     if (url.pathname === "/api/push/devices" && ["GET", "POST", "DELETE"].includes(request.method)) return pushDevice(request, env, origin || "");
+    if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
+    if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
     if (url.pathname === "/api/vm/planning/eligible-clients" && request.method === "GET") return vmEligibleClients(request, env, origin || "");
     if (url.pathname === "/api/vm/products" && request.method === "GET") return vmProducts(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
