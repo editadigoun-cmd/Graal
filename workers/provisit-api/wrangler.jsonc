@@ -19,6 +19,6 @@
     }
   ],
   "vars": {
-    "APP_ORIGINS": "https://graal.editadigoun.workers.dev"
+    "APP_ORIGINS": "https://graal.ccds22431.workers.dev,https://graal.editadigoun.workers.dev"
   }
 }
