@@ -1520,9 +1520,6 @@ async function vmDashboard(request, env, origin) {
   const part = key => beninParts.find(item => item.type === key)?.value || "";
   const today = part("year") + "-" + part("month") + "-" + part("day");
   const monthStart = today.slice(0, 7) + "-01";
-  const monthDate = new Date(monthStart + "T00:00:00Z");
-  monthDate.setUTCMonth(monthDate.getUTCMonth() - 1);
-  const previousMonth = monthDate.toISOString().slice(0, 7) + "-01";
   const weekStart = new Date(today + "T00:00:00Z");
   weekStart.setUTCDate(weekStart.getUTCDate() - 6);
   const weekFrom = weekStart.toISOString().slice(0, 10);
@@ -1578,7 +1575,7 @@ async function vmDashboard(request, env, origin) {
     ).bind(vmId, monthStart, monthStart, vmId).first(),
     env.PROVISIT_DB.prepare(
       `SELECT COUNT(*) AS total,
-         SUM(CASE WHEN soumis_at IS NOT NULL AND datetime(soumis_at) <= datetime(date(semaine_debut, '-4 days') || ' 21:00:00') THEN 1 ELSE 0 END) AS a_temps
+         SUM(CASE WHEN soumis_at IS NOT NULL AND julianday(soumis_at) <= julianday(semaine_debut, '-4 days', '+20 hours') THEN 1 ELSE 0 END) AS a_temps
        FROM programmes_hebdomadaires
        WHERE vm_id = ? AND semaine_debut >= ? AND semaine_debut < date(?, '+1 month')`
     ).bind(vmId, monthStart, monthStart).first(),
