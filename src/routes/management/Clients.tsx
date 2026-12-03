@@ -7,7 +7,6 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatCard } from '@/components/ui/StatCard'
 import { IconPlus, IconUsers, IconSearch, IconLock, IconCheckCircle, IconCheck, IconX, IconDownload } from '@/components/ui/icons'
 import { provisitApi } from '@/lib/provisitApi'
-import { supabase } from '@/lib/supabase' // Écritures restantes en migration
 import ImportPortefeuilleAssistant from '@/routes/management/ImportPortefeuille'
 import type { Database } from '@/types/database'
 
@@ -227,16 +226,17 @@ export default function ManagementClients() {
     setBulkSaving(true)
     setBulkMsg(null)
     const ids = selectedClients.map((c) => c.id)
-    await supabase.from('portefeuille').delete().in('client_id', ids)
-    const { error } = await supabase.from('portefeuille').insert(ids.map((client_id) => ({ client_id, vm_id: bulkVmId })))
-    setBulkSaving(false)
-    if (error) setBulkMsg({ type: 'error', text: error.message })
-    else {
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Cloudflare introuvable.')
+      await provisitApi('/api/management/clients', { token, method: 'POST', body: { action: 'assign', ids, vm_id: bulkVmId } })
       setBulkMsg({ type: 'success', text: `${ids.length} client(s) affecté(s).` })
       setSelection(new Set())
       setBulkVmId('')
-      load()
-    }
+      await load()
+    } catch (error) {
+      setBulkMsg({ type: 'error', text: error instanceof Error ? error.message : 'Affectation impossible.' })
+    } finally { setBulkSaving(false) }
   }
 
   function ouvrirAjout() {
@@ -262,46 +262,24 @@ export default function ManagementClients() {
     e.preventDefault()
     setSaving(true)
     setFormMsg(null)
-    const payload = {
-      nom: form.nom, centre: form.centre || null, specialite: form.specialite, potentiel: form.potentiel,
-      categorie: form.categorie || null, secteur: form.secteur, jour_heure_habituel: form.jour_heure_habituel || null,
-      contacts: form.contacts || null, observations: form.observations || null,
-      frequence_visite_mensuelle: Number(form.frequence_visite_mensuelle) || 2
-    }
-
-    let clientId = editingId
-    if (editingId) {
-      const { error } = await supabase.from('clients').update(payload).eq('id', editingId)
-      if (error) { setFormMsg({ type: 'error', text: error.message }); setSaving(false); return }
-    } else {
-      const { data, error } = await supabase.from('clients').insert(payload).select('id').single()
-      if (error || !data) { setFormMsg({ type: 'error', text: error?.message ?? 'Erreur' }); setSaving(false); return }
-      clientId = data.id
-    }
-
-    const vmActuel = editingId ? vmParClient[editingId] : undefined
-    const superviseurActuel = editingId ? superviseurParClient[editingId] : undefined
-    if (clientId && form.vm_id && form.vm_id !== vmActuel) {
-      await supabase.from('portefeuille').delete().eq('client_id', clientId)
-      const { error: pfError } = await supabase.from('portefeuille').insert({ client_id: clientId, vm_id: form.vm_id })
-      if (pfError) { setFormMsg({ type: 'error', text: `Client enregistré, mais affectation VM échouée : ${pfError.message}` }); setSaving(false); load(); return }
-    } else if (clientId && !form.vm_id && vmActuel) {
-      await supabase.from('portefeuille').delete().eq('client_id', clientId)
-    }
-    if (clientId && form.superviseur_id && form.superviseur_id !== superviseurActuel) {
-      await supabase.from('portefeuille_superviseurs').delete().eq('client_id', clientId).eq('superviseur_id', superviseurActuel ?? '')
-      const { error: supError } = await supabase.from('portefeuille_superviseurs').upsert(
-        { client_id: clientId, superviseur_id: form.superviseur_id },
-        { onConflict: 'client_id,superviseur_id' }
-      )
-      if (supError) { setFormMsg({ type: 'error', text: `Client enregistré, mais affectation superviseur échouée : ${supError.message}` }); setSaving(false); load(); return }
-    } else if (clientId && !form.superviseur_id && superviseurActuel) {
-      await supabase.from('portefeuille_superviseurs').delete().eq('client_id', clientId).eq('superviseur_id', superviseurActuel)
-    }
-
-    setSaving(false)
-    setModalOpen(false)
-    load()
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Cloudflare introuvable.')
+      const client = {
+        nom: form.nom, centre: form.centre || null, specialite: form.specialite, potentiel: form.potentiel,
+        categorie: form.categorie || null, secteur: form.secteur, jour_heure_habituel: form.jour_heure_habituel || null,
+        contacts: form.contacts || null, observations: form.observations || null,
+        frequence_visite_mensuelle: Number(form.frequence_visite_mensuelle) || 2
+      }
+      await provisitApi('/api/management/clients', {
+        token, method: 'POST',
+        body: { id: editingId ?? undefined, client, vm_id: form.vm_id, superviseur_id: form.superviseur_id }
+      })
+      setModalOpen(false)
+      await load()
+    } catch (error) {
+      setFormMsg({ type: 'error', text: error instanceof Error ? error.message : 'Enregistrement impossible.' })
+    } finally { setSaving(false) }
   }
 
   async function toggleActif(c: Client) {
