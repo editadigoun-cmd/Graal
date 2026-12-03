@@ -20,6 +20,7 @@ export default function ManagementPortefeuille() {
   const [visites, setVisites] = useState(0)
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   async function load() {
     if (!profile?.id) { setLoading(false); return }
@@ -27,10 +28,12 @@ export default function ManagementPortefeuille() {
       const token = localStorage.getItem('provisit_access_token')
       if (!token) throw new Error('Session Cloudflare introuvable.')
       const result = await provisitApi<{ data: Client[]; visites: number }>('/api/management/portfolio', { token })
+      setLoadError(null)
       setClients(result.data ?? [])
       setVisites(result.visites ?? 0)
     } catch (error) {
       console.error('Chargement du portefeuille Cloudflare impossible :', error)
+      setLoadError(error instanceof Error ? error.message : 'Impossible de charger le portefeuille.')
       setClients([])
       setVisites(0)
     } finally {
@@ -79,6 +82,8 @@ export default function ManagementPortefeuille() {
         <IconSearch className="h-4 w-4 text-ink-300" />
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Rechercher un client ou centre…" className="w-full outline-none text-sm" />
       </Card>
+
+      {loadError && <Card className="border border-red-200 bg-red-50 text-sm text-red-700">{loadError}</Card>}
 
       <div className="space-y-2.5">
         {filtered.map((client) => (
