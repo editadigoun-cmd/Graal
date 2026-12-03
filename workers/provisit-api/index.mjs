@@ -1801,7 +1801,7 @@ async function managementDashboardMetrics(request, env, origin) {
   const scopeParams = session.role === "admin" ? [] : teamIds;
   const [frequency, justifications, weighted] = await Promise.all([
     env.PROVISIT_DB.prepare(
-      `SELECT c.id AS client_id,c.nom,c.potentiel,c.frequence_visite_mensuelle,p.vm_id,
+      `SELECT c.id AS client_id,c.nom,c.potentiel,c.frequence_visite_mensuelle,p.id AS vm_id,
               p.full_name AS vm_nom,p.equipe_id,
               SUM(CASE WHEN v.id IS NOT NULL THEN 1 ELSE 0 END) AS visites_mois_courant
        FROM clients c
@@ -1809,7 +1809,7 @@ async function managementDashboardMetrics(request, env, origin) {
        JOIN profiles p ON p.id=pf.vm_id AND p.role='vm' AND p.actif=1
        LEFT JOIN visites v ON v.client_id=c.id AND v.vm_id=p.id AND v.statut='REALISEE' AND v.jour>=? AND v.jour<?
        WHERE c.actif=1 AND c.frequence_visite_mensuelle>0 ${scopeSql}
-       GROUP BY c.id,c.nom,c.potentiel,c.frequence_visite_mensuelle,p.vm_id,p.full_name,p.equipe_id
+       GROUP BY c.id,c.nom,c.potentiel,c.frequence_visite_mensuelle,p.id,p.full_name,p.equipe_id
        HAVING SUM(CASE WHEN v.id IS NOT NULL THEN 1 ELSE 0 END)<c.frequence_visite_mensuelle
        ORDER BY p.full_name,c.nom`
     ).bind(monthStart,new Date(new Date(monthStart + 'T00:00:00Z').setUTCMonth(new Date(monthStart + 'T00:00:00Z').getUTCMonth()+1)).toISOString().slice(0,10),...scopeParams).all(),
