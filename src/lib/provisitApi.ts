@@ -22,3 +22,22 @@ export async function provisitApi<T = any>(path: string, options: {
   }
   return data as T
 }
+
+
+export async function provisitUpload<T = any>(path: string, file: Blob, filename: string, fields: Record<string, string>, token: string): Promise<T> {
+  const form = new FormData()
+  form.append('file', file, filename)
+  for (const [key, value] of Object.entries(fields)) form.append(key, value)
+  const response = await fetch(`${API_URL}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}` },
+    body: form
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const message = typeof data.message === 'string' ? data.message :
+      typeof data.error === 'string' ? data.error : `Erreur API Provisit (${response.status})`
+    throw new Error(message)
+  }
+  return data as T
+}
