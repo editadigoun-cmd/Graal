@@ -2442,7 +2442,7 @@ async function notifyUpcomingBirthdays(env){
       const sup=(await db.prepare("SELECT se.superviseur_id AS id FROM profiles vm JOIN superviseur_equipes se ON se.equipe_id=vm.equipe_id JOIN profiles s ON s.id=se.superviseur_id AND s.actif=1 WHERE vm.id=? AND vm.role='vm'").bind(b.profile_id).all()).results||[];
       for(const s of sup)recipients.add(s.id);
     }
-    const metadata=JSON.stringify({anniversaire_id:b.id,membre_id:b.profile_id,annee:year,date_anniversaire:b.date_anniversaire,photo_url:b.photo_url||null});
+    const metadata=JSON.stringify({anniversaire_id:b.id,membre_id:b.profile_id,annee:year,date_anniversaire:b.date_anniversaire,photo_url:b.photo_url?'https://provisit-api.ccds22431.workers.dev/api/public/birthday-photo/'+b.id:null});
     for(const recipient of recipients){
       const exists=await db.prepare("SELECT id FROM notifications WHERE profile_id=? AND type='ANNIVERSAIRE_J2' AND json_extract(metadata,'$.anniversaire_id')=? AND json_extract(metadata,'$.annee')=? LIMIT 1").bind(recipient,b.id,year).first();
       if(!exists)await db.prepare("INSERT INTO notifications(id,profile_id,type,titre,corps,lue,metadata,created_at) VALUES(?,?,'ANNIVERSAIRE_J2','Anniversaire dans 48 heures 🎂',?,0,?,?)").bind(crypto.randomUUID(),recipient,b.nom+" fêtera son anniversaire le "+target.toISOString().slice(8,10)+"/"+mmdd.slice(0,2)+"/"+year+". Préparez sa carte GRAAL.",metadata,now.toISOString()).run();
