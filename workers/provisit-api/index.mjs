@@ -910,6 +910,38 @@ async function vmUnreadNotifications(request, env, origin) {
   return json({ count: Number(row?.count || 0) }, 200, origin);
 }
 
+async function vmNotifications(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  if (!["vm", "superviseur", "admin"].includes(session.role)) {
+    return json({ error: "role_not_allowed" }, 403, origin);
+  }
+  if (request.method === "GET") {
+    const rows = await env.PROVISIT_DB.prepare(
+      "SELECT id, type, titre, corps, lue, metadata, created_at FROM notifications WHERE profile_id = ? ORDER BY created_at DESC LIMIT 50"
+    ).bind(session.id).all();
+    return json({ data: rows.results || [] }, 200, origin);
+  }
+  if (request.method === "PATCH") {
+    const body = await requestJson(request);
+    const ids = Array.isArray(body?.ids) ? body.ids.filter(id => typeof id === "string" && id.length <= 128) : [];
+    if (body?.all === true) {
+      await env.PROVISIT_DB.prepare(
+        "UPDATE notifications SET lue = 1 WHERE profile_id = ? AND lue = 0"
+      ).bind(session.id).run();
+    } else if (ids.length) {
+      const marks = ids.map(() => "?").join(",");
+      await env.PROVISIT_DB.prepare(
+        "UPDATE notifications SET lue = 1 WHERE profile_id = ? AND id IN (" + marks + ")"
+      ).bind(session.id, ...ids).run();
+    } else {
+      return json({ error: "notification_ids_required" }, 400, origin);
+    }
+    return json({ ok: true }, 200, origin);
+  }
+  return json({ error: "method_not_allowed" }, 405, origin);
+}
+
 async function vmEligibleClients(request, env, origin) {
   const auth = await requireVm(request, env);
   if (auth.error) return auth.error;
@@ -993,6 +1025,7 @@ export default {
 
     if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env, origin || "");
     if (url.pathname === "/api/vm/notifications/unread" && request.method === "GET") return vmUnreadNotifications(request, env, origin || "");
+    if (url.pathname === "/api/notifications" && ["GET", "PATCH"].includes(request.method)) return vmNotifications(request, env, origin || "");
     if (url.pathname === "/api/vm/planning/eligible-clients" && request.method === "GET") return vmEligibleClients(request, env, origin || "");
     if (url.pathname === "/api/vm/products" && request.method === "GET") return vmProducts(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
