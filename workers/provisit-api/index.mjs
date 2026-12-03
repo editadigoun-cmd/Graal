@@ -2637,6 +2637,50 @@ async function managementProgrammes(request, env, origin) {
 }
 
 
+
+async function managementZones(request,env,origin){
+  const session=await authenticatedSession(request,env);
+  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+  if(session.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+  const db=env.PROVISIT_DB;
+  if(request.method==="GET"){
+    const [zones,profiles,equipes]=await Promise.all([
+      db.prepare("SELECT * FROM zones ORDER BY nom").all(),
+      db.prepare("SELECT * FROM profiles WHERE role='vm' ORDER BY full_name").all(),
+      db.prepare("SELECT * FROM equipes ORDER BY nom").all()
+    ]);
+    return json({zones:zones.results||[],profiles:profiles.results||[],equipes:equipes.results||[]},200,origin);
+  }
+  const body=await requestJson(request),action=body?.action;
+  if(action==="create"){
+    const nom=typeof body.nom==="string"?body.nom.trim():"";
+    if(!nom||nom.length>120)return json({error:"invalid_zone_name"},400,origin);
+    const existing=await db.prepare("SELECT id FROM zones WHERE lower(nom)=lower(?) LIMIT 1").bind(nom).first();
+    if(existing)return json({error:"zone_already_exists"},409,origin);
+    const id=crypto.randomUUID();
+    await db.prepare("INSERT INTO zones(id,nom) VALUES(?,?)").bind(id,nom).run();
+    return json({ok:true,id},201,origin);
+  }
+  if(action==="assign"){
+    const profileId=String(body.profile_id||""),zoneId=body.zone_id?String(body.zone_id):null;
+    const profile=await db.prepare("SELECT id FROM profiles WHERE id=? AND role='vm' LIMIT 1").bind(profileId).first();
+    if(!profile)return json({error:"vm_not_found"},404,origin);
+    if(zoneId){const zone=await db.prepare("SELECT id FROM zones WHERE id=? LIMIT 1").bind(zoneId).first();if(!zone)return json({error:"zone_not_found"},404,origin);}
+    await db.prepare("UPDATE profiles SET zone_id=?,updated_at=? WHERE id=? AND role='vm'").bind(zoneId,new Date().toISOString(),profileId).run();
+    return json({ok:true},200,origin);
+  }
+  if(action==="delete"){
+    const zoneId=String(body.zone_id||"");
+    const zone=await db.prepare("SELECT id,nom FROM zones WHERE id=? LIMIT 1").bind(zoneId).first();
+    if(!zone)return json({error:"zone_not_found"},404,origin);
+    const assigned=await db.prepare("SELECT COUNT(*) AS n FROM profiles WHERE role='vm' AND zone_id=?").bind(zoneId).first();
+    if(Number(assigned?.n||0)>0)return json({error:"zone_has_members",assigned:Number(assigned.n)},409,origin);
+    await db.prepare("DELETE FROM zones WHERE id=?").bind(zoneId).run();
+    return json({ok:true},200,origin);
+  }
+  return json({error:"unknown_zone_action"},400,origin);
+}
+
 async function managementSettings(request,env,origin){
   const session=await authenticatedSession(request,env);
   if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
@@ -2940,6 +2984,7 @@ export default {
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/send-fcm" && request.method === "POST") return sendFcmNotification(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
+    if (url.pathname === "/api/management/zones" && ["GET","POST"].includes(request.method)) return managementZones(request, env, origin || "");
     if (url.pathname === "/api/management/settings" && ["GET","POST"].includes(request.method)) return managementSettings(request, env, origin || "");
     if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
     if (url.pathname === "/api/management/monthly-deadlines" && ["GET","POST"].includes(request.method)) return managementMonthlyDeadlines(request, env, origin || "");
