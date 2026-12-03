@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatCard } from '@/components/ui/StatCard'
 import { IconPlus, IconPill, IconSearch, IconLock, IconCheckCircle, IconDownload } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { parseCsv } from '@/lib/csv'
 import type { Database } from '@/types/database'
 
@@ -37,13 +37,15 @@ export default function ManagementProduits() {
 
   const charger = async () => {
     setLoading(true)
-    const [{ data: p }, { data: e }] = await Promise.all([
-      supabase.from('produits').select('*').order('nom'),
-      supabase.from('equipes').select('*').order('nom')
-    ])
-    setProduits(p ?? [])
-    setEquipes(e ?? [])
-    setLoading(false)
+    const token = localStorage.getItem('provisit_access_token')
+    try {
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous.')
+      const result = await provisitApi<{ produits: Produit[]; equipes: Equipe[] }>('/api/management/products', { token })
+      setProduits(result.produits ?? [])
+      setEquipes(result.equipes ?? [])
+    } catch (err) {
+      setListMsg(err instanceof Error ? err.message : 'Chargement du catalogue impossible.')
+    } finally { setLoading(false) }
   }
 
   useEffect(() => {
@@ -76,26 +78,31 @@ export default function ManagementProduits() {
     if (!equipeChoisie) { setErreur('L\'équipe est requise.'); return }
     setSaving(true)
     setErreur(null)
-    const query = editing
-      ? supabase.from('produits').update({ nom: valeur, equipe_id: equipeChoisie }).eq('id', editing.id)
-      : supabase.from('produits').insert({ nom: valeur, equipe_id: equipeChoisie })
-    const { error } = await query
-    setSaving(false)
-    if (error) {
-      setErreur(error.message.includes('duplicate') || error.message.includes('unique')
-        ? 'Ce produit existe déjà pour cette équipe.'
-        : "Une erreur est survenue lors de l'enregistrement.")
-      return
-    }
-    setModalOpen(false)
-    charger()
+    const token = localStorage.getItem('provisit_access_token')
+    try {
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous.')
+      await provisitApi('/api/management/products', {
+        token,
+        body: { action: 'save', ...(editing ? { id: editing.id } : {}), nom: valeur, equipe_id: equipeChoisie }
+      })
+      setModalOpen(false)
+      await charger()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Une erreur est survenue lors de l'enregistrement."
+      setErreur(message.includes('product_already_exists') ? 'Ce produit existe déjà pour cette équipe.' : message)
+    } finally { setSaving(false) }
   }
 
   const toggleActif = async (p: Produit) => {
     setListMsg(null)
-    const { error } = await supabase.from('produits').update({ actif: !p.actif }).eq('id', p.id)
-    if (error) setListMsg(error.message)
-    charger()
+    const token = localStorage.getItem('provisit_access_token')
+    try {
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous.')
+      await provisitApi('/api/management/products', { token, body: { action: 'toggle', id: p.id, actif: !p.actif } })
+    } catch (err) {
+      setListMsg(err instanceof Error ? err.message : 'Mise à jour du produit impossible.')
+    }
+    await charger()
   }
 
   const ouvrirImport = () => {
@@ -128,29 +135,23 @@ export default function ManagementProduits() {
     if (!importEquipe || importNoms.length === 0) return
     setImporting(true)
     setImportResultat(null)
-    const { data: existants } = await supabase.from('produits').select('nom').eq('equipe_id', importEquipe)
-    const existantsSet = new Set((existants ?? []).map((p) => p.nom.toLowerCase()))
-    const aInserer = importNoms.filter((n) => !existantsSet.has(n.toLowerCase()))
-
-    let inserts = 0
-    const erreurs: string[] = []
-    for (const n of aInserer) {
-      const { error } = await supabase.from('produits').insert({ nom: n, equipe_id: importEquipe })
-      if (error) erreurs.push(`${n} : ${error.message}`)
-      else inserts++
-    }
-
-    setImporting(false)
-    const ignores = importNoms.length - aInserer.length
-    setImportResultat(
-      `${inserts} produit(s) importé(s) sur ${importNoms.length}.` +
-      (ignores > 0 ? ` ${ignores} déjà existant(s) ignoré(s).` : '') +
-      (erreurs.length > 0 ? ` ${erreurs.length} erreur(s).` : '')
-    )
-    setImportNoms([])
-    setImportFichierNom('')
-    if (fileRef.current) fileRef.current.value = ''
-    if (inserts > 0) charger()
+    const token = localStorage.getItem('provisit_access_token')
+    try {
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous.')
+      const result = await provisitApi<{ inserted: number; ignored: number; total: number }>('/api/management/products', {
+        token, body: { action: 'import', equipe_id: importEquipe, noms: importNoms }
+      })
+      setImportResultat(
+        `${result.inserted} produit(s) importé(s) sur ${result.total}.` +
+        (result.ignored > 0 ? ` ${result.ignored} déjà existant(s) ignoré(s).` : '')
+      )
+      setImportNoms([])
+      setImportFichierNom('')
+      if (fileRef.current) fileRef.current.value = ''
+      if (result.inserted > 0) await charger()
+    } catch (err) {
+      setImportResultat(err instanceof Error ? err.message : "L'import du catalogue a échoué.")
+    } finally { setImporting(false) }
   }
 
   const nomEquipe = (id: string | null) => equipes.find((e) => e.id === id)?.nom ?? '—'
