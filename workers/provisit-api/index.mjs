@@ -596,6 +596,97 @@ async function saveVmVisit(request, env, origin) {
   }
 }
 
+
+function pdfEscape(value) {
+  return String(value ?? "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "")
+    .replace(/[^\\x20-\\x7E]/g, "?").replace(/\\\\/g, "\\\\\\\\").replace(/\\(/g, "\\\\(").replace(/\\)/g, "\\\\)");
+}
+function buildDailySheetPdf({ date, weekday, vmName, sector, medical, pharmacy }) {
+  const W=841.89,H=595.28, margin=40, width=W-2*margin;
+  const objects=[];
+  const pages=[];
+  const addPage=(title,rows)=>{
+    const ops=[];
+    const rect=(x,y,w,h,fill,stroke)=>{ops.push(`q ${fill? "0.93 0.96 0.99 rg":"1 1 1 rg"} ${stroke?"0.25 0.31 0.40 RG":"0.25 0.31 0.40 RG"} ${x} ${y} ${w} ${h} re B Q`);};
+    const text=(x,y,size,value,bold=false,color="0.08 0.20 0.38")=>{ops.push(`BT /F${bold?"2":"1"} ${size} Tf ${color} rg ${x} ${y} Td (${pdfEscape(value)}) Tj ET`);};
+    ops.push("0.08 0.29 0.68 rg 0 588 841.89 7 re f");
+    text(margin,550,17,"GRAAL MEDICAL SOLUTIONS",true);
+    text(250,550,15,"FICHE JOURNALIERE",true);
+    text(250,531,9,`${weekday} - ${date}`);
+    ops.push("0.96 0.975 0.995 rg 40 465 761.89 42 re f");
+    text(50,489,7,"VISITEUR MEDICAL",true,"0.38 0.42 0.48");
+    text(50,474,10,vmName,true);
+    text(430,489,7,"SECTEUR",true,"0.38 0.42 0.48");
+    text(430,474,10,sector,true);
+    text(40,442,11,title,true);
+    const headers=title==="VOLET MEDICAL"
+      ? ["Nom du prospect","Cachet prospect","Cachet centre","Produits presentes","Promesses obtenues","Prescriptions constatees"]
+      : ["Pharmacie programmee","Stocks disponibles","Negociations obtenues","Constat de prescription / veille"];
+    const widths=title==="VOLET MEDICAL"?[114,105,105,150,154,width-628]:[150,180,180,width-510];
+    let x=margin; const top=425, hh=34, rh=64;
+    headers.forEach((h,i)=>{ops.push(`0.08 0.29 0.68 rg ${x} ${top-hh} ${widths[i]} ${hh} re f`);text(x+5,top-21,7,h,true,"1 1 1");x+=widths[i];});
+    const values=[...rows.map(r=>r.nom), "", ""];
+    const count=Math.max(5,values.length);
+    for(let r=0;r<count;r++){
+      const y=top-hh-r*rh-rh; x=margin;
+      for(let c=0;c<widths.length;c++){
+        ops.push(`1 1 1 rg 0.25 0.31 0.40 RG ${x} ${y} ${widths[c]} ${rh} re B`);
+        if(c===0 && values[r]) text(x+5,y+rh-17,8,values[r],false);
+        x+=widths[c];
+      }
+    }
+    text(40,28,7,`DOCUMENT TERRAIN - ${title} - ${rows.length} visite(s)`,false,"0.38 0.42 0.48");
+    const stream=ops.join("\\n");
+    pages.push(stream);
+  };
+  addPage("VOLET MEDICAL",medical);
+  addPage("VOLET PHARMACIE",pharmacy);
+  const push=(s)=>objects.push(s);
+  push("<< /Type /Catalog /Pages 2 0 R >>");
+  push("<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>");
+  push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>");
+  for(let i=0;i<2;i++){
+    const pageObj=6+i*2, contentObj=7+i*2;
+    push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObj} 0 R >>`);
+    const stream=pages[i];
+    push(`<< /Length ${new TextEncoder().encode(stream).length} >>\\nstream\\n${stream}\\nendstream`);
+  }
+  let pdf="%PDF-1.4\\n", offsets=[0];
+  objects.forEach((obj,i)=>{offsets.push(new TextEncoder().encode(pdf).length);pdf+=`${i+1} 0 obj\\n${obj}\\nendobj\\n`;});
+  const xref=new TextEncoder().encode(pdf).length;
+  pdf+=`xref\\n0 ${objects.length+1}\\n0000000000 65535 f \\n`;
+  for(let i=1;i<offsets.length;i++)pdf+=String(offsets[i]).padStart(10,"0")+" 00000 n \\n";
+  pdf+=`trailer\\n<< /Size ${objects.length+1} /Root 1 0 R >>\\nstartxref\\n${xref}\\n%%EOF`;
+  return new TextEncoder().encode(pdf);
+}
+async function vmDailySheet(request, env, origin, date) {
+  const auth=await requireVm(request,env);
+  if(auth.error)return json({error:"unauthorized"},auth.error.status,origin);
+  if(!validIsoDate(date))return json({error:"invalid_date"},400,origin);
+  const day=new Date(date+"T12:00:00Z");
+  const today=new Date(new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo"}).format(new Date())+"T12:00:00Z");
+  const next=new Date(today); do{next.setUTCDate(next.getUTCDate()+1);}while([0,6].includes(next.getUTCDay()));
+  const todayStr=today.toISOString().slice(0,10), nextStr=next.toISOString().slice(0,10);
+  if(date>todayStr)return json({error:"future_sheet_not_available"},403,origin);
+  const weekday=["DIMANCHE","LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"][day.getUTCDay()];
+  if(!["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"].includes(weekday))return json({error:"invalid_weekday"},400,origin);
+  const monday=new Date(day);monday.setUTCDate(monday.getUTCDate()-((day.getUTCDay()+6)%7));
+  const week=monday.toISOString().slice(0,10);
+  const programme=await env.PROVISIT_DB.prepare("SELECT id,statut FROM programmes_hebdomadaires WHERE vm_id=? AND semaine_debut=? LIMIT 1").bind(auth.session.id,week).first();
+  if(!programme)return json({error:"programme_not_found"},404,origin);
+  const validation=await env.PROVISIT_DB.prepare("SELECT statut FROM programme_jours_validation WHERE programme_id=? AND jour=? LIMIT 1").bind(programme.id,weekday).first();
+  if(!["VALIDE","VERROUILLE"].includes(programme.statut)&&validation?.statut!=="VALIDE")return json({error:"day_not_validated"},403,origin);
+  const [lines,profile]=await Promise.all([
+    env.PROVISIT_DB.prepare("SELECT c.nom,pl.type_visite,pl.ordre FROM programme_lignes pl JOIN clients c ON c.id=pl.client_id WHERE pl.programme_id=? AND pl.jour=? ORDER BY pl.ordre").bind(programme.id,weekday).all(),
+    env.PROVISIT_DB.prepare("SELECT full_name,secteur FROM profiles WHERE id=? LIMIT 1").bind(auth.session.id).first()
+  ]);
+  const rows=lines.results||[];
+  const medical=rows.filter(r=>r.type_visite==="MEDICAL"),pharmacy=rows.filter(r=>r.type_visite==="PHARMACIE");
+  const bytes=buildDailySheetPdf({date,weekday,vmName:profile?.full_name||"",sector:profile?.secteur||"",medical,pharmacy});
+  return new Response(bytes,{status:200,headers:{"content-type":"application/pdf","content-disposition":`attachment; filename="fiche-${date}.pdf"`,"cache-control":"no-store","access-control-allow-origin":origin||"*","access-control-allow-headers":"Authorization, Content-Type","access-control-allow-methods":"GET, OPTIONS"}});
+}
+
 async function vmDailyClosure(request, env, origin, date) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -783,6 +874,7 @@ export default {
     if (url.pathname === "/api/vm/programmes" && request.method === "GET") return vmProgrammes(request, env, origin || "", url.searchParams.get("weeks"));
     if (url.pathname === "/api/vm/planning/derogations" && request.method === "GET") return vmPlanningDerogations(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/planning/metrics" && request.method === "GET") return vmPlanningMetrics(request, env, origin || "", url.searchParams.get("from"), url.searchParams.get("to"));
+    if (url.pathname === "/api/vm/daily-sheet" && request.method === "GET") return vmDailySheet(request, env, origin || "", url.searchParams.get("date"));
     if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
     const vmLineDeleteMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
     if (vmLineDeleteMatch && request.method === "DELETE") return deleteVmPlanningLine(request, env, origin || "", decodeURIComponent(vmLineDeleteMatch[1]));
