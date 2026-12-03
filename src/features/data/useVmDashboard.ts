@@ -60,7 +60,7 @@ export function useVmDashboard(): VmDashboardData {
       window.clearInterval(interval)
       window.removeEventListener('focus', refresh)
     }
-  }, [session?.user.id])
+  }, [session?.user.id ?? undefined])
 
   return { ...data, loading }
 }
