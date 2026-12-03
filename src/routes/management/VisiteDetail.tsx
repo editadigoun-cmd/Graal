@@ -6,11 +6,11 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { IconChevronLeft, IconMapPin } from '@/components/ui/icons'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { useGeolocation } from '@/hooks/useGeolocation'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { todayBenin } from '@/lib/time'
 import { MedicalFields, PharmacieFields, ErrorBanner } from '@/routes/vm/VisiteDetail'
 
-type Ligne = { id:string; client_id:string; jour:string; type_visite:string; clients:{id:string;nom:string;centre:string|null;specialite:string|null;potentiel:string|null}|null }
+type Ligne = { id:string; programme_id:string; client_id:string; jour:string; type_visite:string; clients:{id:string;nom:string;centre:string|null;specialite:string|null;potentiel:string|null}|null }
 
 export default function SupervisorVisiteDetail() {
  const { ligneId } = useParams()
@@ -25,46 +25,31 @@ export default function SupervisorVisiteDetail() {
  useEffect(()=>{
   let active=true
   async function load(){
-   if(!profile?.id||!ligneId)return
-   const {data,error}=await (supabase as any).from('programme_visites_superviseur_lignes')
-    .select('id,client_id,jour,type_visite,clients(id,nom,centre,specialite,potentiel)')
-    .eq('id',ligneId).single()
-   if(!active)return
-   if(error)setError(error.message)
-   else setLigne(data as Ligne)
-   setLoading(false)
+   if(!profile?.id||!ligneId){setLoading(false);return}
+   try{
+    const token=localStorage.getItem('provisit_access_token')
+    if(!token)throw new Error('Session Provisit expirée. Reconnectez-vous.')
+    const result=await provisitApi<{data:Ligne}>(`/api/supervisor/visits/${encodeURIComponent(ligneId)}`,{token})
+    if(active)setLigne(result.data)
+   }catch(e){if(active)setError(e instanceof Error?e.message:'Impossible de charger la visite.')}
+   finally{if(active)setLoading(false)}
   }
   void load()
-  return ()=>{active=false}
+  return()=>{active=false}
  },[profile?.id,ligneId])
 
  async function save(fields:Record<string,unknown>,products:string[]){
   if(!profile?.id||!ligne)return
   if(geo.status!=='ok'||geo.latitude===null||geo.longitude===null){setError('Position GPS requise pour enregistrer la visite.');return}
   setSaving(true);setError(null)
-  const jour=todayBenin().format('YYYY-MM-DD')
-  const payload={
-   programme_ligne_id:ligne.id,client_id:ligne.client_id,vm_id:profile.id,jour,
-   type_visite:ligne.type_visite,statut:'REALISEE' as const,latitude:geo.latitude,longitude:geo.longitude,...fields
-  }
-  const {data:existing,error:findError}=await supabase.from('visites').select('id')
-   .eq('programme_ligne_id',ligne.id).eq('vm_id',profile.id).maybeSingle()
-  if(findError){setError(findError.message);setSaving(false);return}
-  const result=existing
-   ? await supabase.from('visites').update(payload).eq('id',existing.id).select('id').single()
-   : await supabase.from('visites').insert(payload).select('id').single()
-  if(result.error||!result.data){setError(result.error?.message??'Impossible d’enregistrer la visite.');setSaving(false);return}
-  const visitId=result.data.id
-  if(existing){
-   const {error:deleteError}=await supabase.from('visite_produits').delete().eq('visite_id',visitId)
-   if(deleteError){setError(deleteError.message);setSaving(false);return}
-  }
-  if(products.length){
-   const {error:productsError}=await supabase.from('visite_produits').insert(products.map(produit_id=>({visite_id:visitId,produit_id})))
-   if(productsError){setError(productsError.message);setSaving(false);return}
-  }
-  setSaving(false)
-  navigate('/admin/visites',{replace:true})
+  try{
+   const token=localStorage.getItem('provisit_access_token')
+   if(!token)throw new Error('Session Provisit expirée. Reconnectez-vous.')
+   const payload={programme_ligne_id:ligne.id,client_id:ligne.client_id,vm_id:profile.id,jour:todayBenin().format('YYYY-MM-DD'),type_visite:ligne.type_visite,statut:'REALISEE',latitude:geo.latitude,longitude:geo.longitude,...fields,produits_ids:products}
+   await provisitApi('/api/supervisor/visits',{token,method:'POST',body:payload})
+   navigate('/admin/visites',{replace:true})
+  }catch(e){setError(e instanceof Error?e.message:'Impossible d’enregistrer la visite.')}
+  finally{setSaving(false)}
  }
 
  if(loading)return <div className="space-y-3 py-8"><Skeleton className="h-20"/><Skeleton className="h-64"/></div>
