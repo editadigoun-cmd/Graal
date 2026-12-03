@@ -2110,6 +2110,7 @@ export default {
     if (url.pathname.startsWith("/api/public/avatar/") && request.method === "GET") return publicAvatar(request, env);
     if (url.pathname === "/api/profile/avatar" && request.method === "POST") return uploadOwnAvatar(request, env, origin || "");
     if (url.pathname === "/api/management/team-members" && ["GET","POST","PATCH"].includes(request.method)) return managementTeamMembers(request, env, origin || "");
+    if (url.pathname === "/api/management/absences" && ["GET","POST","PATCH"].includes(request.method)) return managementAbsences(request, env, origin || "");
     if (url.pathname === "/api/profile/summary" && request.method === "GET") return profileSummary(request, env, origin || "");
     if (url.pathname === "/api/profile" && request.method === "PATCH") return updateOwnProfile(request, env, origin || "");
     if (url.pathname === "/api/profile/password" && request.method === "POST") return changeOwnPassword(request, env, origin || "");
@@ -2167,6 +2168,54 @@ export default {
 
 
 
+
+
+async function managementAbsences(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({error:"session_invalid"},401,origin);
+  if (session.role !== "admin") return json({error:"role_not_allowed"},403,origin);
+  if (request.method === "GET") {
+    const [people, absences] = await Promise.all([
+      env.PROVISIT_DB.prepare("SELECT id,full_name FROM profiles WHERE role='vm' AND actif=1 ORDER BY full_name").all(),
+      env.PROVISIT_DB.prepare(
+        `SELECT a.*, p.full_name AS vm_full_name
+         FROM absences_vm a LEFT JOIN profiles p ON p.id=a.vm_id
+         WHERE a.statut='VALIDEE' ORDER BY a.date_debut DESC LIMIT 150`
+      ).all()
+    ]);
+    return json({vms:people.results||[],absences:(absences.results||[]).map(a=>({
+      id:a.id,vm_id:a.vm_id,date_debut:a.date_debut,date_fin:a.date_fin,motif:a.motif,
+      commentaire:a.commentaire,created_at:a.created_at,
+      profiles:a.vm_full_name?{full_name:a.vm_full_name}:null
+    }))},200,origin);
+  }
+  if (request.method === "POST") {
+    const body=await requestJson(request);
+    const vmId=typeof body?.vm_id==="string"?body.vm_id:"";
+    const debut=body?.date_debut, fin=body?.date_fin, motif=body?.motif;
+    const commentaire=typeof body?.commentaire==="string"?body.commentaire.trim().slice(0,1000):null;
+    if (!vmId || !validIsoDate(debut) || !validIsoDate(fin) || fin<debut ||
+        !["PERMISSION","MALADIE","AUTRE"].includes(motif)) return json({error:"invalid_absence",message:"Vérifiez le VM, les dates et le motif."},400,origin);
+    const vm=await env.PROVISIT_DB.prepare("SELECT id FROM profiles WHERE id=? AND role='vm' AND actif=1").bind(vmId).first();
+    if (!vm) return json({error:"vm_not_found"},404,origin);
+    const id=crypto.randomUUID(), now=new Date().toISOString();
+    await env.PROVISIT_DB.prepare(
+      "INSERT INTO absences_vm (id,vm_id,date_debut,date_fin,motif,commentaire,statut,cree_par,valide_par,created_at) VALUES (?,?,?,?,?,?,'VALIDEE',?,?,?)"
+    ).bind(id,vmId,debut,fin,motif,commentaire||null,session.id,session.id,now).run();
+    return json({ok:true,id},201,origin);
+  }
+  if (request.method === "PATCH") {
+    const body=await requestJson(request);
+    const id=typeof body?.id==="string"?body.id:"";
+    if (!id) return json({error:"absence_id_required"},400,origin);
+    const result=await env.PROVISIT_DB.prepare(
+      "UPDATE absences_vm SET statut='ANNULEE' WHERE id=? AND statut='VALIDEE'"
+    ).bind(id).run();
+    if (!result.meta?.changes) return json({error:"absence_not_found_or_cancelled"},404,origin);
+    return json({ok:true},200,origin);
+  }
+  return json({error:"method_not_allowed"},405,origin);
+}
 
 async function managementTeamMembers(request, env, origin) {
   const session = await authenticatedSession(request, env);
