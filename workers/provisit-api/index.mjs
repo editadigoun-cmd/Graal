@@ -2104,8 +2104,156 @@ async function managementProgrammes(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({error:"session_invalid"},401,origin);
   if (!["admin","superviseur","superviseur_obs"].includes(session.role)) return json({error:"role_not_allowed"},403,origin);
-  if (request.method !== "GET") return json({error:"method_not_allowed"},405,origin);
   const db=env.PROVISIT_DB, isAdmin=session.role==="admin";
+  const isSupervisor=["superviseur","superviseur_obs"].includes(session.role);
+  const now=new Date().toISOString();
+  const beninNow=new Date(new Date().toLocaleString("en-US",{timeZone:"Africa/Porto-Novo"}));
+  const body=request.method==="GET"?{}:await requestJson(request);
+  const action=body?.action;
+  async function scopedProgramme(id, statuses=[]) {
+    const p=await db.prepare("SELECT ph.*,pr.full_name,pr.equipe_id,pr.secteur AS vm_secteur FROM programmes_hebdomadaires ph JOIN profiles pr ON pr.id=ph.vm_id WHERE ph.id=?").bind(id).first();
+    if(!p)return {error:json({error:"programme_not_found"},404,origin)};
+    if(isSupervisor && !await db.prepare("SELECT 1 AS ok FROM superviseur_equipes WHERE superviseur_id=? AND equipe_id=?").bind(session.id,p.equipe_id).first())return {error:json({error:"programme_out_of_scope"},403,origin)};
+    if(statuses.length&&!statuses.includes(p.statut))return {error:json({error:"programme_status_invalid",message:"Le programme n’est pas dans un statut autorisant cette action."},409,origin)};
+    return {p};
+  }
+  if(request.method==="POST") {
+    if(action==="grant_deadline"||action==="revoke_deadline"||action==="toggle_pharmacy_only"||action==="reject"||action==="approve"||action==="validate_day"||action==="invalidate_day"||action==="add_saturday"||action==="grant_duplicate"||action==="force_submit") {
+      const id=typeof body.programme_id==="string"?body.programme_id:"";
+      if(!id)return json({error:"programme_id_required"},400,origin);
+      const statuses=action==="approve"||action==="reject"?["SOUMIS"]:action==="force_submit"?["BROUILLON"]:action==="validate_day"||action==="invalidate_day"?["BROUILLON","SOUMIS"]:["BROUILLON"];
+      const scoped=await scopedProgramme(id,statuses);if(scoped.error)return scoped.error;
+      const p=scoped.p;
+      if(["validate_day","invalidate_day","add_saturday","grant_duplicate","force_submit"].includes(action)&&!isAdmin)return json({error:"admin_required"},403,origin);
+      if(action==="approve"&&!isAdmin&&!isSupervisor)return json({error:"role_not_allowed"},403,origin);
+      if(action==="grant_deadline") {
+        const until=typeof body.until==="string"?new Date(body.until):null;
+        if(!until||!Number.isFinite(until.getTime())||until.getTime()<=Date.now())return json({error:"invalid_deadline",message:"Le délai supplémentaire doit être fixé dans le futur."},400,origin);
+        await db.prepare("UPDATE programmes_hebdomadaires SET delai_supplementaire_jusqu_a=?,updated_at=? WHERE id=? AND statut='BROUILLON'").bind(until.toISOString(),now,id).run();
+        return json({ok:true},200,origin);
+      }
+      if(action==="revoke_deadline") {
+        await db.prepare("UPDATE programmes_hebdomadaires SET delai_supplementaire_jusqu_a=NULL,updated_at=? WHERE id=? AND statut='BROUILLON'").bind(now,id).run();
+        return json({ok:true},200,origin);
+      }
+      if(action==="toggle_pharmacy_only") {
+        await db.prepare("UPDATE programmes_hebdomadaires SET mode_pharmacie_uniquement=?,updated_at=? WHERE id=? AND statut='BROUILLON'").bind(body.active?1:0,now,id).run();
+        return json({ok:true},200,origin);
+      }
+      if(action==="add_saturday") {
+        const clientId=typeof body.client_id==="string"?body.client_id:"";
+        if(!clientId)return json({error:"client_id_required"},400,origin);
+        const client=await db.prepare("SELECT id,specialite,actif FROM clients WHERE id=?").bind(clientId).first();
+        if(!client||!client.actif)return json({error:"client_unavailable"},404,origin);
+        if(!await db.prepare("SELECT 1 AS ok FROM portefeuille WHERE vm_id=? AND client_id=?").bind(p.vm_id,clientId).first())return json({error:"client_not_in_portfolio"},403,origin);
+        const existing=await db.prepare("SELECT id FROM programme_lignes WHERE programme_id=? AND client_id=?").bind(id,clientId).first();
+        if(existing&&!await db.prepare("SELECT id FROM derogations_doublon_client WHERE programme_id=? AND client_id=?").bind(id,clientId).first())return json({error:"duplicate_client",message:"Ce client est déjà programmé cette semaine."},409,origin);
+        const ord=await db.prepare("SELECT COALESCE(MAX(ordre),-1)+1 AS n FROM programme_lignes WHERE programme_id=? AND jour='SAMEDI'").bind(id).first();
+        await db.prepare("INSERT INTO programme_lignes (id,programme_id,client_id,jour,type_visite,ordre,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,clientId,"SAMEDI",client.specialite==="PHARMACIE"?"PHARMACIE":"MEDICAL",Number(ord?.n||0),now).run();
+        return json({ok:true},201,origin);
+      }
+      if(action==="validate_day") {
+        const jour=body.jour;
+        if(!["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"].includes(jour))return json({error:"invalid_day"},400,origin);
+        const count=await db.prepare("SELECT COUNT(*) AS n FROM programme_lignes WHERE programme_id=? AND jour=?").bind(id,jour).first();
+        if(!Number(count?.n))return json({error:"empty_day",message:"Impossible de valider un jour sans visite programmée."},400,origin);
+        await db.prepare("INSERT INTO programme_jours_validation (id,programme_id,jour,statut,valide_at,valide_par,updated_at) VALUES (?,?,?,'VALIDE',?,?,?) ON CONFLICT(programme_id,jour) DO UPDATE SET statut='VALIDE',valide_at=excluded.valide_at,valide_par=excluded.valide_par,updated_at=excluded.updated_at").bind(crypto.randomUUID(),id,jour,now,session.id,now).run();
+        const v=await db.prepare("SELECT COUNT(*) AS n FROM programme_jours_validation WHERE programme_id=? AND statut='VALIDE' AND jour IN ('LUNDI','MARDI','MERCREDI','JEUDI','VENDREDI')").bind(id).first();
+        const validated=Number(v?.n||0)===5;
+        if(validated)await db.prepare("UPDATE programmes_hebdomadaires SET statut='VALIDE',soumis_at=COALESCE(soumis_at,?),valide_at=?,valide_par=?,updated_at=? WHERE id=? AND statut NOT IN ('VALIDE','VERROUILLE')").bind(now,now,session.id,now,id).run();
+        return json({statut:"VALIDE",programme_valide:validated},200,origin);
+      }
+      if(action==="invalidate_day") {
+        const jour=body.jour;
+        if(!["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"].includes(jour))return json({error:"invalid_day"},400,origin);
+        await db.prepare("UPDATE programme_jours_validation SET statut='EN_COURS',valide_at=NULL,valide_par=NULL,updated_at=? WHERE programme_id=? AND jour=?").bind(now,id,jour).run();
+        await db.prepare("UPDATE programmes_hebdomadaires SET statut='SOUMIS',valide_at=NULL,valide_par=NULL,updated_at=? WHERE id=? AND statut='VALIDE'").bind(now,id).run();
+        return json({ok:true},200,origin);
+      }
+      if(action==="grant_duplicate") {
+        const clientId=typeof body.client_id==="string"?body.client_id:"";
+        if(!clientId||!await db.prepare("SELECT id FROM clients WHERE id=? AND actif=1").bind(clientId).first())return json({error:"client_not_found"},404,origin);
+        await db.prepare("INSERT OR IGNORE INTO derogations_doublon_client (id,programme_id,client_id,autorise_par,motif,created_at) VALUES (?,?,?,?,?,?)").bind(crypto.randomUUID(),id,clientId,session.id,typeof body.motif==="string"?body.motif.slice(0,500):null,now).run();
+        return json({ok:true},200,origin);
+      }
+      if(action==="reject") {
+        const motif=typeof body.motif==="string"&&body.motif.trim()?body.motif.trim().slice(0,1000):"À revoir avec votre superviseur.";
+        await db.prepare("UPDATE programmes_hebdomadaires SET statut='BROUILLON',soumis_at=NULL,updated_at=? WHERE id=? AND statut='SOUMIS'").bind(now,id).run();
+        await db.prepare("INSERT INTO notifications (id,profile_id,type,titre,corps,lue,metadata,created_at) VALUES (?,?, 'PROGRAMME_REJETE','Programme renvoyé pour correction',?,0,?,?)").bind(crypto.randomUUID(),p.vm_id,motif,JSON.stringify({programme_id:id}),now).run();
+        return json({ok:true},200,origin);
+      }
+      if(action==="approve") {
+        const days=await db.prepare("SELECT COUNT(*) AS n FROM programme_jours_validation WHERE programme_id=? AND statut='VALIDE' AND jour IN ('LUNDI','MARDI','MERCREDI','JEUDI','VENDREDI')").bind(id).first();
+        if(Number(days?.n||0)!==5)return json({error:"five_days_required",message:"Les cinq journées ouvrables doivent être validées séparément."},409,origin);
+        await db.prepare("UPDATE programmes_hebdomadaires SET statut='VALIDE',valide_at=?,valide_par=?,updated_at=? WHERE id=? AND statut='SOUMIS'").bind(now,session.id,now,id).run();
+        return json({ok:true},200,origin);
+      }
+      if(action==="force_submit") {
+        const lines=(await db.prepare("SELECT pl.jour,pl.type_visite,c.potentiel,c.specialite,c.secteur FROM programme_lignes pl JOIN clients c ON c.id=pl.client_id WHERE pl.programme_id=?").bind(id).all()).results||[];
+        if(!lines.length)return json({error:"programme_empty",message:"Le programme est vide."},400,origin);
+        if(!p.mode_pharmacie_uniquement) {
+          const days=new Set(lines.filter(x=>["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI"].includes(x.jour)).map(x=>x.jour));
+          if(days.size!==5)return json({error:"five_days_required",message:"Le programme doit couvrir les cinq jours ouvrables."},400,origin);
+          const minMed=Number((await db.prepare("SELECT value FROM parametres WHERE key='visites_minimum_medical_jour'").first())?.value||15);
+          const minPh=Number((await db.prepare("SELECT value FROM parametres WHERE key='visites_minimum_pharmacie_jour'").first())?.value||3);
+          for(const day of ["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI"]){
+            const med=lines.filter(x=>x.jour===day&&x.type_visite==="MEDICAL").length,ph=lines.filter(x=>x.jour===day&&x.type_visite==="PHARMACIE").length;
+            if(med<minMed||ph<minPh)return json({error:"daily_minimum_not_met",message:"Minimum non atteint le "+day+" : "+med+" visites médicales (minimum "+minMed+"), "+ph+" pharmacies (minimum "+minPh+")."},400,origin);
+          }
+        }
+        const thursday=lines.filter(x=>x.jour==="JEUDI");
+        const weak=thursday.filter(x=>x.potentiel==="FAIBLE").length;
+        const maxWeak=Number((await db.prepare("SELECT value FROM parametres WHERE key='seuil_faible_jeudi_pourcentage_max'").first())?.value||50);
+        if(thursday.length&&weak/thursday.length>maxWeak/100)return json({error:"thursday_weak_limit",message:"La part de clients FAIBLES le jeudi dépasse le seuil autorisé ("+maxWeak+" %)."},400,origin);
+        const quotas=(await db.prepare("SELECT cible,quota_hebdomadaire FROM quotas_cibles WHERE equipe_id=?").bind(p.equipe_id).all()).results||[];
+        const counts={};
+        for(const line of lines){const key=line.specialite==="PHARMACIE"?"PHARMACIE":line.specialite||"AUTRE";counts[key]=(counts[key]||0)+1;}
+        await db.prepare("DELETE FROM programme_conformite WHERE programme_id=?").bind(id).run();
+        for(const q of quotas){const n=Number(counts[q.cible]||0);await db.prepare("INSERT INTO programme_conformite (id,programme_id,cible,quota_attendu,quantite_programmee,statut,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,q.cible,q.quota_hebdomadaire,n,n===q.quota_hebdomadaire?"CONFORME":n<q.quota_hebdomadaire?"SOUS_COUVERT":"SUR_COUVERT",now).run();}
+        const sectorExempt=["2aada0be-9c4c-4e00-b366-cc3b7bc4ff7f","96388406-e88e-4146-a372-1df07481c8e4"].includes(p.vm_id)||String(p.full_name||"").toUpperCase().includes("FAWAZ");
+        if(p.vm_secteur&&!sectorExempt){
+          const fusions=(await db.prepare("SELECT potentiels FROM fusions_secteurs WHERE semaine_debut=? AND actif=1").bind(p.semaine_debut).all()).results||[];
+          const merged=new Set(fusions.flatMap(f=>{try{return JSON.parse(f.potentiels)}catch{return []}}));
+          const invalid=lines.find(l=>!merged.has(l.potentiel)&&l.secteur&&l.secteur!==p.vm_secteur);
+          if(invalid)return json({error:"sector_mismatch",message:"Programme non conforme au secteur "+p.vm_secteur+" : une dérogation de zone est nécessaire."},400,origin);
+        }
+        await db.prepare("UPDATE programmes_hebdomadaires SET statut='SOUMIS',soumis_at=?,updated_at=? WHERE id=? AND statut='BROUILLON'").bind(now,now,id).run();
+        return json({statut:"SOUMIS",message:"Programme soumis."},200,origin);
+      }
+    }
+    if(action==="activate_fusion") {
+      if(!isAdmin)return json({error:"admin_required"},403,origin);
+      const week=typeof body.semaine_debut==="string"?body.semaine_debut:"";
+      const potentials=Array.isArray(body.potentiels)?body.potentiels:[];
+      const d=new Date(week+"T00:00:00Z");
+      if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(week)||!Number.isFinite(d.getTime())||d.getUTCDay()!==1||!potentials.length||potentials.some(x=>!["GROS","MOYEN","FAIBLE"].includes(x)))return json({error:"invalid_fusion",message:"Choisissez un lundi et au moins un potentiel valide."},400,origin);
+      const id=crypto.randomUUID();
+      await db.prepare("INSERT INTO fusions_secteurs (id,semaine_debut,potentiels,cree_par,actif,created_at) VALUES (?,?,?,?,1,?)").bind(id,week,JSON.stringify(potentials),session.id,now).run();
+      return json({ok:true,id},201,origin);
+    }
+    if(action==="deactivate_fusion") {
+      if(!isAdmin)return json({error:"admin_required"},403,origin);
+      await db.prepare("UPDATE fusions_secteurs SET actif=0 WHERE id=?").bind(body.id).run();
+      return json({ok:true},200,origin);
+    }
+    if(action==="save_planning_derogation") {
+      if(!isAdmin)return json({error:"admin_required"},403,origin);
+      const week=typeof body.semaine_debut==="string"?body.semaine_debut:"";
+      const vmId=body.vm_id||null,teamId=body.equipe_id||null;
+      const d=new Date(week+"T00:00:00Z");
+      if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(week)||!Number.isFinite(d.getTime())||d.getUTCDay()!==1||(!!vmId===!!teamId)||(!body.lever_zone&&!body.lever_potentiel))return json({error:"invalid_derogation",message:"Sélectionnez un lundi, un seul VM ou une équipe, et au moins une contrainte à lever."},400,origin);
+      const id=crypto.randomUUID();
+      await db.prepare("INSERT INTO derogations_planning (id,semaine_debut,vm_id,equipe_id,lever_zone,lever_potentiel,actif,cree_par,created_at) VALUES (?,?,?,?,?,?,1,?,?)").bind(id,week,vmId,teamId,body.lever_zone?1:0,body.lever_potentiel?1:0,session.id,now).run();
+      return json({ok:true,id},201,origin);
+    }
+    if(action==="deactivate_planning_derogation") {
+      if(!isAdmin)return json({error:"admin_required"},403,origin);
+      await db.prepare("UPDATE derogations_planning SET actif=0 WHERE id=?").bind(body.id).run();
+      return json({ok:true},200,origin);
+    }
+    return json({error:"unknown_action"},400,origin);
+  }
+  if (request.method !== "GET") return json({error:"method_not_allowed"},405,origin);
   const teams=isAdmin
     ? await db.prepare("SELECT id,nom FROM equipes ORDER BY nom").all()
     : await db.prepare("SELECT e.id,e.nom FROM superviseur_equipes se JOIN equipes e ON e.id=se.equipe_id WHERE se.superviseur_id=? ORDER BY e.nom").bind(session.id).all();
