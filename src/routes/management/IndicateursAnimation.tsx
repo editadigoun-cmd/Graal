@@ -4,8 +4,8 @@ import { Badge } from '@/components/ui/Badge'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatCard } from '@/components/ui/StatCard'
 import { IconUsers, IconCheckCircle, IconAlert } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
-import { nowBenin } from '@/lib/time'
+import { useAuth } from '@/features/auth/AuthProvider'
+import { provisitApi } from '@/lib/provisitApi'
 
 const QUOTA_DUO_MENSUEL = 15
 
@@ -33,50 +33,21 @@ const PERIODES = [
 ]
 
 export default function IndicateursAnimation() {
+  const { session } = useAuth()
   const [animation, setAnimation] = useState<AnimationRow[]>([])
   const [loading, setLoading] = useState(true)
   const [periodeJours, setPeriodeJours] = useState(30)
 
   useEffect(() => {
-    async function load() {
-      setLoading(true)
-      const depuis = nowBenin().subtract(periodeJours, 'day').toISOString()
-      const debutMois = nowBenin().startOf('month').toISOString()
-      const [{ data: superviseurs }, { data: se }, { data: duo }, { data: duoMois }, { data: reporting }, { data: plans }, { data: prog }, { data: anim }] = await Promise.all([
-        supabase.from('profiles').select('id, full_name').eq('role', 'superviseur'),
-        supabase.from('superviseur_equipes').select('superviseur_id, equipes(nom)'),
-        supabase.from('rapports_duo').select('superviseur_id').gte('created_at', depuis),
-        supabase.from('rapports_duo').select('superviseur_id').gte('created_at', debutMois),
-        supabase.from('reporting_hebdomadaire').select('visa_superviseur_id').gte('visa_horodatage', depuis).not('visa_superviseur_id', 'is', null),
-        supabase.from('plans_activites_mensuels').select('superviseur_id').gte('soumis_at', depuis),
-        supabase.from('programmes_hebdomadaires').select('valide_par').gte('valide_at', depuis).not('valide_par', 'is', null),
-        supabase.from('activites_animation').select('superviseur_id, type').gte('created_at', depuis)
-      ])
-      const rows: AnimationRow[] = (superviseurs ?? []).map((s) => {
-        const animSup = (anim ?? []).filter((a) => a.superviseur_id === s.id)
-        const compte = (t: string) => animSup.filter((a) => a.type === t).length
-        return {
-          superviseur_id: s.id,
-          full_name: s.full_name,
-          equipes: (se ?? []).filter((x: any) => x.superviseur_id === s.id).map((x: any) => x.equipes?.nom).filter(Boolean),
-          nb_duo: (duo ?? []).filter((d) => d.superviseur_id === s.id).length,
-          nb_duo_mois: (duoMois ?? []).filter((d) => d.superviseur_id === s.id).length,
-          nb_reporting_vise: (reporting ?? []).filter((r) => r.visa_superviseur_id === s.id).length,
-          nb_plans_soumis: (plans ?? []).filter((p) => p.superviseur_id === s.id).length,
-          nb_programmes_suivis: (prog ?? []).filter((p) => p.valide_par === s.id).length,
-          nb_points_quotidiens: compte('POINT_QUOTIDIEN'),
-          nb_reunions: compte('REUNION_LUNDI') + compte('REUNION_MERCREDI'),
-          nb_challenges: compte('CHALLENGE'),
-          nb_formations: compte('FORMATION_CONTINUE'),
-          nb_coaching: compte('COACHING_TERRAIN'),
-          nb_argumentaires: compte('ARGUMENTAIRE_VM')
-        }
-      })
-      setAnimation(rows)
-      setLoading(false)
-    }
-    load()
-  }, [periodeJours])
+    if (!session?.access_token) return
+    let active = true
+    setLoading(true)
+    provisitApi<{data:AnimationRow[]}>('/api/management/animation-indicators?days='+periodeJours,{token:session.access_token})
+      .then(result => { if (active) setAnimation(result.data ?? []) })
+      .catch(error => { console.error(error); if (active) setAnimation([]) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [periodeJours, session?.access_token])
 
   return (
     <div className="space-y-6">
