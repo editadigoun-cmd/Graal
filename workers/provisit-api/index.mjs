@@ -803,19 +803,26 @@ async function saveVmVisit(request, env, origin) {
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
   const body = await requestJson(request);
   const isOut = body?.hors_programme === true;
+  const isGarde = typeof body?.garde_id === "string" && body.garde_id.length > 0;
+  const gardeId = isGarde ? body.garde_id : null;
   const lineId = typeof body?.programme_ligne_id === "string" ? body.programme_ligne_id : "";
   const jour = body?.jour;
   const latitude = Number(body?.latitude), longitude = Number(body?.longitude);
   const products = Array.isArray(body?.produits_ids) ? [...new Set(body.produits_ids.filter(x => typeof x === "string"))] : [];
   const manual = isOut && !body?.client_id;
-  if ((!isOut && !lineId) || !validIsoDate(jour) ||
+  if ((!isOut && !isGarde && !lineId) || !validIsoDate(jour) ||
       !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
       latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 ||
       products.length > 100 || !["MEDICAL","PHARMACIE"].includes(body?.type_visite)) {
     return json({ error: "invalid_visit_payload" }, 400, origin);
   }
   let line = null, clientId = body?.client_id || null;
-  if (!isOut) {
+  if (isGarde) {
+    const garde=await env.PROVISIT_DB.prepare("SELECT id,statut FROM gardes WHERE id=? AND vm_id=? AND jour=? LIMIT 1").bind(gardeId,auth.session.id,jour).first();
+    if(!garde||garde.statut!=="EN_COURS")return json({error:"garde_not_active"},403,origin);
+    const owned=await env.PROVISIT_DB.prepare("SELECT c.id FROM portefeuille pf JOIN clients c ON c.id=pf.client_id WHERE pf.vm_id=? AND c.id=? AND c.actif=1 LIMIT 1").bind(auth.session.id,clientId).first();
+    if(!owned)return json({error:"client_not_in_portfolio"},403,origin);
+  } else if (!isOut) {
     line = await env.PROVISIT_DB.prepare(
       `SELECT pl.id, pl.client_id, pl.type_visite, pl.jour, pl.programme_id,
               p.statut AS programme_statut, p.semaine_debut,
@@ -869,14 +876,14 @@ async function saveVmVisit(request, env, origin) {
     if((owned.results||[]).length!==products.length)return json({error:"invalid_or_unassigned_product"},400,origin);
   }
   if(typeof body.commande_photo_path==="string"&&!body.commande_photo_path.startsWith(`order-proofs/${auth.session.id}/`))return json({error:"invalid_order_proof_path"},400,origin);
-  const existing=!isOut
+  const existing=!isOut && !isGarde
     ? await env.PROVISIT_DB.prepare("SELECT id FROM visites WHERE programme_ligne_id=? AND vm_id=? LIMIT 1").bind(lineId,auth.session.id).first()
-    : (typeof body.id==="string" ? await env.PROVISIT_DB.prepare("SELECT id FROM visites WHERE id=? AND vm_id=? LIMIT 1").bind(body.id,auth.session.id).first() : null);
+    : (!isGarde && typeof body.id==="string" ? await env.PROVISIT_DB.prepare("SELECT id FROM visites WHERE id=? AND vm_id=? LIMIT 1").bind(body.id,auth.session.id).first() : null);
   const id=existing?.id||(typeof body.id==="string"&&/^[0-9a-f-]{36}$/i.test(body.id)?body.id:crypto.randomUUID()),now=new Date().toISOString();
   const allowed=["cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees","stock_disponible","commande_obtenue","veille_concurrentielle","cachets_obtenus","engagements_prescription","produits_habituels_prescription","constats_prescription","resume_visite","stock_observe","commande_photo_path","activites_menees","horodatage"];
   const v={};for(const key of allowed)if(body[key]!==undefined)v[key]=body[key];
-  const columns=["id","programme_ligne_id","client_id","vm_id","jour","type_visite","statut","hors_programme","motif_hors_programme_id","motif_hors_programme_commentaire","client_nom_libre","client_specialite_libre","client_centre_libre","cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees","stock_disponible","commande_obtenue","veille_concurrentielle","horodatage","latitude","longitude","created_at","cachets_obtenus","engagements_prescription","produits_habituels_prescription","constats_prescription","resume_visite","stock_observe","commande_photo_path","activites_menees"];
-  const row=[id,isOut?null:lineId,clientId,auth.session.id,jour,body.type_visite,"REALISEE",isOut?1:0,body.motif_hors_programme_id||null,body.motif_hors_programme_commentaire||null,body.client_nom_libre||null,body.client_specialite_libre||null,body.client_centre_libre||null,v.cachet_prospect===true?1:0,v.cachet_centre===true?1:0,v.promesses_obtenues??null,v.promesses_libre??null,Math.max(0,Number(v.prescriptions_constatees)||0),v.stock_disponible??null,v.commande_obtenue??null,v.veille_concurrentielle??null,v.horodatage||now,latitude,longitude,now,v.cachets_obtenus??null,v.engagements_prescription??null,v.produits_habituels_prescription??null,v.constats_prescription??null,v.resume_visite??null,v.stock_observe??null,v.commande_photo_path??null,v.activites_menees??null];
+  const columns=["id","programme_ligne_id","client_id","vm_id","jour","type_visite","statut","hors_programme","motif_hors_programme_id","motif_hors_programme_commentaire","client_nom_libre","client_specialite_libre","client_centre_libre","cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees","stock_disponible","commande_obtenue","veille_concurrentielle","horodatage","latitude","longitude","created_at","cachets_obtenus","engagements_prescription","produits_habituels_prescription","constats_prescription","resume_visite","stock_observe","commande_photo_path","activites_menees","garde_id"];
+  const row=[id,(isOut||isGarde)?null:lineId,clientId,auth.session.id,jour,body.type_visite,"REALISEE",isOut?1:0,body.motif_hors_programme_id||null,body.motif_hors_programme_commentaire||null,body.client_nom_libre||null,body.client_specialite_libre||null,body.client_centre_libre||null,v.cachet_prospect===true?1:0,v.cachet_centre===true?1:0,v.promesses_obtenues??null,v.promesses_libre??null,Math.max(0,Number(v.prescriptions_constatees)||0),v.stock_disponible??null,v.commande_obtenue??null,v.veille_concurrentielle??null,v.horodatage||now,latitude,longitude,now,v.cachets_obtenus??null,v.engagements_prescription??null,v.produits_habituels_prescription??null,v.constats_prescription??null,v.resume_visite??null,v.stock_observe??null,v.commande_photo_path??null,v.activites_menees??null,gardeId];
   const statements=[];
   if(existing){
     statements.push(env.PROVISIT_DB.prepare(`UPDATE visites SET ${columns.slice(4).map(c=>c+" = ?").join(", ")} WHERE id=? AND vm_id=?`).bind(...row.slice(4),id,auth.session.id));
@@ -1261,6 +1268,41 @@ async function syncVmClosure(request, env, origin) {
     return json({ error: "closure_sync_failed" }, 500, origin);
   }
   return json({ ok: true, statut: "CLOTUREE", en_retard: Boolean(late), photo_paths: paths }, 200, origin);
+}
+
+async function vmGarde(request, env, origin, date) {
+  const auth=await requireVm(request,env);if(auth.error)return json({error:"unauthorized"},auth.error.status,origin);
+  if(!validIsoDate(date))return json({error:"invalid_date"},400,origin);
+  const closure=await env.PROVISIT_DB.prepare("SELECT statut FROM clotures_journalieres WHERE vm_id=? AND jour=? LIMIT 1").bind(auth.session.id,date).first();
+  if(!["CLOTUREE","CLOTUREE_FORCEE"].includes(closure?.statut))return json({available:false,garde:null,visites:[],clients:[]},200,origin);
+  let garde=await env.PROVISIT_DB.prepare("SELECT * FROM gardes WHERE vm_id=? AND jour=? ORDER BY created_at DESC LIMIT 1").bind(auth.session.id,date).first();
+  if(!garde){const id=crypto.randomUUID(),now=new Date().toISOString();await env.PROVISIT_DB.prepare("INSERT INTO gardes (id,vm_id,jour,statut,demarree_at,created_at,photo_paths) VALUES (?,?,?,'EN_COURS',?,?, '[]')").bind(id,auth.session.id,date,now,now).run();garde=await env.PROVISIT_DB.prepare("SELECT * FROM gardes WHERE id=?").bind(id).first();}
+  const [clients,visites]=await Promise.all([
+    env.PROVISIT_DB.prepare("SELECT c.* FROM portefeuille pf JOIN clients c ON c.id=pf.client_id WHERE pf.vm_id=? AND c.actif=1 ORDER BY c.nom").bind(auth.session.id).all(),
+    env.PROVISIT_DB.prepare("SELECT v.*,c.nom AS client_nom,c.centre AS client_centre,c.potentiel AS client_potentiel FROM visites v LEFT JOIN clients c ON c.id=v.client_id WHERE v.vm_id=? AND v.garde_id=? ORDER BY v.horodatage DESC").bind(auth.session.id,garde.id).all()
+  ]);
+  return json({available:true,garde,clients:clients.results||[],visites:visites.results||[]},200,origin);
+}
+async function uploadGardePhoto(request,env,origin){
+  const auth=await requireVm(request,env);if(auth.error)return json({error:"unauthorized"},auth.error.status,origin);
+  if(!env.PROVISIT_FILES)return json({error:"file_storage_unavailable"},503,origin);
+  const form=await request.formData(),file=form.get("file"),jour=form.get("jour");
+  if(!validIsoDate(jour)||!file||typeof file.arrayBuffer!=="function"||file.size<1||file.size>8*1024*1024||!["image/jpeg","image/png","image/webp"].includes(file.type))return json({error:"invalid_garde_photo"},400,origin);
+  const key=`garde-sheets/${auth.session.id}/${jour}/${crypto.randomUUID()}`;
+  await env.PROVISIT_FILES.put(key,await file.arrayBuffer(),{httpMetadata:{contentType:file.type},customMetadata:{vm_id:auth.session.id,jour}});
+  return json({ok:true,path:key},201,origin);
+}
+async function finishVmGarde(request,env,origin){
+  const auth=await requireVm(request,env);if(auth.error)return json({error:"unauthorized"},auth.error.status,origin);
+  const body=await requestJson(request),jour=body?.jour,lat=Number(body?.latitude),lon=Number(body?.longitude);
+  const paths=Array.isArray(body?.photo_paths)?[...new Set(body.photo_paths.filter(p=>typeof p==="string"&&p.startsWith(`garde-sheets/${auth.session.id}/${jour}/`)))]:[];
+  if(!validIsoDate(jour)||!Number.isFinite(lat)||!Number.isFinite(lon)||lat < -90||lat>90||lon < -180||lon>180||paths.length<1||paths.length>8)return json({error:"invalid_garde_finish"},400,origin);
+  const garde=await env.PROVISIT_DB.prepare("SELECT id,statut FROM gardes WHERE vm_id=? AND jour=? ORDER BY created_at DESC LIMIT 1").bind(auth.session.id,jour).first();
+  if(!garde)return json({error:"garde_not_found"},404,origin);if(garde.statut==="TERMINEE")return json({error:"garde_already_finished"},409,origin);
+  for(const key of paths){const obj=await env.PROVISIT_FILES.head(key);if(!obj||obj.customMetadata?.vm_id!==auth.session.id||obj.customMetadata?.jour!==jour)return json({error:"garde_photo_not_found_or_not_owned"},400,origin);}
+  const now=new Date().toISOString();
+  await env.PROVISIT_DB.prepare("UPDATE gardes SET statut='TERMINEE',terminee_at=?,photo_path=?,photo_paths=?,photo_latitude=?,photo_longitude=? WHERE id=? AND vm_id=?").bind(now,paths[0],JSON.stringify(paths),lat,lon,garde.id,auth.session.id).run();
+  return json({ok:true,statut:"TERMINEE",terminee_at:now},200,origin);
 }
 
 async function vmDailyClosure(request, env, origin, date) {
@@ -2571,6 +2613,9 @@ export default {
     if (url.pathname === "/api/vm/planning/derogations" && request.method === "GET") return vmPlanningDerogations(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/planning/metrics" && request.method === "GET") return vmPlanningMetrics(request, env, origin || "", url.searchParams.get("from"), url.searchParams.get("to"));
     if (url.pathname === "/api/vm/daily-sheet" && request.method === "GET") return vmDailySheet(request, env, origin || "", url.searchParams.get("date"));
+    if (url.pathname === "/api/vm/garde" && request.method === "GET") return vmGarde(request, env, origin || "", url.searchParams.get("date"));
+    if (url.pathname === "/api/vm/garde/photos" && request.method === "POST") return uploadGardePhoto(request, env, origin || "");
+    if (url.pathname === "/api/vm/garde/finish" && request.method === "POST") return finishVmGarde(request, env, origin || "");
     if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
     if (url.pathname === "/api/vm/closure/config" && request.method === "GET") return vmClosureConfig(request, env, origin || "");
     if (url.pathname === "/api/vm/closure/photos" && request.method === "POST") return uploadClosurePhoto(request, env, origin || "");
