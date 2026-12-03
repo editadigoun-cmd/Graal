@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { supabase } from './supabase'
+import { provisitDownload } from './provisitApi'
 
 interface NativePdfPlugin {
   savePdf(options: { filename: string; data: string }): Promise<{ saved: boolean; filename?: string; location?: string }>
@@ -17,36 +17,20 @@ function arrayBufferToBase64(buffer: ArrayBuffer) {
   return btoa(binary)
 }
 
-async function openFunctionPdf(fn: string, params: Record<string, string>) {
-  const { data } = await supabase.auth.getSession()
-  const token = data.session?.access_token
-  if (!token) throw new Error('Non authentifié')
-
-  const url = new URL(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/${fn}`)
-  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v))
-
-  const res = await fetch(url.toString(), { headers: { Authorization: `Bearer ${token}` } })
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}))
-    throw new Error(body.error ?? "Impossible de générer le PDF.")
+async function openWeeklyReportingPdf(semaineDebut: string) {
+  const token = localStorage.getItem('provisit_access_token')
+  if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous.')
+  const blob = await provisitDownload(`/api/vm/reporting/pdf?week=${encodeURIComponent(semaineDebut)}`, token)
+  if (!blob.size || blob.type !== 'application/pdf') {
+    throw new Error("Le PDF du reporting est invalide ou vide.")
   }
-  const blob = await res.blob()
-  if (!blob.size) throw new Error("Le PDF généré est vide. Réessayez dans un instant.")
-
-  const filename = params.jour
-    ? `fiche-${params.jour}.pdf`
-    : `reporting-${params.semaine_debut ?? 'hebdomadaire'}.pdf`
-
-  // Dans l'APK Capacitor, écrit directement le PDF dans Téléchargements/Graal,
-  // sans ouvrir de nouvel onglet ni dépendre du téléchargement de la WebView.
+  const filename = `reporting-${semaineDebut}.pdf`
   if (Capacitor.isNativePlatform()) {
     const data = arrayBufferToBase64(await blob.arrayBuffer())
     const result = await NativePdf.savePdf({ filename, data })
     if (!result?.saved) throw new Error("Android n'a pas confirmé l'enregistrement du PDF. Réessayez.")
     return { filename: result.filename ?? filename, location: result.location ?? 'Téléchargements/Graal' }
   }
-
-  // Sur le site web, déclenche un téléchargement du navigateur.
   const objectUrl = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = objectUrl
@@ -96,5 +80,5 @@ export async function ouvrirFicheJour(jour: string) {
 }
 
 export function ouvrirReportingHebdo(semaineDebut: string) {
-  return openFunctionPdf('generate-reporting-hebdo', { semaine_debut: semaineDebut })
+  return openWeeklyReportingPdf(semaineDebut)
 }
