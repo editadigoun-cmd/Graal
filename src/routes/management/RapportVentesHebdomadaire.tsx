@@ -1,15 +1,34 @@
 import { useEffect, useMemo, useState } from 'react'
 import dayjs from 'dayjs'
 import { Card } from '@/components/ui/Card'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
+import { useAuth } from '@/features/auth/AuthProvider'
 type Lab={id:string;nom:string};type Grossiste={id:string;nom:string};type Product={id:string;nom:string;pght:number};type Sale={produit_id:string;grossiste_id:string;semaine_debut:string;quantite:number};type StockRow={produit_id:string;grossiste_id:string;semaine_debut:string;quantite:number}
 function fmt(n:number){return n.toLocaleString('fr-FR',{maximumFractionDigits:1})}
 function weeksOfMonth(ym:string){const d=dayjs(ym+'-01');return Array.from({length:5},(_,i)=>({label:'S'+(i+1),start:d.add(i*7,'day').startOf('day').format('YYYY-MM-DD'),from:i*7+1,to:Math.min(i*7+7,d.daysInMonth())})).filter(w=>w.from<=d.daysInMonth())}
 export default function RapportVentesHebdomadaire(){
  const [labs,setLabs]=useState<Lab[]>([]),[lab,setLab]=useState(''),[grossistes,setGrossistes]=useState<Grossiste[]>([]),[grossiste,setGrossiste]=useState(''),[month,setMonth]=useState(dayjs().format('YYYY-MM')),[products,setProducts]=useState<Product[]>([]),[sales,setSales]=useState<Sale[]>([]),[stockRows,setStockRows]=useState<StockRow[]>([]),[loading,setLoading]=useState(false)
  const weeks=useMemo(()=>weeksOfMonth(month),[month])
- useEffect(()=>{supabase.from('laboratoires').select('id,nom').order('nom').then(({data})=>{setLabs(data??[]);if(data?.length)setLab(v=>v||data[0].id)});supabase.from('grossistes').select('id,nom').order('nom').then(({data})=>setGrossistes(data??[]))},[])
- useEffect(()=>{if(!lab)return;let alive=true;async function load(){setLoading(true);const {data:cat}=await (supabase as any).from('produits_pilotage').select('produit_id,pght').eq('laboratoire_id',lab) as {data:Array<{produit_id:string;pght:number|string}>|null};const ids=(cat??[]).map(x=>x.produit_id);if(!ids.length){if(alive){setProducts([]);setSales([]);setStockRows([]);setLoading(false)}return};const {data:names}=await supabase.from('produits').select('id,nom').in('id',ids);const map=new Map((names??[]).map(p=>[p.id,p.nom]));const p:Product[]=(cat??[]).map(x=>({id:x.produit_id,nom:map.get(x.produit_id)??'—',pght:Number(x.pght)})).sort((a,b)=>a.nom.localeCompare(b.nom));const start=dayjs(month+'-01').startOf('month').format('YYYY-MM-DD'),end=dayjs(month+'-01').endOf('month').format('YYYY-MM-DD');const {data:s}=await supabase.from('ventes_hebdomadaires').select('produit_id,grossiste_id,semaine_debut,quantite').in('produit_id',ids).gte('semaine_debut',start).lte('semaine_debut',end);const {data:stock}=await supabase.from('stocks_hebdomadaires').select('produit_id,grossiste_id,semaine_debut,quantite').in('produit_id',ids).lte('semaine_debut',end).order('semaine_debut',{ascending:false});if(alive){setProducts(p);setSales((s??[]).map(x=>({...x,quantite:Number(x.quantite)})));setStockRows((stock??[]).map(x=>({...x,quantite:Number(x.quantite)})));setLoading(false)}}load();return()=>{alive=false}},[lab,month])
+ const {session}=useAuth()
+ useEffect(()=>{
+  if(!session?.access_token)return
+  let alive=true
+  async function load(){
+   setLoading(true)
+   try{
+    const data=await provisitApi<{labs:Lab[];grossistes:Grossiste[];products:Product[];sales:Sale[];stockRows:StockRow[]}>(`/api/management/sales-weekly?month=${encodeURIComponent(month)}&lab=${encodeURIComponent(lab)}`,{token:session.access_token})
+    if(!alive)return
+    setLabs(data.labs??[]);setGrossistes(data.grossistes??[])
+    if(!lab&&(data.labs??[]).length){setLab(data.labs[0].id);return}
+    setProducts((data.products??[]).map(p=>({...p,pght:Number(p.pght)})))
+    setSales((data.sales??[]).map(x=>({...x,quantite:Number(x.quantite)})))
+    setStockRows((data.stockRows??[]).map(x=>({...x,quantite:Number(x.quantite)})))
+   }catch(error){console.error('Weekly sales report load failed',error)}
+   finally{if(alive)setLoading(false)}
+  }
+  void load()
+  return()=>{alive=false}
+ },[session?.access_token,lab,month])
  const filtered=sales.filter(s=>!grossiste||s.grossiste_id===grossiste)
  const stockMap=new Map<string,number>();for(const x of stockRows){if(grossiste&&x.grossiste_id!==grossiste)continue;const key=x.produit_id+'|'+x.grossiste_id;if(!stockMap.has(key))stockMap.set(key,x.quantite)}const rows=products.map(p=>{const byWeek=weeks.map(w=>filtered.filter(s=>s.produit_id===p.id&&dayjs(s.semaine_debut).date()>=w.from&&dayjs(s.semaine_debut).date()<=w.to).reduce((a,s)=>a+s.quantite,0));const stock=Array.from(stockMap.entries()).filter(([k])=>k.startsWith(p.id+'|')).reduce((a,[,v])=>a+v,0);return{...p,stock,byWeek,total:byWeek.reduce((a,b)=>a+b,0),ca:byWeek.reduce((a,b)=>a+b,0)*p.pght}}).filter(p=>p.total>0||p.stock>0)
  const totals=weeks.map((_,i)=>rows.reduce((a,p)=>a+p.byWeek[i],0)),grand=rows.reduce((a,p)=>a+p.total,0),ca=rows.reduce((a,p)=>a+p.ca,0)
