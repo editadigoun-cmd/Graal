@@ -25,6 +25,7 @@ permissions:
 
 jobs:
   publish:
+    if: false # Re-enable after every frontend module has migrated from Supabase to Cloudflare
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
