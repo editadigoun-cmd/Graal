@@ -325,13 +325,21 @@ async function requireVm(request, env) {
 async function vmPortfolio(request, env, origin) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
-  const rows = await env.PROVISIT_DB.prepare(
-    `SELECT c.id, c.nom, c.centre, c.specialite, c.potentiel, c.secteur,
-            c.frequence_visite_mensuelle, c.actif
-     FROM portefeuille pf JOIN clients c ON c.id = pf.client_id
-     WHERE pf.vm_id = ? AND c.actif = 1 ORDER BY c.nom`
-  ).bind(auth.session.id).all();
-  return json({ data: rows.results || [] }, 200, origin);
+  const [rows, ids] = await Promise.all([
+    env.PROVISIT_DB.prepare(
+      `SELECT c.id, c.nom, c.centre, c.specialite, c.potentiel, c.secteur,
+              c.frequence_visite_mensuelle, c.actif
+       FROM portefeuille pf JOIN clients c ON c.id = pf.client_id
+       WHERE pf.vm_id = ? AND c.actif = 1 ORDER BY c.nom`
+    ).bind(auth.session.id).all(),
+    env.PROVISIT_DB.prepare(
+      "SELECT client_id FROM portefeuille WHERE vm_id = ? ORDER BY client_id"
+    ).bind(auth.session.id).all()
+  ]);
+  return json({
+    data: rows.results || [],
+    portefeuille_ids: (ids.results || []).map(row => row.client_id)
+  }, 200, origin);
 }
 
 async function vmPlanning(request, env, origin, date) {
