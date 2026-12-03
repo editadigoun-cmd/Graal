@@ -9,19 +9,27 @@ export function useUnreadNotifications() {
   useEffect(() => {
     if (!session) { setCount(0); return }
     let active = true
-    const load = async () => {
+    let lastLoadedAt = 0
+    let inFlight: Promise<void> | null = null
+    const load = async (force = false) => {
+      if (inFlight) return inFlight
+      if (!force && Date.now() - lastLoadedAt < 120000) return
+      inFlight = (async () => {
       try {
         const token = localStorage.getItem('provisit_access_token')
         if (!token) return
         const result = await provisitApi<{ count: number }>('/api/vm/notifications/unread', { token })
-        if (active) setCount(result.count ?? 0)
+        if (active) { setCount(result.count ?? 0); lastLoadedAt = Date.now() }
       } catch { /* Le compteur sera actualisé au prochain rafraîchissement. */ }
+      finally { inFlight = null }
+      })()
+      return inFlight
     }
-    void load()
-    const refresh = () => { void load() }
+    void load(true)
+    const refresh = () => { void load(false) }
     window.addEventListener('focus', refresh)
     window.addEventListener('online', refresh)
-    const interval = window.setInterval(refresh, 60000)
+    const interval = window.setInterval(refresh, 300000)
     return () => {
       active = false
       window.removeEventListener('focus', refresh)
