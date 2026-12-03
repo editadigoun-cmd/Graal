@@ -1960,6 +1960,144 @@ async function managementMonthlyEvaluations(request, env, origin) {
   return json({ evaluations, mois:month },200,origin);
 }
 
+
+async function supervisorPlanningApi(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  const db = env.PROVISIT_DB, now = new Date().toISOString();
+  const isAdmin = session.role === "admin";
+  const isSupervisor = session.role === "superviseur";
+  if (!isAdmin && !isSupervisor) return json({ error: "role_not_allowed" }, 403, origin);
+  const body = request.method === "POST" ? await requestJson(request) : null;
+  const fail = (message, status = 400) => json({ error: "planning_invalid", message }, status, origin);
+  const canEdit = async (programmeId) => {
+    if (!isSupervisor) return null;
+    return db.prepare("SELECT * FROM programmes_visites_superviseurs WHERE id=? AND superviseur_id=? AND statut IN ('BROUILLON','REFUSE') LIMIT 1")
+      .bind(programmeId, session.id).first();
+  };
+  if (request.method === "GET") {
+    if (isAdmin) {
+      const programmes = await db.prepare(
+        "SELECT p.*, pr.full_name AS superviseur_nom FROM programmes_visites_superviseurs p LEFT JOIN profiles pr ON pr.id=p.superviseur_id WHERE p.statut IN ('SOUMIS','VALIDE','REFUSE') ORDER BY p.semaine_debut DESC LIMIT 100"
+      ).all();
+      const rows = programmes.results || [];
+      const ids = rows.map(x => x.id);
+      let lignes = [];
+      if (ids.length) {
+        const marks = ids.map(() => "?").join(",");
+        lignes = (await db.prepare(
+          "SELECT l.id,l.programme_id,l.client_id,l.jour,l.type_visite,l.ordre,c.id AS c_id,c.nom,c.centre,c.specialite,c.potentiel FROM programme_visites_superviseur_lignes l LEFT JOIN clients c ON c.id=l.client_id WHERE l.programme_id IN ("+marks+") ORDER BY l.ordre"
+        ).bind(...ids).all()).results || [];
+      }
+      const grouped = new Map();
+      for (const line of lignes) {
+        const list = grouped.get(line.programme_id) || [];
+        list.push({ id:line.id, client_id:line.client_id, jour:line.jour, type_visite:line.type_visite,
+          clients:line.c_id ? { id:line.c_id, nom:line.nom, centre:line.centre, specialite:line.specialite, potentiel:line.potentiel } : null });
+        grouped.set(line.programme_id,list);
+      }
+      return json({ programmes: rows.map(p => ({ ...p, profiles:{ full_name:p.superviseur_nom }, lignes:grouped.get(p.id)||[] })) },200,origin);
+    }
+    const week = new URL(request.url).searchParams.get("week");
+    if (!validIsoDate(week)) return fail("Semaine invalide.");
+    const teams = await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all();
+    if (!(teams.results || []).length) return json({ programme:null, clients:[], lignes:[], objectifs:[] },200,origin);
+    let programme = await db.prepare("SELECT * FROM programmes_visites_superviseurs WHERE superviseur_id=? AND semaine_debut=? LIMIT 1").bind(session.id,week).first();
+    if (!programme) {
+      const id = crypto.randomUUID();
+      await db.prepare("INSERT OR IGNORE INTO programmes_visites_superviseurs(id,superviseur_id,semaine_debut,statut,created_at,updated_at) VALUES(?,?,?,'BROUILLON',?,?)").bind(id,session.id,week,now,now).run();
+      programme = await db.prepare("SELECT * FROM programmes_visites_superviseurs WHERE superviseur_id=? AND semaine_debut=? LIMIT 1").bind(session.id,week).first();
+    }
+    if (!programme) return fail("Impossible de créer le planning.",500);
+    const [portfolio, lines, objectives] = await Promise.all([
+      db.prepare("SELECT c.id,c.nom,c.centre,c.specialite,c.potentiel FROM portefeuille_superviseurs ps JOIN clients c ON c.id=ps.client_id WHERE ps.superviseur_id=? AND c.actif=1 ORDER BY c.nom").bind(session.id).all(),
+      db.prepare("SELECT l.id,l.client_id,l.jour,l.type_visite,l.ordre,c.id AS c_id,c.nom,c.centre,c.specialite,c.potentiel FROM programme_visites_superviseur_lignes l LEFT JOIN clients c ON c.id=l.client_id WHERE l.programme_id=? ORDER BY l.ordre").bind(programme.id).all(),
+      db.prepare("SELECT * FROM objectifs_semaine_superviseurs WHERE programme_id=? ORDER BY created_at").bind(programme.id).all()
+    ]);
+    const lignes = (lines.results||[]).map(l=>({id:l.id,client_id:l.client_id,jour:l.jour,type_visite:l.type_visite,clients:l.c_id?{id:l.c_id,nom:l.nom,centre:l.centre,specialite:l.specialite,potentiel:l.potentiel}:null}));
+    return json({programme,clients:portfolio.results||[],lignes,objectifs:objectives.results||[]},200,origin);
+  }
+  if (request.method !== "POST") return json({error:"method_not_allowed"},405,origin);
+  const action = body?.action;
+  const notify = async (profileId,type,title,message,metadata={}) => db.prepare(
+    "INSERT INTO notifications(id,profile_id,type,titre,corps,lue,metadata,created_at) VALUES(?,?,?,?,?,0,?,?)"
+  ).bind(crypto.randomUUID(),profileId,type,title,message,JSON.stringify(metadata),now).run();
+  try {
+    if (action === "decision") {
+      if (!isAdmin) return fail("Action réservée à l’administration.",403);
+      const p = await db.prepare("SELECT * FROM programmes_visites_superviseurs WHERE id=? AND statut='SOUMIS'").bind(body.programme_id).first();
+      if (!p) return fail("Ce planning n’est plus en attente de validation.");
+      const status = body.statut;
+      const motif = String(body.motif||"").trim();
+      if (!["VALIDE","REFUSE"].includes(status) || (status==="REFUSE" && !motif)) return fail("Décision ou motif invalide.");
+      await db.prepare("UPDATE programmes_visites_superviseurs SET statut=?,valide_at=?,valide_par=?,motif_rejet=?,updated_at=? WHERE id=? AND statut='SOUMIS'")
+        .bind(status,now,session.id,status==="REFUSE"?motif:null,now,p.id).run();
+      await notify(p.superviseur_id,status==="VALIDE"?"PLANNING_SUPERVISEUR_VALIDE":"PLANNING_SUPERVISEUR_REFUSE",
+        status==="VALIDE"?"Planning hebdomadaire validé":"Planning hebdomadaire à corriger",
+        status==="VALIDE"?"Votre planning hebdomadaire a été validé.":"Votre planning a été renvoyé. Motif : "+motif,
+        {programme_id:p.id,semaine_debut:p.semaine_debut});
+      return json({ok:true},200,origin);
+    }
+    const programmeId = String(body?.programme_id||"");
+    const programme = await canEdit(programmeId);
+    if (!programme) return fail("Planning non modifiable ou accès refusé.",403);
+    if (action === "add_objective") {
+      const label = String(body.libelle||"").trim();
+      if (label.length < 2 || label.length > 500) return fail("L’objectif doit contenir entre 2 et 500 caractères.");
+      const id = crypto.randomUUID();
+      await db.prepare("INSERT INTO objectifs_semaine_superviseurs(id,programme_id,superviseur_id,semaine_debut,libelle,created_at,updated_at) VALUES(?,?,?,?,?,?,?)")
+        .bind(id,programme.id,session.id,programme.semaine_debut,label,now,now).run();
+      return json({ok:true,id},200,origin);
+    }
+    if (action === "delete_objective") {
+      const result = await db.prepare("DELETE FROM objectifs_semaine_superviseurs WHERE id=? AND programme_id=? AND superviseur_id=?")
+        .bind(body.id,programme.id,session.id).run();
+      if (!result.meta?.changes) return fail("Objectif introuvable.");
+      return json({ok:true},200,origin);
+    }
+    if (action === "delete_line") {
+      const line = await db.prepare("SELECT id FROM programme_visites_superviseur_lignes WHERE id=? AND programme_id=?").bind(body.id,programme.id).first();
+      if (!line) return fail("Ligne introuvable.");
+      await db.prepare("DELETE FROM programme_visites_superviseur_lignes WHERE id=?").bind(line.id).run();
+      return json({ok:true},200,origin);
+    }
+    if (action === "add_lines") {
+      const day = String(body.jour||"");
+      const type = String(body.type_visite||"");
+      const ids = Array.isArray(body.client_ids) ? [...new Set(body.client_ids.map(String))] : [];
+      if (!["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI"].includes(day) || !["MEDICAL","PHARMACIE"].includes(type) || !ids.length || ids.length>8) return fail("Sélection de clients invalide.");
+      const current = await db.prepare("SELECT COUNT(*) AS n FROM programme_visites_superviseur_lignes WHERE programme_id=? AND jour=? AND type_visite=?").bind(programme.id,day,type).first();
+      const cap = type==="MEDICAL"?8:2;
+      if (Number(current?.n||0)+ids.length>cap) return fail("Le quota de cette journée est dépassé.");
+      const existing = await db.prepare("SELECT client_id FROM programme_visites_superviseur_lignes WHERE programme_id=?").bind(programme.id).all();
+      const used = new Set((existing.results||[]).map(x=>x.client_id));
+      if (ids.some(id=>used.has(id))) return fail("Un client sélectionné est déjà programmé.");
+      const allowed = await db.prepare("SELECT ps.client_id,c.specialite FROM portefeuille_superviseurs ps JOIN clients c ON c.id=ps.client_id WHERE ps.superviseur_id=? AND c.actif=1 AND ps.client_id IN ("+ids.map(()=>"?").join(",")+")").bind(session.id,...ids).all();
+      if ((allowed.results||[]).length!==ids.length) return fail("Un ou plusieurs clients ne figurent pas dans votre portefeuille.",403);
+      if ((allowed.results||[]).some(c=>type==="PHARMACIE" ? c.specialite!=="PHARMACIE" : c.specialite==="PHARMACIE")) return fail("Le type de visite ne correspond pas à la spécialité du client.");
+      const order = await db.prepare("SELECT COALESCE(MAX(ordre),-1) AS n FROM programme_visites_superviseur_lignes WHERE programme_id=? AND jour=?").bind(programme.id,day).first();
+      const stmts = ids.map((id,i)=>db.prepare("INSERT INTO programme_visites_superviseur_lignes(id,programme_id,client_id,jour,type_visite,ordre,created_at) VALUES(?,?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(),programme.id,id,day,type,Number(order?.n??-1)+1+i,now));
+      await db.batch(stmts);
+      return json({ok:true},200,origin);
+    }
+    if (action === "submit") {
+      const rows = (await db.prepare("SELECT jour,type_visite,COUNT(*) AS n FROM programme_visites_superviseur_lignes WHERE programme_id=? GROUP BY jour,type_visite").bind(programme.id).all()).results||[];
+      const counts = new Map(rows.map(r=>[r.jour+":"+r.type_visite,Number(r.n)]));
+      const days = ["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI"];
+      const incomplete = days.find(day=>counts.get(day+":MEDICAL")!==8 || counts.get(day+":PHARMACIE")!==2);
+      if (incomplete) return fail("Planning incomplet pour "+incomplete+" : il faut exactement 8 visites médicales et 2 pharmacies.");
+      await db.prepare("UPDATE programmes_visites_superviseurs SET statut='SOUMIS',soumis_at=?,motif_rejet=NULL,updated_at=? WHERE id=? AND superviseur_id=?")
+        .bind(now,now,programme.id,session.id).run();
+      return json({ok:true},200,origin);
+    }
+    return fail("Action inconnue.");
+  } catch (error) {
+    console.error("SUPERVISOR_PLANNING_API_ERROR",error);
+    return fail("Une erreur est survenue lors de l’enregistrement.",500);
+  }
+}
+
 async function managementDashboardProgress(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
@@ -2131,6 +2269,7 @@ export default {
     if (url.pathname === "/api/profile/avatar" && request.method === "POST") return uploadOwnAvatar(request, env, origin || "");
     if (url.pathname === "/api/management/team-members" && ["GET","POST","PATCH"].includes(request.method)) return managementTeamMembers(request, env, origin || "");
     if (url.pathname === "/api/management/absences" && ["GET","POST","PATCH"].includes(request.method)) return managementAbsences(request, env, origin || "");
+    if (url.pathname === "/api/supervisor/planning" && ["GET","POST"].includes(request.method)) return supervisorPlanningApi(request, env, origin || "");
     if (url.pathname === "/api/supervisor/visits" && request.method === "GET") return supervisorVisitsApi(request, env, origin || "", "list");
     if (url.pathname === "/api/supervisor/visits" && request.method === "POST") return supervisorVisitsApi(request, env, origin || "", "save");
     const supervisorLineMatch = url.pathname.match(/^\/api\/supervisor\/visits\/([^/]+)$/);
