@@ -2,13 +2,13 @@ import { useEffect, useState } from 'react'
 import { Card } from '@/components/ui/Card'
 import { Avatar } from '@/components/ui/Avatar'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 
 type Forum = { id: string; nom: string | null; type: string; created_at: string; conversation_participants: { profile_id: string }[] }
 type Person = { id: string; full_name: string | null; role: string; avatar_url: string | null; actif: boolean | null }
 
 export default function ManagementForums() {
-  const { profile } = useAuth()
+  const { profile, session } = useAuth()
   const [forums, setForums] = useState<Forum[]>([])
   const [people, setPeople] = useState<Person[]>([])
   const [selected, setSelected] = useState('')
@@ -19,59 +19,53 @@ export default function ManagementForums() {
   const [error, setError] = useState('')
 
   async function load() {
+    if (!session?.access_token) return
     setLoading(true)
-    const [{ data: fs, error: fe }, { data: ps }] = await Promise.all([
-      supabase.from('conversations').select('id, nom, type, created_at, conversation_participants(profile_id)').in('type', ['GROUPE', 'FORUM', 'EQUIPE', 'FORUM_MANAGER']).order('created_at', { ascending: false }),
-      supabase.from('profiles').select('id, full_name, role, avatar_url, actif').eq('actif', true).order('full_name')
-    ])
-    if (fe) setError(fe.message)
-    setForums((fs ?? []) as Forum[])
-    setPeople((ps ?? []) as Person[])
-    setLoading(false)
+    try {
+      const data = await provisitApi<{forums:Forum[];people:Person[]}>('/api/management/forums', { token: session.access_token })
+      setForums(data.forums ?? [])
+      setPeople(data.people ?? [])
+      setError('')
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Chargement impossible.')
+    } finally { setLoading(false) }
   }
 
-  useEffect(() => { if (profile?.role === 'admin') void load() }, [profile?.role])
+  useEffect(() => { if (profile?.role === 'admin') void load() }, [profile?.role, session?.access_token])
 
-  async function createForum(e: React.FormEvent) {
+  async function action(method:'POST'|'PATCH'|'DELETE', body:Record<string,unknown>) {
+    if (!session?.access_token) return
+    setSaving(true); setError('')
+    try {
+      await provisitApi('/api/management/forums', { token: session.access_token, method, body })
+      await load()
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Opération impossible.')
+    } finally { setSaving(false) }
+  }
+  async function createForum(e:React.FormEvent) {
     e.preventDefault()
     if (!nom.trim()) return
-    setSaving(true); setError('')
-    const { data, error: e1 } = await supabase.from('conversations').insert({ nom: nom.trim(), type: 'GROUPE', created_by: profile!.id }).select('id').single()
-    if (e1) setError(e1.message)
-    else if (data) { setNom(''); await load(); setSelected(data.id) }
-    setSaving(false)
+    await action('POST',{action:'create',nom:nom.trim()})
+    setNom('')
   }
-
   async function renameForum() {
     if (!selected || !nom.trim()) return
-    setSaving(true); setError('')
-    const { error: e1 } = await supabase.from('conversations').update({ nom: nom.trim() }).eq('id', selected)
-    if (e1) setError(e1.message); else { setNom(''); await load() }
-    setSaving(false)
+    await action('PATCH',{action:'rename',id:selected,nom:nom.trim()})
   }
-
   async function addMember() {
     if (!selected || !memberId) return
-    setSaving(true); setError('')
-    const { error: e1 } = await supabase.from('conversation_participants').insert({ conversation_id: selected, profile_id: memberId })
-    if (e1 && !e1.message.toLowerCase().includes('duplicate')) setError(e1.message)
-    setMemberId(''); await load(); setSaving(false)
+    await action('POST',{action:'member',conversation_id:selected,profile_id:memberId})
+    setMemberId('')
   }
-
-  async function removeMember(id: string) {
+  async function removeMember(id:string) {
     if (!selected || !confirm('Retirer ce membre du forum ?')) return
-    const { error: e1 } = await supabase.from('conversation_participants').delete().eq('conversation_id', selected).eq('profile_id', id)
-    if (e1) setError(e1.message)
-    await load()
+    await action('DELETE',{action:'member',conversation_id:selected,profile_id:id})
   }
-
   async function deleteForum() {
     if (!selected || !confirm('Supprimer définitivement ce forum et ses messages ?')) return
-    setSaving(true); setError('')
-    const { error: e1 } = await supabase.from('conversations').delete().eq('id', selected)
-    if (e1) setError(e1.message)
-    else { setSelected(''); setNom(''); await load() }
-    setSaving(false)
+    await action('DELETE',{action:'delete',id:selected})
+    setSelected(''); setNom('')
   }
 
   const current = forums.find(f => f.id === selected)
