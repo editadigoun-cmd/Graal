@@ -477,6 +477,38 @@ async function vmDailyClosure(request, env, origin, date) {
   return json({ data: row || null }, 200, origin);
 }
 
+async function vmLineDetail(request, env, origin, lineId) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  if (!lineId || lineId.length > 128) return json({ error: "invalid_line_id" }, 400, origin);
+  const row = await env.PROVISIT_DB.prepare(
+    `SELECT pl.id, pl.programme_id, pl.client_id, pl.jour, pl.type_visite, pl.ordre, pl.created_at,
+            c.id AS c_id, c.nom AS c_nom, c.centre AS c_centre, c.specialite AS c_specialite,
+            c.potentiel AS c_potentiel, c.categorie AS c_categorie, c.secteur AS c_secteur,
+            c.jour_heure_habituel AS c_jour_heure_habituel, c.contacts AS c_contacts,
+            c.observations AS c_observations, c.frequence_visite_mensuelle AS c_frequence_visite_mensuelle,
+            c.actif AS c_actif, c.created_at AS c_created_at, c.updated_at AS c_updated_at
+     FROM programme_lignes pl
+     JOIN programmes_hebdomadaires ph ON ph.id = pl.programme_id
+     JOIN clients c ON c.id = pl.client_id
+     WHERE pl.id = ? AND ph.vm_id = ? LIMIT 1`
+  ).bind(lineId, auth.session.id).first();
+  if (!row) return json({ error: "programme_line_not_found" }, 404, origin);
+  const { c_id, c_nom, c_centre, c_specialite, c_potentiel, c_categorie, c_secteur,
+    c_jour_heure_habituel, c_contacts, c_observations, c_frequence_visite_mensuelle,
+    c_actif, c_created_at, c_updated_at, ...line } = row;
+  return json({ data: {
+    ...line,
+    clients: {
+      id: c_id, nom: c_nom, centre: c_centre, specialite: c_specialite,
+      potentiel: c_potentiel, categorie: c_categorie, secteur: c_secteur,
+      jour_heure_habituel: c_jour_heure_habituel, contacts: c_contacts,
+      observations: c_observations, frequence_visite_mensuelle: c_frequence_visite_mensuelle,
+      actif: c_actif, created_at: c_created_at, updated_at: c_updated_at
+    }
+  }}, 200, origin);
+}
+
 async function vmToday(request, env, origin, date) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -592,6 +624,8 @@ export default {
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
+    const vmLineMatch = url.pathname.match(/^\\/api\\/vm\\/line\\/([^/]+)$/);
+    if (vmLineMatch && request.method === "GET") return vmLineDetail(request, env, origin || "", decodeURIComponent(vmLineMatch[1]));
     if (url.pathname === "/api/vm/today" && request.method === "GET") return vmToday(request, env, origin || "", url.searchParams.get("date"));
     if (url.pathname === "/api/vm/visits" && request.method === "POST") return saveVmVisit(request, env, origin || "");
     if (url.pathname === "/api/vm/order-proof" && request.method === "POST") return uploadOrderProof(request, env, origin || "");
