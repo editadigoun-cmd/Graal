@@ -992,7 +992,9 @@ export default {
     }
 
     if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env, origin || "");
-    if (url.pathname === "/api/vm/notifications/unread" && request.method === "GET") return vmUnreadNotifications(request, env, origin || "");\n    if (url.pathname === "/api/vm/planning/eligible-clients" && request.method === "GET") return vmEligibleClients(request, env, origin || "");\n    if (url.pathname === "/api/vm/products" && request.method === "GET") return vmProducts(request, env, origin || "");
+    if (url.pathname === "/api/vm/notifications/unread" && request.method === "GET") return vmUnreadNotifications(request, env, origin || "");
+    if (url.pathname === "/api/vm/planning/eligible-clients" && request.method === "GET") return vmEligibleClients(request, env, origin || "");
+    if (url.pathname === "/api/vm/products" && request.method === "GET") return vmProducts(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/programmes" && request.method === "POST") return createVmProgramme(request, env, origin || "");
