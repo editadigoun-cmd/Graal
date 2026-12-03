@@ -3659,6 +3659,53 @@ async function managementPortfolioAssignments(request,env,origin){
  return json({error:"unknown_portfolio_action"},400,origin);
 }
 
+
+async function managementFieldTracking(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(!["admin","superviseur","superviseur_obs"].includes(s.role))return json({error:"role_not_allowed"},403,origin);
+ const db=env.PROVISIT_DB,url=new URL(request.url),vmId=url.searchParams.get("vm_id")||"",date=url.searchParams.get("date")||"";
+ const teams=s.role==="admin"?[]:((await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(s.id).all()).results||[]).map(x=>x.equipe_id);
+ const vms=(await db.prepare("SELECT id,full_name,equipe_id FROM profiles WHERE role='vm' ORDER BY full_name").all()).results||[];
+ const visible=vms.filter(v=>s.role==="admin"||teams.includes(v.equipe_id));
+ if(!vmId||!/^\d{4}-\d{2}-\d{2}$/.test(date))return json({vms:visible},200,origin);
+ if(!visible.some(v=>v.id===vmId))return json({error:"vm_forbidden"},403,origin);
+ const day=new Date(date+"T12:00:00Z"),monday=new Date(day);monday.setUTCDate(monday.getUTCDate()-((monday.getUTCDay()+6)%7));
+ const friday=new Date(monday);friday.setUTCDate(friday.getUTCDate()+4);
+ const start=monday.toISOString().slice(0,10),end=friday.toISOString().slice(0,10);
+ const [lines,visits,closure,guard,weeklyLines,weeklyVisits]=await Promise.all([
+  db.prepare(`SELECT pl.id AS programme_ligne_id,pl.client_id,date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END) AS date_visite,pl.type_visite,pl.ordre,c.nom AS client_nom,c.potentiel,c.specialite,c.centre,c.secteur,v.id AS visite_id,v.statut,v.hors_programme FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour LEFT JOIN clients c ON c.id=pl.client_id LEFT JOIN visites v ON v.programme_ligne_id=pl.id AND v.vm_id=ph.vm_id WHERE ph.vm_id=? AND date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END)=? AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE') ORDER BY pl.type_visite,pl.ordre`).bind(vmId,date).all(),
+  db.prepare("SELECT v.*,c.nom AS client_nom,c.potentiel,c.specialite,c.centre,c.secteur FROM visites v LEFT JOIN clients c ON c.id=v.client_id WHERE v.vm_id=? AND v.jour=? ORDER BY v.horodatage").bind(vmId,date).all(),
+  db.prepare("SELECT * FROM clotures_journalieres WHERE vm_id=? AND jour=? LIMIT 1").bind(vmId,date).first(),
+  db.prepare("SELECT * FROM gardes WHERE vm_id=? AND jour=? LIMIT 1").bind(vmId,date).first(),
+  db.prepare(`SELECT pl.id AS programme_ligne_id,pl.client_id,date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END) AS date_visite,pl.type_visite,pl.ordre,c.nom AS client_nom,c.potentiel,c.specialite,c.centre,c.secteur,v.id AS visite_id,v.statut,v.hors_programme FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour LEFT JOIN clients c ON c.id=pl.client_id LEFT JOIN visites v ON v.programme_ligne_id=pl.id AND v.vm_id=ph.vm_id WHERE ph.vm_id=? AND date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END) BETWEEN ? AND ? AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE') ORDER BY date_visite,pl.type_visite,pl.ordre`).bind(vmId,start,end).all(),
+  db.prepare("SELECT v.*,c.nom AS client_nom,c.potentiel,c.specialite,c.centre,c.secteur FROM visites v LEFT JOIN clients c ON c.id=v.client_id WHERE v.vm_id=? AND v.jour BETWEEN ? AND ? ORDER BY v.horodatage").bind(vmId,start,end).all()
+ ]);
+ const allVisits=[...(visits.results||[]),...(weeklyVisits.results||[])],visitIds=[...new Set(allVisits.map(v=>v.id))];
+ let productMap=new Map();
+ if(visitIds.length){const marks=visitIds.map(()=>"?").join(",");const rows=await db.prepare("SELECT vp.visite_id,p.nom FROM visite_produits vp JOIN produits p ON p.id=vp.produit_id WHERE vp.visite_id IN ("+marks+")").bind(...visitIds).all();for(const row of rows.results||[]){const a=productMap.get(row.visite_id)||[];a.push({produits:{nom:row.nom}});productMap.set(row.visite_id,a);}}
+ const normalizeVisit=v=>({...v,clients:v.client_id?{nom:v.client_nom,potentiel:v.potentiel,specialite:v.specialite,centre:v.centre,secteur:v.secteur}:null,visite_produits:productMap.get(v.id)||[]});
+ const normalizedVisits=(visits.results||[]).map(normalizeVisit),normalizedWeeklyVisits=(weeklyVisits.results||[]).map(normalizeVisit);
+ const lineIds=(lines.results||[]).map(x=>x.programme_ligne_id).filter(Boolean);let missing=[];
+ if(lineIds.length){const marks=lineIds.map(()=>"?").join(",");missing=(await db.prepare("SELECT vm.programme_ligne_id,vm.commentaire,m.libelle AS motif_libelle FROM visite_manquante_motifs vm LEFT JOIN motifs_non_visite m ON m.id=vm.motif_id WHERE vm.programme_ligne_id IN ("+marks+")").bind(...lineIds).all()).results||[];}
+ return json({vms:visible,lines:lines.results||[],visits:normalizedVisits,closure:closure||null,guard:guard||null,weeklyLines:weeklyLines.results||[],weeklyVisits:normalizedWeeklyVisits,missing:missing.map(x=>({...x,motifs_non_visite:{libelle:x.motif_libelle}})),supervisedIds:teams},200,origin);
+}
+async function managementFieldFile(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return new Response("Unauthorized",{status:401});
+ const path=new URL(request.url).searchParams.get("path")||"";
+ if(!path||!env.PROVISIT_FILES)return new Response("Not found",{status:404});
+ let allowed=s.role==="admin";
+ if(!allowed){
+  const teams=(await env.PROVISIT_DB.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(s.id).all()).results||[];
+  const ids=teams.map(x=>x.equipe_id);
+  if(path.startsWith("daily-sheets/")){const parts=path.split("/");const owner=parts[1];const p=await env.PROVISIT_DB.prepare("SELECT equipe_id FROM profiles WHERE id=? AND role='vm'").bind(owner).first();allowed=ids.includes(p?.equipe_id);}
+  else {const row=await env.PROVISIT_DB.prepare("SELECT v.vm_id FROM visites v WHERE v.commande_photo_path=? LIMIT 1").bind(path).first();if(row){const p=await env.PROVISIT_DB.prepare("SELECT equipe_id FROM profiles WHERE id=?").bind(row.vm_id).first();allowed=ids.includes(p?.equipe_id);}}
+ }
+ if(!allowed)return new Response("Not found",{status:404});
+ const object=await env.PROVISIT_FILES.get(path);if(!object)return new Response("Not found",{status:404});
+ const headers=new Headers();object.writeHttpMetadata(headers);headers.set("cache-control","private, max-age=300");if(origin)headers.set("access-control-allow-origin",origin);
+ return new Response(object.body,{headers});
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3739,6 +3786,8 @@ export default {
     if (url.pathname === "/api/management/animation" && ["GET","POST"].includes(request.method)) return managementAnimation(request,env,origin || "");
     if (url.pathname === "/api/management/forums" && ["GET","POST","PATCH","DELETE"].includes(request.method)) return managementForums(request,env,origin || "");
     if (url.pathname === "/api/management/weekly-activity-reports" && ["GET","POST"].includes(request.method)) return managementWeeklyActivityReports(request,env,origin || "");
+    if (url.pathname === "/api/management/field-tracking" && request.method === "GET") return managementFieldTracking(request,env,origin || "");
+    if (url.pathname === "/api/management/field-files" && request.method === "GET") return managementFieldFile(request,env,origin || "");
     if (url.pathname === "/api/management/monthly-coverage" && request.method === "GET") return managementMonthlyCoverage(request,env,origin || "");
     if (url.pathname === "/api/management/client-frequency" && request.method === "GET") return managementClientFrequency(request,env,origin || "");
     if (url.pathname === "/api/management/animation-indicators" && request.method === "GET") return managementAnimationIndicators(request,env,origin || "");
