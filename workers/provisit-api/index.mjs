@@ -1752,6 +1752,69 @@ async function managementClients(request, env, origin) {
   }, 200, origin);
 }
 
+async function managementDashboardProgress(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  if (!["admin","superviseur","superviseur_obs"].includes(session.role)) return json({ error: "role_not_allowed" }, 403, origin);
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Porto-Novo", year: "numeric", month: "2-digit", day: "2-digit"
+  }).format(new Date());
+  const monday = new Date(today + "T00:00:00Z");
+  monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+  const nextMonday = new Date(monday);
+  nextMonday.setUTCDate(nextMonday.getUTCDate() + 7);
+  const weekStart = monday.toISOString().slice(0,10);
+  const nextWeekStart = nextMonday.toISOString().slice(0,10);
+  const dayOffsets = { LUNDI:0, MARDI:1, MERCREDI:2, JEUDI:3, VENDREDI:4, SAMEDI:5 };
+  const dayIndex = (new Date(today + "T00:00:00Z").getUTCDay() + 6) % 7;
+  const weekday = Object.keys(dayOffsets).find(key => dayOffsets[key] === dayIndex) || "LUNDI";
+  const [profiles, teams, links, rows, threshold] = await Promise.all([
+    env.PROVISIT_DB.prepare("SELECT id,full_name,equipe_id FROM profiles WHERE role='vm' AND actif=1 ORDER BY full_name").all(),
+    env.PROVISIT_DB.prepare("SELECT id,nom FROM equipes ORDER BY nom").all(),
+    ["superviseur","superviseur_obs"].includes(session.role)
+      ? env.PROVISIT_DB.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all()
+      : Promise.resolve({ results: [] }),
+    env.PROVISIT_DB.prepare(
+      `SELECT ph.vm_id, pl.id AS line_id, v.statut AS visite_statut
+       FROM programme_lignes pl
+       JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id
+       LEFT JOIN visites v ON v.programme_ligne_id=pl.id AND v.vm_id=ph.vm_id
+       LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour
+       WHERE ph.semaine_debut=? AND pl.jour=?
+         AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE')`
+    ).bind(weekStart,weekday).all(),
+    env.PROVISIT_DB.prepare("SELECT value FROM parametres WHERE key='seuil_conformite_journaliere_pourcentage' LIMIT 1").first()
+  ]);
+  const visibleTeams = new Set((links.results || []).map(row => row.equipe_id));
+  const visibleProfiles = (profiles.results || []).filter(row =>
+    session.role === "admin" || (row.equipe_id && visibleTeams.has(row.equipe_id))
+  );
+  const teamNames = new Map((teams.results || []).map(row => [row.id,row.nom]));
+  const counts = new Map();
+  for (const row of rows.results || []) {
+    const current = counts.get(row.vm_id) || { prevues:0, realisees:0 };
+    current.prevues++;
+    if (row.visite_statut === "REALISEE") current.realisees++;
+    counts.set(row.vm_id,current);
+  }
+  let limit = threshold?.value ?? 80;
+  try { limit = JSON.parse(limit); } catch {}
+  const progress = visibleProfiles.map(profile => {
+    const count = counts.get(profile.id) || { prevues:0, realisees:0 };
+    const fawaz = profile.id === "e86efe52-ed01-4d04-8eec-e539fd1e4b30";
+    const rate = fawaz ? Math.min(count.realisees,12)/12 : (count.prevues ? count.realisees/count.prevues : null);
+    return {
+      vm_id: profile.id, full_name: profile.full_name,
+      equipe: profile.equipe_id ? teamNames.get(profile.equipe_id) || null : null,
+      equipe_id: profile.equipe_id,
+      prevues: count.prevues, realisees: count.realisees,
+      conforme: count.prevues ? rate >= Number(limit)/100 : null
+    };
+  });
+  const visibleTeamsList = (teams.results || []).filter(row => session.role === "admin" || visibleTeams.has(row.id));
+  return json({ date: today, semaine_debut: weekStart, prochaine_semaine: nextWeekStart, progress, equipes: visibleTeamsList },200,origin);
+}
+
 async function managementPortfolio(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
@@ -1862,6 +1925,7 @@ export default {
     if (url.pathname === "/api/push/devices" && ["GET", "POST", "DELETE"].includes(request.method)) return pushDevice(request, env, origin || "");
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
+    if (url.pathname === "/api/management/dashboard/progress" && request.method === "GET") return managementDashboardProgress(request, env, origin || "");
     if (url.pathname === "/api/management/portfolio" && request.method === "GET") return managementPortfolio(request, env, origin || "");
     if (url.pathname === "/api/management/clients" && request.method === "GET") return managementClients(request, env, origin || "");
     if (url.pathname === "/api/management/clients" && request.method === "PATCH") return updateManagementClient(request, env, origin || "");
