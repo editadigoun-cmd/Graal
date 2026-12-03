@@ -910,6 +910,37 @@ async function vmUnreadNotifications(request, env, origin) {
   return json({ count: Number(row?.count || 0) }, 200, origin);
 }
 
+async function pushDevice(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  if (request.method === "GET") {
+    const row = await env.PROVISIT_DB.prepare(
+      "SELECT id FROM push_devices WHERE profile_id = ? AND platform = 'android' LIMIT 1"
+    ).bind(session.id).first();
+    return json({ subscribed: Boolean(row) }, 200, origin);
+  }
+  if (request.method === "POST") {
+    const body = await requestJson(request);
+    const token = typeof body?.token === "string" ? body.token.trim() : "";
+    if (token.length < 20 || token.length > 4096) return json({ error: "invalid_push_token" }, 400, origin);
+    const now = new Date().toISOString();
+    await env.PROVISIT_DB.prepare(
+      "DELETE FROM push_devices WHERE token = ? AND profile_id <> ?"
+    ).bind(token, session.id).run();
+    await env.PROVISIT_DB.prepare(
+      "INSERT INTO push_devices (id, profile_id, token, platform, created_at, updated_at) VALUES (?, ?, ?, 'android', ?, ?) ON CONFLICT(token) DO UPDATE SET profile_id = excluded.profile_id, platform = 'android', updated_at = excluded.updated_at"
+    ).bind(crypto.randomUUID(), session.id, token, now, now).run();
+    return json({ ok: true }, 200, origin);
+  }
+  if (request.method === "DELETE") {
+    await env.PROVISIT_DB.prepare(
+      "DELETE FROM push_devices WHERE profile_id = ? AND platform = 'android'"
+    ).bind(session.id).run();
+    return json({ ok: true }, 200, origin);
+  }
+  return json({ error: "method_not_allowed" }, 405, origin);
+}
+
 async function vmNotifications(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
@@ -1026,6 +1057,7 @@ export default {
     if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env, origin || "");
     if (url.pathname === "/api/vm/notifications/unread" && request.method === "GET") return vmUnreadNotifications(request, env, origin || "");
     if (url.pathname === "/api/notifications" && ["GET", "PATCH"].includes(request.method)) return vmNotifications(request, env, origin || "");
+    if (url.pathname === "/api/push/devices" && ["GET", "POST", "DELETE"].includes(request.method)) return pushDevice(request, env, origin || "");
     if (url.pathname === "/api/vm/planning/eligible-clients" && request.method === "GET") return vmEligibleClients(request, env, origin || "");
     if (url.pathname === "/api/vm/products" && request.method === "GET") return vmProducts(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
