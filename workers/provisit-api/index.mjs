@@ -3125,6 +3125,41 @@ async function managementWeeklyActivityReports(request,env,origin){
  return json({error:"method_not_allowed"},405,origin);
 }
 
+
+async function managementMonthlyCoverage(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(!["admin","superviseur","superviseur_obs"].includes(s.role))return json({error:"role_not_allowed"},403,origin);
+ const month=String(new URL(request.url).searchParams.get("month")||"");
+ if(!/^\d{4}-\d{2}$/.test(month))return json({error:"invalid_month"},400,origin);
+ const start=month+"-01",end=new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7)),0)).toISOString().slice(0,10);
+ const db=env.PROVISIT_DB;
+ const teamRows=s.role==="admin"?{results:[]} : await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(s.id).all();
+ const teamIds=(teamRows.results||[]).map(x=>x.equipe_id);
+ const [vms,teams,daily,portfolio,visits,lines,approvals,guards]=await Promise.all([
+  db.prepare("SELECT id,full_name,equipe_id FROM profiles WHERE role='vm' AND actif=1 ORDER BY full_name").all(),
+  db.prepare("SELECT id,nom FROM equipes ORDER BY nom").all(),
+  db.prepare(`SELECT ph.vm_id,date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END) AS jour,COUNT(*) AS visites_prevues,SUM(CASE WHEN v.statut='REALISEE' THEN 1 ELSE 0 END) AS visites_realisees,CASE WHEN COUNT(*)=0 THEN 0 ELSE SUM(CASE WHEN v.statut='REALISEE' THEN 1 ELSE 0 END)*1.0/COUNT(*) END AS taux_realisation FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id LEFT JOIN visites v ON v.programme_ligne_id=pl.id AND v.vm_id=ph.vm_id LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour WHERE date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END) BETWEEN ? AND ? AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE') GROUP BY ph.vm_id,jour`).bind(start,end).all(),
+  db.prepare("SELECT p.vm_id,p.client_id,c.actif,c.specialite,c.categorie FROM portefeuille p JOIN clients c ON c.id=p.client_id WHERE c.actif=1").all(),
+  db.prepare("SELECT v.id,v.vm_id,v.client_id,v.jour,v.statut,v.hors_programme,v.programme_ligne_id,c.specialite,c.categorie FROM visites v LEFT JOIN clients c ON c.id=v.client_id WHERE v.jour BETWEEN ? AND ?").bind(start,end).all(),
+  db.prepare(`SELECT ph.vm_id,pl.programme_id,pl.jour,date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END) AS date_visite,c.specialite,ph.statut AS programme_statut,v.statut AS statut_reel FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id LEFT JOIN clients c ON c.id=pl.client_id LEFT JOIN visites v ON v.programme_ligne_id=pl.id AND v.vm_id=ph.vm_id WHERE date(ph.semaine_debut,CASE pl.jour WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'MERCREDI' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days' ELSE '+0 days' END) BETWEEN ? AND ?`).bind(start,end).all(),
+  db.prepare("SELECT programme_id,jour,statut FROM programme_jours_validation WHERE statut='VALIDE'").all(),
+  db.prepare("SELECT vm_id,jour,statut FROM gardes WHERE jour BETWEEN ? AND ? AND statut='TERMINEE'").bind(start,end).all()
+ ]);
+ const visible=new Set((vms.results||[]).filter(v=>s.role==="admin"||teamIds.includes(v.equipe_id)).map(v=>v.id));
+ const scope=a=>(a||[]).filter(x=>visible.has(x.vm_id));
+ return json({
+  teamRows:{data:teamRows.results||[]},
+  vmsRes:{data:(vms.results||[]).filter(v=>visible.has(v.id))},
+  teamsRes:{data:teams.results||[]},
+  dailyRes:{data:scope(daily.results)},
+  portfolioRes:{data:scope(portfolio.results).map(x=>({vm_id:x.vm_id,client_id:x.client_id,clients:{actif:!!x.actif,specialite:x.specialite,categorie:x.categorie}}))},
+  visitsRes:{data:scope(visits.results).map(x=>({...x,clients:{specialite:x.specialite,categorie:x.categorie}}))},
+  linesRes:{data:scope(lines.results)},
+  approvalsRes:{data:approvals.results||[]},
+  guardsRes:{data:scope(guards.results)}
+ },200,origin);
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3200,6 +3235,7 @@ export default {
     if (url.pathname === "/api/management/animation" && ["GET","POST"].includes(request.method)) return managementAnimation(request,env,origin || "");
     if (url.pathname === "/api/management/forums" && ["GET","POST","PATCH","DELETE"].includes(request.method)) return managementForums(request,env,origin || "");
     if (url.pathname === "/api/management/weekly-activity-reports" && ["GET","POST"].includes(request.method)) return managementWeeklyActivityReports(request,env,origin || "");
+    if (url.pathname === "/api/management/monthly-coverage" && request.method === "GET") return managementMonthlyCoverage(request,env,origin || "");
     if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
     if (url.pathname === "/api/management/monthly-deadlines" && ["GET","POST"].includes(request.method)) return managementMonthlyDeadlines(request, env, origin || "");
     if (url.pathname === "/api/management/activity-plans" && ["GET","POST"].includes(request.method)) return managementActivityPlans(request, env, origin || "");
