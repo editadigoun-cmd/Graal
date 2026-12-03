@@ -204,20 +204,22 @@ export function usePlanning() {
     const visitesData = metricsApi.visites ?? []
     const vmSecteursData = metricsApi.secteurs ?? []
 
-    const [{ data: zoneDerogation }, { data: potentielDerogation }, { data: generalisteDerogation }] = await Promise.all([
-      (supabase as any).rpc('derogation_planning_active', {
-        p_vm_id: vmId, p_semaine_debut: semaineDebut, p_type: 'ZONE'
-      }),
-      (supabase as any).rpc('derogation_planning_active', {
-        p_vm_id: vmId, p_semaine_debut: semaineDebut, p_type: 'POTENTIEL'
-      }),
-      (supabase as any).rpc('derogation_planning_active', {
-        p_vm_id: vmId, p_semaine_debut: semaineDebut, p_type: 'SPECIALITE:GENERALISTE'
-      })
-    ])
-    const zoneLibre = zoneDerogation === true
-    const potentielLibre = potentielDerogation === true
-    const generalisteLibre = generalisteDerogation === true
+    let derogationsApi: { zone: boolean; potentiel: boolean; generaliste: boolean }
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous pour vérifier les dérogations.')
+      derogationsApi = await provisitApi<{ zone: boolean; potentiel: boolean; generaliste: boolean }>(
+        `/api/vm/planning/derogations?week=${semaineDebut}`, { token }
+      )
+    } catch (cause) {
+      const apiError = cause instanceof Error ? cause : new Error('Impossible de vérifier les dérogations via Provisit.')
+      setError(apiError.message)
+      setLoading(false)
+      return
+    }
+    const zoneLibre = derogationsApi.zone === true
+    const potentielLibre = derogationsApi.potentiel === true
+    const generalisteLibre = derogationsApi.generaliste === true
     setDerogationZoneActive(zoneLibre)
     setDerogationPotentielActive(potentielLibre)
     setDerogationGeneralisteActive(generalisteLibre)
