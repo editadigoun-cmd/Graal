@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Avatar } from '@/components/ui/Avatar'
 import { IconCalendar, IconGift, IconSearch, IconDownload, IconCamera } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi, provisitUpload } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import logoFull from '@/assets/logo-full.png'
 
@@ -15,29 +15,40 @@ const months=['Janvier','Février','Mars','Avril','Mai','Juin','Juillet','Août'
 const DEFAULT_MESSAGE="Toute l'équipe GRAAL Medical Solutions te souhaite un merveilleux anniversaire. Que cette nouvelle année t'apporte santé, bonheur et réussite. Merci pour ton engagement au sein de notre équipe !"
 
 export default function ManagementAnniversaires(){
- const {profile}=useAuth(); const isAdmin=profile?.role==='admin'
+ const {profile,session}=useAuth(); const isAdmin=profile?.role==='admin'
  const [items,setItems]=useState<Birthday[]>([]),[members,setMembers]=useState<Record<string,Member>>({})
  const [history,setHistory]=useState<BirthdayCard[]>([])
  const [month,setMonth]=useState(new Date().getMonth()),[search,setSearch]=useState(''),[selectedId,setSelectedId]=useState('')
  const [message,setMessage]=useState(DEFAULT_MESSAGE),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false)
  const [notice,setNotice]=useState<{ok:boolean;text:string}|null>(null)
  async function load(){
+  if(!session?.access_token)return
   setLoading(true)
-  const {data,error}=await supabase.from('anniversaires_collaborateurs').select('id,profile_id,nom,date_anniversaire,annee_connue,photo_url').order('date_anniversaire')
-  if(error){setNotice({ok:false,text:error.message});setLoading(false);return}
-  const rows=(data??[]) as Birthday[];setItems(rows)
-  const ids=[...new Set(rows.map(x=>x.profile_id).filter((x):x is string=>!!x))]
-  if(ids.length){const {data:p}=await supabase.from('profiles').select('id,full_name,avatar_url').in('id',ids);setMembers(Object.fromEntries(((p??[]) as Member[]).map(x=>[x.id,x])))}
-  setSelectedId(v=>v&&rows.some(x=>x.id===v)?v:rows[0]?.id??'');setLoading(false)
+  try{
+   const data=await provisitApi<{items:Birthday[]}>('/api/management/anniversaires',{token:session.access_token})
+   const rows=(data.items??[]).map(x=>({...x,photo_url:x.photo_url?.startsWith('birthdays/')?'https://provisit-api.ccds22431.workers.dev/api/public/birthday-photo/'+x.id:x.photo_url})) as Birthday[]
+   setItems(rows)
+   const linked=(data.items??[]).filter(x=>x.profile_id)
+   setMembers(Object.fromEntries(linked.map(x=>[x.profile_id!,{id:x.profile_id!,full_name:x.nom,avatar_url:null}])))
+   setSelectedId(v=>v&&rows.some(x=>x.id===v)?v:rows[0]?.id??'')
+  }catch(error){setNotice({ok:false,text:error instanceof Error?error.message:'Chargement impossible.'})}
+  finally{setLoading(false)}
  }
- useEffect(()=>{load()},[])
- useEffect(()=>{if(!selectedId){setHistory([]);return}let active=true;supabase.from('cartes_anniversaire').select('id,message,created_at').eq('anniversaire_id',selectedId).order('created_at',{ascending:false}).limit(10).then(({data})=>{if(active)setHistory((data??[]) as BirthdayCard[])});return()=>{active=false}},[selectedId])
+ useEffect(()=>{void load()},[session?.access_token])
+ useEffect(()=>{
+  if(!selectedId||!session?.access_token){setHistory([]);return}
+  let active=true
+  provisitApi<{history:BirthdayCard[]}>(`/api/management/anniversaires?anniversaire_id=${encodeURIComponent(selectedId)}`,{token:session.access_token})
+   .then(data=>{if(active)setHistory(data.history??[])})
+   .catch(error=>{if(active)setNotice({ok:false,text:error instanceof Error?error.message:'Historique indisponible.'})})
+  return()=>{active=false}
+ },[selectedId,session?.access_token])
  const filtered=useMemo(()=>{const q=search.toLocaleLowerCase('fr').trim();return items.filter(x=>Number(x.date_anniversaire.slice(5,7))===month+1&&(!q||x.nom.toLocaleLowerCase('fr').includes(q))).sort((a,b)=>a.date_anniversaire.slice(8,10).localeCompare(b.date_anniversaire.slice(8,10)))},[items,month,search])
  const selected=items.find(x=>x.id===selectedId)||null
  const photo=selected?.photo_url||(selected?.profile_id?members[selected.profile_id]?.avatar_url:null)||null
- async function saveDate(x:Birthday,value:string){if(!value)return;setBusy(true);const {error}=await supabase.from('anniversaires_collaborateurs').update({date_anniversaire:value,annee_connue:!value.startsWith('1900-')}).eq('id',x.id);setBusy(false);setNotice(error?{ok:false,text:error.message}:{ok:true,text:'Date mise à jour.'});if(!error)load()}
- async function uploadPhoto(x:Birthday,file?:File){if(!file)return;if(!file.type.startsWith('image/')){setNotice({ok:false,text:'Choisis un fichier image.'});return}setBusy(true);const path=`${x.id}/photo-${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g,'_')}`;const {error:e}=await supabase.storage.from('anniversaires').upload(path,file,{upsert:true,contentType:file.type});if(e){setBusy(false);setNotice({ok:false,text:e.message});return}const url=supabase.storage.from('anniversaires').getPublicUrl(path).data.publicUrl;const {error}=await supabase.from('anniversaires_collaborateurs').update({photo_url:url}).eq('id',x.id);setBusy(false);setNotice(error?{ok:false,text:error.message}:{ok:true,text:'Photo ajoutée.'});if(!error)load()}
- async function saveMessage(){if(!selected||!profile)return;setBusy(true);const {error}=await supabase.from('cartes_anniversaire').insert({anniversaire_id:selected.id,created_by:profile.id,message:message.trim()});if(!error){const {data}=await supabase.from('cartes_anniversaire').select('id,message,created_at').eq('anniversaire_id',selected.id).order('created_at',{ascending:false}).limit(10);setHistory((data??[]) as BirthdayCard[])}setBusy(false);setNotice(error?{ok:false,text:error.message}:{ok:true,text:'Message conservé dans l’historique. Aucun envoi automatique.'})}
+ async function saveDate(x:Birthday,value:string){if(!value||!session?.access_token)return;setBusy(true);try{await provisitApi('/api/management/anniversaires',{token:session.access_token,method:'PATCH',body:{id:x.id,date_anniversaire:value}});setNotice({ok:true,text:'Date mise à jour.'});await load()}catch(error){setNotice({ok:false,text:error instanceof Error?error.message:'Mise à jour impossible.'})}finally{setBusy(false)}}
+ async function uploadPhoto(x:Birthday,file?:File){if(!file||!session?.access_token)return;if(!file.type.startsWith('image/')){setNotice({ok:false,text:'Choisis un fichier image.'});return}setBusy(true);try{await provisitUpload('/api/management/anniversaires/photo',file,file.name,{anniversaire_id:x.id},session.access_token);setNotice({ok:true,text:'Photo ajoutée.'});await load()}catch(error){setNotice({ok:false,text:error instanceof Error?error.message:'Import impossible.'})}finally{setBusy(false)}}
+ async function saveMessage(){if(!selected||!profile||!session?.access_token)return;setBusy(true);try{const data=await provisitApi<{history:BirthdayCard[]}>('/api/management/anniversaires',{token:session.access_token,body:{anniversaire_id:selected.id,message:message.trim()}});setHistory(data.history??[]);setNotice({ok:true,text:'Message conservé dans l’historique. Aucun envoi automatique.'})}catch(error){setNotice({ok:false,text:error instanceof Error?error.message:'Enregistrement impossible.'})}finally{setBusy(false)}}
  async function download(){
   if(!selected)return
   try{
