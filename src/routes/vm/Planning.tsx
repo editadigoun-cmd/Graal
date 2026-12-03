@@ -6,7 +6,7 @@ import { PotentielBadge } from '@/components/ui/Badge'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { IconPlus, IconX, IconClock, IconCheckCircle, IconAlert, IconSearch, IconCheck } from '@/components/ui/icons'
 import { usePlanning, targetSemaineDebut } from '@/features/data/usePlanning'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { JOURS, JOURS_DEROGATION_MOYEN, potentielAutorise } from '@/lib/rules'
 import { JOUR_LABEL } from '@/lib/theme'
 import { deadlineSoumission, formatCountdown, nowBenin } from '@/lib/time'
@@ -115,14 +115,20 @@ export default function Planning() {
   }, [])
 
   useEffect(() => {
-    supabase.from('parametres').select('key, value')
-      .in('key', [
-        'visites_minimum_medical_jour', 'visites_minimum_pharmacie_jour', 'seuil_faible_jeudi_pourcentage_max',
-        'nb_max_moyen_lun_mar_mer_jour', 'poids_visite_moyen_reduit_pourcentage', 'max_visites_jour', 'max_gros_jeudi', 'max_gros_vendredi', 'max_faible_jeudi', 'max_faible_vendredi', 'heure_limite_soumission_programme', 'jour_limite_soumission_programme'
-      ])
-      .then(({ data }) => {
-        if (!data) return
-        const val = (k: string) => Number(data.find((p) => p.key === k)?.value)
+    let actif = true
+    async function chargerParametres() {
+      try {
+        const token = localStorage.getItem('provisit_access_token')
+        if (!token) throw new Error('Session Provisit introuvable.')
+        const result = await provisitApi<{ parametres: { key: string; value: unknown }[] }>('/api/vm/planning/config', { token })
+        if (!actif) return
+        const data = result.parametres ?? []
+        const val = (k: string) => {
+          const raw = data.find((p) => p.key === k)?.value
+          if (typeof raw === 'number') return raw
+          if (typeof raw === 'string') return Number(raw.replace(/^"|"$/g, ''))
+          return Number(raw)
+        }
         const valeur = (k: string, fallback: number) => { const n = val(k); return Number.isFinite(n) ? n : fallback }
         setSeuils({
           minMedical: valeur('visites_minimum_medical_jour', SEUILS_DEFAUT.minMedical),
@@ -137,52 +143,37 @@ export default function Planning() {
           maxFaibleVendredi: valeur('max_faible_vendredi', SEUILS_DEFAUT.maxFaibleVendredi)
         })
         const jour = data.find((p) => p.key === 'jour_limite_soumission_programme')?.value
-        if (typeof jour === 'string' && ['LUNDI','MARDI','MERCREDI','JEUDI','VENDREDI','SAMEDI','DIMANCHE'].includes(jour)) setJourLimiteSoumission(jour)
+        const jourTexte = typeof jour === 'string' ? jour.replace(/^"|"$/g, '') : ''
+        if (['LUNDI','MARDI','MERCREDI','JEUDI','VENDREDI','SAMEDI','DIMANCHE'].includes(jourTexte)) setJourLimiteSoumission(jourTexte)
         const heure = data.find((p) => p.key === 'heure_limite_soumission_programme')?.value
-        if (typeof heure === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(heure)) setHeureLimiteSoumission(heure)
-      })
+        const heureTexte = typeof heure === 'string' ? heure.replace(/^"|"$/g, '') : ''
+        if (/^([01]\\d|2[0-3]):[0-5]\\d$/.test(heureTexte)) setHeureLimiteSoumission(heureTexte)
+      } catch (cause) {
+        if (actif) setError(cause instanceof Error ? cause.message : 'Impossible de charger les paramètres du planning.')
+      }
+    }
+    chargerParametres()
+    return () => { actif = false }
   }, [])
 
-  // Charger les objectifs hebdomadaires correspondant à l'équipe réelle du VM.
+  // Les quotas individuels et ceux de l'équipe sont fournis par Cloudflare.
   useEffect(() => {
-    if (!programme?.vm_id) { setObjectifsSpecialites([]); return }
     let actif = true
     async function chargerObjectifs() {
-      const { data: vm, error: vmError } = await supabase
-        .from('profiles').select('equipe_id').eq('id', programme!.vm_id).maybeSingle()
-      if (vmError || !vm?.equipe_id) {
-        if (actif) setObjectifsSpecialites([])
-        return
-      }
-      const { data: individu, error: individuelError } = await supabase
-        .from('vm_quotas_cibles')
-        .select('cible, libelle, quota_hebdomadaire, ordre')
-        .eq('vm_id', programme!.vm_id)
-        .order('ordre')
-      if (!actif) return
-      if (individuelError) {
-        setError(individuelError.message)
+      if (!programme?.vm_id) { setObjectifsSpecialites([]); return }
+      try {
+        const token = localStorage.getItem('provisit_access_token')
+        if (!token) throw new Error('Session Provisit introuvable.')
+        const result = await provisitApi<{ objectifs: { cible: string; libelle: string; quota_hebdomadaire: number; ordre: number }[] }>('/api/vm/planning/config', { token })
+        if (!actif) return
+        setObjectifsSpecialites((result.objectifs ?? []).map((q) => ({
+          cible: q.cible, libelle: q.libelle, quota: q.quota_hebdomadaire, ordre: q.ordre
+        })))
+      } catch (cause) {
+        if (!actif) return
+        setError(cause instanceof Error ? cause.message : 'Impossible de charger les objectifs hebdomadaires.')
         setObjectifsSpecialites([])
-        return
       }
-      const { data: equipe, error: quotaError } = await supabase
-        .from('quotas_cibles')
-        .select('cible, libelle, quota_hebdomadaire, ordre')
-        .eq('equipe_id', vm.equipe_id)
-        .order('ordre')
-      if (!actif) return
-      if (quotaError) {
-        setError(quotaError.message)
-        setObjectifsSpecialites([])
-        return
-      }
-      const objectifs = individu?.length ? individu : (equipe ?? [])
-      setObjectifsSpecialites(objectifs.map((q) => ({
-        cible: q.cible,
-        libelle: q.libelle,
-        quota: q.quota_hebdomadaire,
-        ordre: q.ordre
-      })))
     }
     chargerObjectifs()
     return () => { actif = false }
@@ -198,13 +189,15 @@ export default function Planning() {
 
   useEffect(() => {
     if (!programme?.id) { setJourStatuts({}); return }
-    supabase.from('programme_jours_validation').select('jour, statut, date_limite, soumis_at').eq('programme_id', programme.id)
-      .then(({ data, error }) => {
-        if (error) { setError(error.message); return }
-        const next: Record<string, { statut: string; date_limite: string | null; soumis_at?: string | null }> = {}
-        for (const item of data ?? []) next[item.jour] = { statut: item.statut, date_limite: item.date_limite, soumis_at: item.soumis_at }
-        setJourStatuts(next)
-      })
+    const token = localStorage.getItem('provisit_access_token')
+    if (!token) { setError('Session Provisit introuvable.'); return }
+    provisitApi<{ jours: { jour: string; statut: string; date_limite: string | null; soumis_at?: string | null }[] }>(
+      `/api/vm/planning/config?programme_id=${encodeURIComponent(programme.id)}`, { token }
+    ).then(({ jours }) => {
+      const next: Record<string, { statut: string; date_limite: string | null; soumis_at?: string | null }> = {}
+      for (const item of jours ?? []) next[item.jour] = { statut: item.statut, date_limite: item.date_limite, soumis_at: item.soumis_at }
+      setJourStatuts(next)
+    }).catch((cause) => setError(cause instanceof Error ? cause.message : 'Impossible de charger les validations journalières.'))
   }, [programme?.id])
   const clientIdsUtilises = new Set(lignes.map((l) => l.client_id))
   // Jérôme dispose d'un portefeuille limité : un même client médical ou une même pharmacie peut être reprogrammé sur plusieurs jours de la semaine.
@@ -415,14 +408,20 @@ export default function Planning() {
     setAjoutEnCours(true)
     setError(null)
     const ids = Array.from(selection)
-    const { error } = await supabase.from('programme_lignes').insert(
-      ids.map((clientId, i) => ({
-        programme_id: programme.id, client_id: clientId, jour: jourActif, type_visite: picking, ordre: lignesJour.length + i
-      }))
-    )
-    setAjoutEnCours(false)
-    if (error) setError(error.message)
-    else { setPicking(null); reload() }
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit introuvable.')
+      await provisitApi('/api/vm/planning/lines', {
+        token, method: 'POST',
+        body: { programme_id: programme.id, client_ids: ids, jour: jourActif, type_visite: picking }
+      })
+      setPicking(null)
+      await reload()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Impossible d’ajouter les clients au planning.')
+    } finally {
+      setAjoutEnCours(false)
+    }
   }
 
   async function supprimerLigne(id: string) {
@@ -438,12 +437,20 @@ export default function Planning() {
     if (!programme) return
     setSubmitting(true)
     setResultat(null)
-    const { data, error } = await supabase.rpc('soumettre_jour_programme', { p_programme_id: programme.id, p_jour: jourActif })
-    setSubmitting(false)
-    if (error) { setError(error.message); return }
-    setResultat({ statut: 'SOUMIS', message: `${JOUR_LABEL[jourActif]} soumis avec succès.` })
-    setJourStatuts((current) => ({ ...current, [jourActif]: { ...current[jourActif], statut: 'SOUMIS', soumis_at: new Date().toISOString() } }))
-    reload()
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Provisit introuvable.')
+      const result = await provisitApi<{ data: { statut: string; message: string } }>('/api/vm/planning/submit-day', {
+        token, method: 'POST', body: { programme_id: programme.id, jour: jourActif }
+      })
+      setResultat(result.data)
+      setJourStatuts((current) => ({ ...current, [jourActif]: { ...current[jourActif], statut: 'SOUMIS', soumis_at: new Date().toISOString() } }))
+      await reload()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Impossible de soumettre cette journée.')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   async function soumettre() {
