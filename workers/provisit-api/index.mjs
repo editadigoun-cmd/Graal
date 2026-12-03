@@ -900,6 +900,62 @@ async function vmToday(request, env, origin, date) {
   return json({ date, jour: weekday, semaine_debut: weekStart, total: lignes.length, lignes }, 200, origin);
 }
 
+
+async function vmUnreadNotifications(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  const row = await env.PROVISIT_DB.prepare(
+    "SELECT COUNT(*) AS count FROM notifications WHERE profile_id = ? AND lue = 0"
+  ).bind(session.id).first();
+  return json({ count: Number(row?.count || 0) }, 200, origin);
+}
+
+async function vmEligibleClients(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return auth.error;
+  const week = new URL(request.url).searchParams.get("week");
+  if (!validIsoDate(week)) return json({ error: "invalid_week" }, 400, origin);
+  const profile = auth.session;
+  const [portfolio, derogation, programme] = await Promise.all([
+    env.PROVISIT_DB.prepare("SELECT client_id FROM portefeuille WHERE vm_id = ?").bind(profile.id).all(),
+    env.PROVISIT_DB.prepare(
+      "SELECT lever_zone FROM derogations_planning WHERE semaine_debut = ? AND actif = 1 AND (vm_id = ? OR (vm_id IS NULL AND equipe_id = ?)) ORDER BY CASE WHEN vm_id = ? THEN 0 ELSE 1 END LIMIT 1"
+    ).bind(week, profile.id, profile.equipe_id || "", profile.id).first(),
+    env.PROVISIT_DB.prepare(
+      "SELECT mode_pharmacie_uniquement FROM programmes_hebdomadaires WHERE vm_id = ? AND semaine_debut = ? LIMIT 1"
+    ).bind(profile.id, week).first()
+  ]);
+  const portfolioIds = (portfolio.results || []).map(row => row.client_id);
+  const idSet = new Set(portfolioIds);
+  const zoneLibre = Boolean(derogation?.lever_zone);
+  const pharmacyOnly = Boolean(programme?.mode_pharmacie_uniquement);
+  const specialTeams = [
+    "d8e7f5d2-0d77-4c0b-8a01-000000000002",
+    "1674d861-cd10-428e-a430-cfb6790faf62",
+    "2aed270e-2542-4efc-a069-08644a23a74c"
+  ];
+  const allSectors = specialTeams.includes(profile.equipe_id) ||
+    profile.id === "e86efe52-ed01-4d04-8eec-e539fd1e4b30" ||
+    profile.id === "96388406-e88e-4146-a372-1df07481c8e4";
+  const clauses = ["actif = 1"];
+  const params = [];
+  if (!zoneLibre || pharmacyOnly) {
+    if (!portfolioIds.length) return json({ data: [], portefeuille_ids: [] }, 200, origin);
+    clauses.push("id IN (" + portfolioIds.map(() => "?").join(",") + ")");
+    params.push(...portfolioIds);
+  }
+  if (pharmacyOnly) clauses.push("specialite = 'PHARMACIE'");
+  else if (!allSectors && !zoneLibre && profile.secteur) {
+    clauses.push("secteur = ?");
+    params.push(profile.secteur);
+  }
+  const rows = await env.PROVISIT_DB.prepare(
+    "SELECT id, nom, centre, specialite, potentiel, secteur, actif, frequence_visite_mensuelle FROM clients WHERE " + clauses.join(" AND ") + " ORDER BY nom"
+  ).bind(...params).all();
+  const data = (rows.results || []).filter(row => row.potentiel !== "G+" || idSet.has(row.id));
+  return json({ data, portefeuille_ids: portfolioIds }, 200, origin);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
