@@ -2126,6 +2126,7 @@ export default {
     if (url.pathname === "/api/profile/avatar" && request.method === "POST") return uploadOwnAvatar(request, env, origin || "");
     if (url.pathname === "/api/management/team-members" && ["GET","POST","PATCH"].includes(request.method)) return managementTeamMembers(request, env, origin || "");
     if (url.pathname === "/api/management/absences" && ["GET","POST","PATCH"].includes(request.method)) return managementAbsences(request, env, origin || "");
+    if (url.pathname === "/api/management/daily-reports" && request.method === "GET") return managementDailyReports(request, env, origin || "");
     if (url.pathname === "/api/management/anniversaires" && ["GET","POST","PATCH"].includes(request.method)) return managementAnniversaires(request, env, origin || "");
     if (url.pathname === "/api/vm/reporting" && ["GET","POST"].includes(request.method)) return vmWeeklyReporting(request, env, origin || "");
     if (url.pathname === "/api/management/reporting" && ["GET","PATCH"].includes(request.method)) return managementWeeklyReporting(request, env, origin || "");
@@ -2446,6 +2447,30 @@ async function managementWeeklyReporting(request,env,origin){
   if(admin)await db.prepare("UPDATE reporting_hebdomadaire SET appreciation_admin=?,recommandations_admin=?,visa_admin_id=?,visa_admin_at=?,updated_at=? WHERE id=?").bind(appreciation,recommandations,session.id,new Date().toISOString(),new Date().toISOString(),id).run();
   else await db.prepare("UPDATE reporting_hebdomadaire SET appreciation_superviseur=?,recommandations_superviseur=?,visa_superviseur_id=?,visa_horodatage=?,updated_at=? WHERE id=?").bind(appreciation,recommandations,session.id,new Date().toISOString(),new Date().toISOString(),id).run();
   return json({ok:true},200,origin);
+}
+
+
+async function managementDailyReports(request,env,origin){
+ const session=await authenticatedSession(request,env);
+ if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+ const admin=session.role==="admin",supervisor=["superviseur","superviseur_obs"].includes(session.role);
+ if(!admin&&!supervisor)return json({error:"role_not_allowed"},403,origin);
+ const day=new URL(request.url).searchParams.get("date");
+ if(!validIsoDate(day))return json({error:"invalid_date"},400,origin);
+ const db=env.PROVISIT_DB;
+ const teams=admin?await db.prepare("SELECT id,nom FROM equipes ORDER BY nom").all():await db.prepare("SELECT e.id,e.nom FROM superviseur_equipes se JOIN equipes e ON e.id=se.equipe_id WHERE se.superviseur_id=? ORDER BY e.nom").bind(session.id).all();
+ const ids=(teams.results||[]).map(x=>x.id);
+ const rows=admin
+  ?await db.prepare("SELECT r.* FROM rapports_journaliers_vm r JOIN profiles p ON p.id=r.vm_id WHERE r.jour=? ORDER BY r.created_at DESC").bind(day).all()
+  :ids.length
+   ?await db.prepare("SELECT r.* FROM rapports_journaliers_vm r JOIN profiles p ON p.id=r.vm_id WHERE r.jour=? AND p.equipe_id IN ("+ids.map(()=>"?").join(",")+") ORDER BY r.created_at DESC").bind(day,...ids).all()
+   :{results:[]};
+ const people=admin
+  ?await db.prepare("SELECT id,full_name,equipe_id FROM profiles WHERE role='vm' AND actif=1 ORDER BY full_name").all()
+  :ids.length
+   ?await db.prepare("SELECT id,full_name,equipe_id FROM profiles WHERE role='vm' AND actif=1 AND equipe_id IN ("+ids.map(()=>"?").join(",")+") ORDER BY full_name").bind(...ids).all()
+   :{results:[]};
+ return json({rapports:rows.results||[],vms:people.results||[],equipes:teams.results||[]},200,origin);
 }
 
 async function managementAnniversaires(request, env, origin) {
