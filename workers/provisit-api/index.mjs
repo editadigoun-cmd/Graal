@@ -2087,6 +2087,7 @@ async function vmEligibleClients(request, env, origin) {
 }
 
 export default {
+  async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
     const url = new URL(request.url);
     const origin = allowedOrigin(request, env);
@@ -2125,6 +2126,9 @@ export default {
     if (url.pathname === "/api/profile/avatar" && request.method === "POST") return uploadOwnAvatar(request, env, origin || "");
     if (url.pathname === "/api/management/team-members" && ["GET","POST","PATCH"].includes(request.method)) return managementTeamMembers(request, env, origin || "");
     if (url.pathname === "/api/management/absences" && ["GET","POST","PATCH"].includes(request.method)) return managementAbsences(request, env, origin || "");
+    if (url.pathname === "/api/management/anniversaires" && ["GET","POST","PATCH"].includes(request.method)) return managementAnniversaires(request, env, origin || "");
+    if (url.pathname === "/api/management/anniversaires/photo" && request.method === "POST") return uploadBirthdayPhoto(request, env, origin || "");
+    if (url.pathname.startsWith("/api/public/birthday-photo/") && request.method === "GET") return publicBirthdayPhoto(request, env);
     if (url.pathname === "/api/tournees" && ["GET","POST"].includes(request.method)) return tourneesApi(request, env, origin || "");
     if (url.pathname === "/api/profile/summary" && request.method === "GET") return profileSummary(request, env, origin || "");
     if (url.pathname === "/api/profile" && request.method === "PATCH") return updateOwnProfile(request, env, origin || "");
@@ -2348,6 +2352,101 @@ async function tourneesApi(request, env, origin) {
   } catch(error) {
     console.error("TOURNEES_API_ERROR",error);
     return json({error:"tournees_operation_failed",message:error?.message||"Opération impossible."},500,origin);
+  }
+}
+
+
+async function managementAnniversaires(request, env, origin) {
+  const session=await authenticatedSession(request,env);
+  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+  const isAdmin=session.role==="admin",isSupervisor=["superviseur","superviseur_obs"].includes(session.role);
+  if(!isAdmin&&!isSupervisor)return json({error:"role_not_allowed"},403,origin);
+  const db=env.PROVISIT_DB;
+  const teamRows=isSupervisor?await db.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all():{results:[]};
+  const teams=(teamRows.results||[]).map(x=>x.equipe_id);
+  const scope=isAdmin?"":teams.length?" AND (a.profile_id IN (SELECT id FROM profiles WHERE equipe_id IN ("+teams.map(()=>"?").join(",")+") AND role='vm'))":" AND 1=0";
+  const scopeArgs=isAdmin?[]:teams;
+  if(request.method==="GET"){
+    const rows=await db.prepare("SELECT a.id,a.profile_id,a.nom,a.date_anniversaire,a.annee_connue,a.photo_url,a.created_at,a.updated_at,p.full_name,p.avatar_url FROM anniversaires_collaborateurs a LEFT JOIN profiles p ON p.id=a.profile_id WHERE 1=1"+scope+" ORDER BY substr(a.date_anniversaire,6,5),a.nom").bind(...scopeArgs).all();
+    const selectedId=new URL(request.url).searchParams.get("anniversaire_id");
+    let history=[];
+    if(selectedId){
+      const allowed=await db.prepare("SELECT a.id FROM anniversaires_collaborateurs a WHERE a.id=?"+scope).bind(selectedId,...scopeArgs).first();
+      if(!allowed)return json({error:"birthday_not_found"},404,origin);
+      history=(await db.prepare("SELECT id,message,created_at FROM cartes_anniversaire WHERE anniversaire_id=? ORDER BY created_at DESC LIMIT 10").bind(selectedId).all()).results||[];
+    }
+    return json({items:rows.results||[],history},200,origin);
+  }
+  if(request.method==="PATCH"){
+    if(!isAdmin)return json({error:"admin_required"},403,origin);
+    const body=await requestJson(request),id=String(body?.id||""),date=String(body?.date_anniversaire||"");
+    if(!/^[0-9a-f-]{36}$/i.test(id)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date+"T00:00:00Z"))||new Date(date+"T00:00:00Z").toISOString().slice(0,10)!==date)return json({error:"invalid_birthday_date"},400,origin);
+    const row=await db.prepare("SELECT profile_id FROM anniversaires_collaborateurs WHERE id=?").bind(id).first();
+    if(!row)return json({error:"birthday_not_found"},404,origin);
+    const now=new Date().toISOString(),known=!date.startsWith("1900-")?1:0;
+    const stmts=[db.prepare("UPDATE anniversaires_collaborateurs SET date_anniversaire=?,annee_connue=?,updated_at=? WHERE id=?").bind(date,known,now,id)];
+    if(row.profile_id)stmts.push(db.prepare("UPDATE profiles SET date_anniversaire=?,updated_at=? WHERE id=?").bind(date,now,row.profile_id));
+    await db.batch(stmts);return json({ok:true},200,origin);
+  }
+  if(request.method==="POST"){
+    const body=await requestJson(request),id=String(body?.anniversaire_id||""),message=String(body?.message||"").trim();
+    if(!/^[0-9a-f-]{36}$/i.test(id)||!message||message.length>3000)return json({error:"invalid_birthday_message"},400,origin);
+    const allowed=await db.prepare("SELECT a.id FROM anniversaires_collaborateurs a WHERE a.id=?"+scope).bind(id,...scopeArgs).first();
+    if(!allowed)return json({error:"birthday_not_found"},404,origin);
+    const cardId=crypto.randomUUID();await db.prepare("INSERT INTO cartes_anniversaire(id,anniversaire_id,created_by,message,created_at) VALUES(?,?,?,?,?)").bind(cardId,id,session.id,message,new Date().toISOString()).run();
+    const history=(await db.prepare("SELECT id,message,created_at FROM cartes_anniversaire WHERE anniversaire_id=? ORDER BY created_at DESC LIMIT 10").bind(id).all()).results||[];
+    return json({ok:true,history},201,origin);
+  }
+  return json({error:"method_not_allowed"},405,origin);
+}
+
+async function uploadBirthdayPhoto(request,env,origin){
+  const session=await authenticatedSession(request,env);
+  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+  if(session.role!=="admin")return json({error:"admin_required"},403,origin);
+  if(!env.PROVISIT_FILES)return json({error:"file_storage_unavailable"},503,origin);
+  const form=await request.formData(),id=String(form.get("anniversaire_id")||""),file=form.get("file");
+  if(!/^[0-9a-f-]{36}$/i.test(id)||!file||typeof file.arrayBuffer!=="function"||file.size<1||file.size>8*1024*1024||!["image/jpeg","image/png","image/webp"].includes(file.type))return json({error:"invalid_birthday_photo"},400,origin);
+  const row=await env.PROVISIT_DB.prepare("SELECT photo_url FROM anniversaires_collaborateurs WHERE id=?").bind(id).first();
+  if(!row)return json({error:"birthday_not_found"},404,origin);
+  const ext={"image/jpeg":"jpg","image/png":"png","image/webp":"webp"}[file.type],key="birthdays/"+id+"/"+crypto.randomUUID()+"."+ext;
+  await env.PROVISIT_FILES.put(key,file.stream(),{httpMetadata:{contentType:file.type,cacheControl:"public, max-age=86400"}});
+  await env.PROVISIT_DB.prepare("UPDATE anniversaires_collaborateurs SET photo_url=?,updated_at=? WHERE id=?").bind(key,new Date().toISOString(),id).run();
+  if(typeof row.photo_url==="string"&&row.photo_url.startsWith("birthdays/"+id+"/")){try{await env.PROVISIT_FILES.delete(row.photo_url)}catch{}}
+  return json({ok:true,photo_url:"https://provisit-api.ccds22431.workers.dev/api/public/birthday-photo/"+id},200,origin);
+}
+
+async function publicBirthdayPhoto(request,env){
+  if(!env.PROVISIT_FILES)return new Response("Not found",{status:404});
+  const id=new URL(request.url).pathname.split("/").pop()||"";
+  if(!/^[0-9a-f-]{36}$/i.test(id))return new Response("Not found",{status:404});
+  const row=await env.PROVISIT_DB.prepare("SELECT photo_url FROM anniversaires_collaborateurs WHERE id=?").bind(id).first();
+  const key=row?.photo_url;
+  if(typeof key!=="string"||!key.startsWith("birthdays/"+id+"/"))return new Response("Not found",{status:404});
+  const object=await env.PROVISIT_FILES.get(key);if(!object)return new Response("Not found",{status:404});
+  const headers=new Headers();object.writeHttpMetadata(headers);headers.set("Cache-Control","public, max-age=3600");headers.set("X-Content-Type-Options","nosniff");
+  return new Response(object.body,{headers});
+}
+
+async function notifyUpcomingBirthdays(env){
+  const db=env.PROVISIT_DB, now=new Date();
+  const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(now);
+  const val=k=>parts.find(p=>p.type===k)?.value||"";
+  const today=new Date(Date.UTC(Number(val("year")),Number(val("month"))-1,Number(val("day"))));
+  const target=new Date(today);target.setUTCDate(target.getUTCDate()+2);
+  const mmdd=target.toISOString().slice(5,10),year=Number(val("year")),todayIso=today.toISOString().slice(0,10);
+  const rows=(await db.prepare("SELECT id,profile_id,nom,date_anniversaire FROM anniversaires_collaborateurs WHERE substr(date_anniversaire,6,5)=?").bind(mmdd).all()).results||[];
+  for(const b of rows){
+    const recipients=new Set((await db.prepare("SELECT id FROM profiles WHERE role='admin' AND actif=1").all()).results.map(x=>x.id));
+    if(b.profile_id){
+      const sup=(await db.prepare("SELECT se.superviseur_id AS id FROM profiles vm JOIN superviseur_equipes se ON se.equipe_id=vm.equipe_id JOIN profiles s ON s.id=se.superviseur_id AND s.actif=1 WHERE vm.id=? AND vm.role='vm'").bind(b.profile_id).all()).results||[];
+      for(const s of sup)recipients.add(s.id);
+    }
+    const metadata=JSON.stringify({anniversaire_id:b.id,membre_id:b.profile_id,annee:year,date_anniversaire:b.date_anniversaire,photo_url:b.photo_url||null});
+    for(const recipient of recipients){
+      const exists=await db.prepare("SELECT id FROM notifications WHERE profile_id=? AND type='ANNIVERSAIRE_J2' AND json_extract(metadata,'$.anniversaire_id')=? AND json_extract(metadata,'$.annee')=? LIMIT 1").bind(recipient,b.id,year).first();
+      if(!exists)await db.prepare("INSERT INTO notifications(id,profile_id,type,titre,corps,lue,metadata,created_at) VALUES(?,?,'ANNIVERSAIRE_J2','Anniversaire dans 48 heures 🎂',?,0,?,?)").bind(crypto.randomUUID(),recipient,b.nom+" fêtera son anniversaire le "+target.toISOString().slice(8,10)+"/"+mmdd.slice(0,2)+"/"+year+". Préparez sa carte GRAAL.",metadata,now.toISOString()).run();
+    }
   }
 }
 
