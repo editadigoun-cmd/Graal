@@ -7,6 +7,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatCard } from '@/components/ui/StatCard'
 import { IconPlus, IconUsers, IconSearch, IconLock, IconCheckCircle, IconCheck, IconX, IconDownload } from '@/components/ui/icons'
 import { provisitApi } from '@/lib/provisitApi'
+import { supabase } from '@/lib/supabase' // Écritures restantes en migration
 import ImportPortefeuilleAssistant from '@/routes/management/ImportPortefeuille'
 import type { Database } from '@/types/database'
 
