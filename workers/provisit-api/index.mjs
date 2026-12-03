@@ -824,6 +824,13 @@ async function syncVmClosure(request, env, origin) {
   weekEndDate.setUTCDate(weekEndDate.getUTCDate() + 4);
   const weekEnd = weekEndDate.toISOString().slice(0, 10);
 
+  for (const key of paths) {
+    const object = await env.PROVISIT_FILES.head(key);
+    if (!object || object.customMetadata?.vm_id !== auth.session.id || object.customMetadata?.jour !== jour) {
+      return json({ error: "closure_photo_not_found_or_not_owned" }, 400, origin);
+    }
+  }
+
   const existingClosure = await env.PROVISIT_DB.prepare(
     "SELECT statut FROM clotures_journalieres WHERE vm_id = ? AND jour = ? LIMIT 1"
   ).bind(auth.session.id, jour).first();
