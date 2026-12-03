@@ -61,7 +61,7 @@ export default function VadPlan() {
     let active=true
     async function init(){
       try{
-        const data=await provisitApi<{vms:Vm[]}>('/api/supervisor/vad?jour='+jour,{token:authSession.access_token})
+        const data=await provisitApi<{vms:Vm[]}>('/api/supervisor/vad?jour='+jour,{token:authSession!.access_token})
         if(!active)return
         const visible=(data.vms??[]).filter(v=>(profile.role==='admin'||!!v.equipe_id)&&(profile.id!=='847d0024-7def-45d1-a669-d7276502ca32'||SUD_VM_IDS.has(v.id)))
         setVms(visible)
@@ -134,7 +134,7 @@ export default function VadPlan() {
     setSaving(true);setNotice('')
     const pos=await getPosition()
     try{
-      await provisitApi('/api/supervisor/vad',{token:authSession.access_token,body:{
+      await provisitApi('/api/supervisor/vad',{token:authSession!.access_token,body:{
         action:'start',vm_id:vmId,jour,mode,start_latitude:pos?.latitude??null,start_longitude:pos?.longitude??null
       }})
       setNotice(pos?'VAD démarré. Position GPS enregistrée.':'VAD démarré. Position GPS indisponible sur cet appareil.')
@@ -154,7 +154,7 @@ export default function VadPlan() {
       await provisitApi('/api/supervisor/vad',{token:authSession.access_token,body:{
         action:'finish',id:session.id,vm_id:vmId,jour,
         medecins_vus_ids:mode==='COTONOU'?selection:[],
-        observations,compte_rendu,...evaluation,
+        observations,compte_rendu:compteRendu,...evaluation,
         end_latitude:pos?.latitude??null,end_longitude:pos?.longitude??null
       }})
       setNotice('VAD clôturé et compte rendu enregistré.')
