@@ -1410,6 +1410,20 @@ async function vmDashboard(request, env, origin) {
   }, 200, origin);
 }
 
+async function updateManagementClient(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  if (session.role !== "admin") return json({ error: "role_not_allowed" }, 403, origin);
+  const body = await requestJson(request);
+  const id = typeof body?.id === "string" ? body.id : "";
+  if (!id || typeof body?.actif !== "boolean") return json({ error: "invalid_client_update" }, 400, origin);
+  const result = await env.PROVISIT_DB.prepare(
+    "UPDATE clients SET actif = ? WHERE id = ?"
+  ).bind(body.actif ? 1 : 0, id).run();
+  if (!result.meta?.changes) return json({ error: "client_not_found" }, 404, origin);
+  return json({ ok: true }, 200, origin);
+}
+
 async function managementClients(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
@@ -1542,6 +1556,7 @@ export default {
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
     if (url.pathname === "/api/management/portfolio" && request.method === "GET") return managementPortfolio(request, env, origin || "");
     if (url.pathname === "/api/management/clients" && request.method === "GET") return managementClients(request, env, origin || "");
+    if (url.pathname === "/api/management/clients" && request.method === "PATCH") return updateManagementClient(request, env, origin || "");
     if (url.pathname === "/api/vm/planning/eligible-clients" && request.method === "GET") return vmEligibleClients(request, env, origin || "");
     if (url.pathname === "/api/vm/products" && request.method === "GET") return vmProducts(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
