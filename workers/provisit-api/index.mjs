@@ -3397,6 +3397,120 @@ async function managementSalesDashboard(request,env,origin){
  return json({error:"unknown_sales_action"},400,origin);
 }
 
+
+async function messagingApi(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ const db=env.PROVISIT_DB,url=new URL(request.url);
+ const canAccess=async id=>s.role==="admin"||!!(await db.prepare("SELECT 1 AS ok FROM conversation_participants WHERE conversation_id=? AND profile_id=?").bind(id,s.id).first());
+ if(request.method==="GET"){
+  const conversationId=url.searchParams.get("conversation_id")||"";
+  if(!conversationId){
+   if(["admin","superviseur"].includes(s.role)){
+    let forum=await db.prepare("SELECT id FROM conversations WHERE type='FORUM_MANAGER' LIMIT 1").first();
+    if(!forum){const id=crypto.randomUUID(),now=new Date().toISOString();await db.prepare("INSERT INTO conversations(id,nom,type,created_by,created_at) VALUES(?,?,'FORUM_MANAGER',?,?)").bind(id,"Superviseurs & Administration",s.id,now).run();forum={id};}
+    await db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,profile_id,joined_at) SELECT ?,id,? FROM profiles WHERE role IN ('admin','superviseur') AND actif=1").bind(forum.id,new Date().toISOString()).run();
+   }
+   const parts=await db.prepare("SELECT conversation_id FROM conversation_participants WHERE profile_id=?").bind(s.id).all();
+   const ids=(parts.results||[]).map(x=>x.conversation_id);if(!ids.length)return json({conversations:[]},200,origin);
+   const marks=ids.map(()=>"?").join(",");
+   const [convs,participants,messages,read]=await Promise.all([
+    db.prepare("SELECT * FROM conversations WHERE id IN ("+marks+")").bind(...ids).all(),
+    db.prepare("SELECT cp.conversation_id,cp.profile_id,p.full_name,p.avatar_url FROM conversation_participants cp LEFT JOIN profiles p ON p.id=cp.profile_id WHERE cp.conversation_id IN ("+marks+")").bind(...ids).all(),
+    db.prepare("SELECT * FROM messages WHERE conversation_id IN ("+marks+") ORDER BY created_at DESC").bind(...ids).all(),
+    db.prepare("SELECT message_id FROM message_lectures WHERE profile_id=?").bind(s.id).all()
+   ]);
+   const readSet=new Set((read.results||[]).map(x=>x.message_id));
+   const result=(convs.results||[]).map(conv=>{
+    const ps=(participants.results||[]).filter(p=>p.conversation_id===conv.id);
+    const ms=(messages.results||[]).filter(m=>m.conversation_id===conv.id).slice(0,50);
+    const last=ms[0]||null;
+    const names=Object.fromEntries(ps.map(p=>[p.profile_id,p.full_name||"Utilisateur"]));
+    const unread=ms.filter(m=>m.sender_id!==s.id&&!readSet.has(m.id)).length;
+    const preview=!last?null:last.type==="image"?"📷 Photo":last.type==="audio"?"🎤 Message vocal":last.type==="fichier"?"📎 "+(last.contenu||"Fichier"):last.contenu||"";
+    const lastText=last&&conv.type!=="DIRECT"?(last.sender_id===s.id?"Vous":names[last.sender_id]||"Quelqu'un")+" : "+preview:preview;
+    const others=ps.filter(p=>p.profile_id!==s.id);
+    return {...conv,autreNom:conv.type==="FORUM_MANAGER"?"Superviseurs & Administration":(conv.nom||others.map(p=>p.full_name).filter(Boolean).join(", ")||"Conversation"),dernierMessage:lastText,dernierAt:last?.created_at||conv.created_at,nonLus:unread,noms:names,conversation_participants:ps};
+   });
+   return json({conversations:result},200,origin);
+  }
+  if(!await canAccess(conversationId))return json({error:"conversation_not_found"},404,origin);
+  const [conv,participants,messages,calls]=await Promise.all([
+   db.prepare("SELECT * FROM conversations WHERE id=?").bind(conversationId).first(),
+   db.prepare("SELECT cp.profile_id,p.full_name,p.avatar_url FROM conversation_participants cp LEFT JOIN profiles p ON p.id=cp.profile_id WHERE cp.conversation_id=?").bind(conversationId).all(),
+   db.prepare("SELECT * FROM messages WHERE conversation_id=? ORDER BY created_at ASC LIMIT 1000").bind(conversationId).all(),
+   db.prepare("SELECT * FROM appels_programmes WHERE conversation_id=? ORDER BY date_heure").bind(conversationId).all()
+  ]);
+  if(!conv)return json({error:"conversation_not_found"},404,origin);
+  const callIds=(calls.results||[]).map(x=>x.id);let recordings=[];
+  if(callIds.length){const marks=callIds.map(()=>"?").join(",");recordings=(await db.prepare("SELECT * FROM appel_enregistrements WHERE appel_id IN ("+marks+") ORDER BY created_at").bind(...callIds).all()).results||[];}
+  const ids=(messages.results||[]).filter(m=>m.sender_id!==s.id).map(m=>m.id);
+  if(ids.length){const marks=ids.map(()=>"?").join(",");await db.batch(ids.map(id=>db.prepare("INSERT OR IGNORE INTO message_lectures(message_id,profile_id,lu_at) VALUES(?,?,?)").bind(id,s.id,new Date().toISOString())));}
+  return json({conversation:conv,participants:participants.results||[],messages:messages.results||[],calls:calls.results||[],recordings},200,origin);
+ }
+ const b=await requestJson(request),action=String(b?.action||""),now=new Date().toISOString();
+ if(action==="send_message"){
+  const id=String(b.conversation_id||""),content=typeof b.contenu==="string"?b.contenu.slice(0,12000):"",type=String(b.type||"text"),file=typeof b.piece_jointe_path==="string"?b.piece_jointe_path:null;
+  if(!id||!await canAccess(id)||!["text","image","audio","fichier"].includes(type)||(!content&&!file))return json({error:"invalid_message"},400,origin);
+  const mid=crypto.randomUUID();await db.prepare("INSERT INTO messages(id,conversation_id,sender_id,contenu,type,piece_jointe_path,created_at) VALUES(?,?,?,?,?,?,?)").bind(mid,id,s.id,content||null,type,file,now).run();
+  return json({id:mid,created_at:now},201,origin);
+ }
+ if(action==="mark_read"){
+  const ids=Array.isArray(b.message_ids)?[...new Set(b.message_ids.filter(x=>typeof x==="string"))].slice(0,500):[];
+  if(ids.length){const marks=ids.map(()=>"?").join(",");const rows=await db.prepare("SELECT DISTINCT conversation_id FROM messages WHERE id IN ("+marks+")").bind(...ids).all();for(const row of rows.results||[])if(!await canAccess(row.conversation_id))return json({error:"message_forbidden"},403,origin);await db.batch(ids.map(id=>db.prepare("INSERT OR IGNORE INTO message_lectures(message_id,profile_id,lu_at) VALUES(?,?,?)").bind(id,s.id,now)));}
+  return json({ok:true},200,origin);
+ }
+ if(action==="schedule_call"){
+  const id=String(b.conversation_id||""),title=String(b.titre||"").trim(),date=String(b.date_heure||"");
+  if(!id||!await canAccess(id)||!title||title.length>160||!date||!Number.isFinite(Date.parse(date)))return json({error:"invalid_call"},400,origin);
+  const callId=crypto.randomUUID();await db.prepare("INSERT INTO appels_programmes(id,conversation_id,titre,motif,programme_par,date_heure,statut,daily_room_name,daily_room_url,rappel_1h_envoye,rappel_30min_envoye,rappel_5min_envoye,created_at,recording_actif) VALUES(?,?,?,?,?,?,'PROGRAMME',NULL,NULL,0,0,0,?,NULL)").bind(callId,id,title,String(b.motif||"").slice(0,2000)||null,s.id,date,now).run();
+  return json({id:callId},201,origin);
+ }
+ if(action==="join_call"){
+  const callId=String(b.appel_id||"");const call=await db.prepare("SELECT a.* FROM appels_programmes a JOIN conversation_participants p ON p.conversation_id=a.conversation_id WHERE a.id=? AND p.profile_id=?").bind(callId,s.id).first();
+  if(!call)return json({error:"call_not_found"},404,origin);
+  if(call.statut==="ANNULE"||call.statut==="TERMINE")return json({error:"call_unavailable"},409,origin);
+  if(call.daily_room_url)return json({url:call.daily_room_url,recording_actif:call.recording_actif},200,origin);
+  const apiKey=env.DAILY_API_KEY,domain=env.DAILY_DOMAIN;if(!apiKey)return json({error:"video_provider_not_configured"},503,origin);
+  const roomName="appel-"+callId,exp=Math.floor(Date.now()/1000)+21600;
+  const create=async recording=>fetch("https://api.daily.co/v1/rooms",{method:"POST",headers:{Authorization:"Bearer "+apiKey,"Content-Type":"application/json"},body:JSON.stringify({name:roomName,properties:recording?{enable_recording:"cloud",exp,enable_chat:true}:{exp,enable_chat:true}})});
+  let res=await create(true),recording=true;
+  if(!res.ok){const body=await res.text();if(res.status===400&&body.includes("enable_recording")){recording=false;res=await create(false);}if(!res.ok)return json({error:"daily_room_creation_failed"},502,origin);}
+  const room=await res.json(),roomUrl=room.url||("https://"+domain+"/"+room.name);
+  await db.prepare("UPDATE appels_programmes SET daily_room_name=?,daily_room_url=?,statut='EN_COURS',recording_actif=? WHERE id=?").bind(room.name,roomUrl,recording?1:0,callId).run();
+  return json({url:roomUrl,recording_actif:recording},200,origin);
+ }
+ if(action==="end_call"){
+  const id=String(b.appel_id||"");const call=await db.prepare("SELECT a.id FROM appels_programmes a JOIN conversation_participants p ON p.conversation_id=a.conversation_id WHERE a.id=? AND p.profile_id=?").bind(id,s.id).first();
+  if(!call)return json({error:"call_not_found"},404,origin);
+  await db.prepare("UPDATE appels_programmes SET statut='TERMINE' WHERE id=?").bind(id).run();return json({ok:true},200,origin);
+ }
+ return json({error:"unknown_messaging_action"},400,origin);
+}
+
+async function messagingFiles(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(!env.PROVISIT_FILES)return json({error:"file_storage_unavailable"},503,origin);
+ const url=new URL(request.url);
+ if(request.method==="POST"){
+  const form=await request.formData(),conversationId=String(form.get("conversation_id")||""),file=form.get("file");
+  const member=s.role==="admin"||!!(await env.PROVISIT_DB.prepare("SELECT 1 ok FROM conversation_participants WHERE conversation_id=? AND profile_id=?").bind(conversationId,s.id).first());
+  if(!member||!file||typeof file.arrayBuffer!=="function"||file.size<1||file.size>20*1024*1024)return json({error:"invalid_message_file"},400,origin);
+  const key="messaging/"+conversationId+"/"+crypto.randomUUID(),type=String(file.type||"application/octet-stream");
+  await env.PROVISIT_FILES.put(key,file.stream(),{httpMetadata:{contentType:type},customMetadata:{conversation_id:conversationId,owner_id:s.id,name:String(file.name||"fichier").slice(0,180)}});
+  return json({path:key,name:String(file.name||"Fichier"),content_type:type},201,origin);
+ }
+ if(request.method==="GET"){
+  const key=url.searchParams.get("path")||"",match=key.match(/^messaging\/([^/]+)\//);
+  if(!match)return new Response("Not found",{status:404});
+  const member=s.role==="admin"||!!(await env.PROVISIT_DB.prepare("SELECT 1 ok FROM conversation_participants WHERE conversation_id=? AND profile_id=?").bind(match[1],s.id).first());
+  if(!member)return new Response("Not found",{status:404});
+  const object=await env.PROVISIT_FILES.get(key);if(!object)return new Response("Not found",{status:404});
+  const headers=new Headers();object.writeHttpMetadata(headers);headers.set("cache-control","private, max-age=300");if(origin)headers.set("access-control-allow-origin",origin);headers.set("vary","Origin");
+  return new Response(object.body,{headers});
+ }
+ return json({error:"method_not_allowed"},405,origin);
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3471,6 +3585,8 @@ export default {
     if (url.pathname === "/api/management/products" && ["GET","POST"].includes(request.method)) return managementProducts(request, env, origin || "");
     if (url.pathname === "/api/management/zones" && ["GET","POST"].includes(request.method)) return managementZones(request, env, origin || "");
     if (url.pathname === "/api/management/settings" && ["GET","POST"].includes(request.method)) return managementSettings(request, env, origin || "");
+    if (url.pathname === "/api/messaging" && ["GET","POST"].includes(request.method)) return messagingApi(request,env,origin || "");
+    if (url.pathname === "/api/messaging/files" && ["GET","POST"].includes(request.method)) return messagingFiles(request,env,origin || "");
     if (url.pathname === "/api/management/animation" && ["GET","POST"].includes(request.method)) return managementAnimation(request,env,origin || "");
     if (url.pathname === "/api/management/forums" && ["GET","POST","PATCH","DELETE"].includes(request.method)) return managementForums(request,env,origin || "");
     if (url.pathname === "/api/management/weekly-activity-reports" && ["GET","POST"].includes(request.method)) return managementWeeklyActivityReports(request,env,origin || "");
