@@ -3275,6 +3275,62 @@ async function managementPortfolioImport(request,env,origin){
  return json({created,errors},200,origin);
 }
 
+
+async function managementSupervisorEvaluations(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(s.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+ const db=env.PROVISIT_DB,url=new URL(request.url),month=url.searchParams.get("month")||new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo",year:"numeric",month:"2-digit"}).format(new Date())+"-01";
+ if(!/^\d{4}-\d{2}-01$/.test(month))return json({error:"invalid_month"},400,origin);
+ const start=month,endDate=new Date(month+"T00:00:00Z");endDate.setUTCMonth(endDate.getUTCMonth()+1);const end=endDate.toISOString().slice(0,10);
+ const weeks=new Set();for(let d=new Date(start+"T00:00:00Z");d<new Date(end+"T00:00:00Z");d.setUTCDate(d.getUTCDate()+1)){const x=new Date(d);x.setUTCDate(x.getUTCDate()-((x.getUTCDay()+6)%7));weeks.add(x.toISOString().slice(0,10));}
+ const [supers,vms,teamLinks,quotas,duos,quality,prospection,evaluations,sessions,weights]=await Promise.all([
+  db.prepare("SELECT id,full_name FROM profiles WHERE role='superviseur' AND actif=1 ORDER BY full_name").all(),
+  db.prepare("SELECT id,equipe_id FROM profiles WHERE role='vm' AND actif=1").all(),
+  db.prepare("SELECT superviseur_id,equipe_id FROM superviseur_equipes").all(),
+  db.prepare("SELECT superviseur_id,SUM(jours) AS vad_objectif FROM vad_duo_quotas_mensuels WHERE mois=? AND statut='VALIDE' GROUP BY superviseur_id").bind(start).all(),
+  db.prepare("SELECT superviseur_id,COUNT(*) AS vad_realises FROM vad_duo_journaliers WHERE jour>=? AND jour<? AND statut='TERMINE' GROUP BY superviseur_id").bind(start,end).all(),
+  db.prepare("SELECT superviseur_id,AVG((COALESCE(preparation_visite,0)+COALESCE(utilisation_argumentaire,0)+COALESCE(gestion_objections,0)+COALESCE(obtention_engagement,0)+COALESCE(posture_professionnelle,0)+COALESCE(presence_terrain,0))*100.0/30) AS qualite_duo_pct FROM rapports_duo WHERE jour>=? AND jour<? GROUP BY superviseur_id").bind(start,end).all(),
+  db.prepare("SELECT se.superviseur_id,COUNT(DISTINCT pf.client_id) AS clients_total,COUNT(DISTINCT CASE WHEN c.updated_at>=? AND c.updated_at<? THEN pf.client_id END) AS clients_maj FROM superviseur_equipes se JOIN profiles vm ON vm.equipe_id=se.equipe_id AND vm.role='vm' AND vm.actif=1 JOIN portefeuille pf ON pf.vm_id=vm.id JOIN clients c ON c.id=pf.client_id AND c.actif=1 GROUP BY se.superviseur_id").bind(start,end).all(),
+  db.prepare("SELECT * FROM evaluations_superviseurs_mensuelles WHERE mois=?").bind(start).all(),
+  db.prepare("SELECT d.*,sp.full_name AS superviseur_nom,vm.full_name AS vm_nom FROM vad_duo_journaliers d LEFT JOIN profiles sp ON sp.id=d.superviseur_id LEFT JOIN profiles vm ON vm.id=d.vm_id WHERE d.jour>=? AND d.jour<? ORDER BY d.jour DESC").bind(start,end).all(),
+  db.prepare("SELECT value FROM parametres WHERE key='evaluation_superviseurs_poids' LIMIT 1").first()
+ ]);
+ let w={vad:25,duo:25,prospection:20,staffs:15,reports:15};try{const v=JSON.parse(weights?.value||"{}");w={vad:Number(v.vad_quota??25),duo:Number(v.qualite_duo??25),prospection:Number(v.prospection??20),staffs:Number(v.staffs??15),reports:Number(v.rapports_mensuels??15)}}catch{}
+ const map=rows=>new Map((rows.results||[]).map(x=>[x.superviseur_id,x]));
+ const qMap=map(quotas),dMap=map(duos),qualMap=map(quality),prosMap=map(prospection),evalMap=map(evaluations);
+ const teamsBySup=new Map();for(const t of teamLinks.results||[]){const a=teamsBySup.get(t.superviseur_id)||[];a.push(t.equipe_id);teamsBySup.set(t.superviseur_id,a);}
+ const rows=(supers.results||[]).map(p=>{
+  const teamIds=teamsBySup.get(p.id)||[],vmCount=(vms.results||[]).filter(v=>teamIds.includes(v.equipe_id)).length;
+  const q=qMap.get(p.id)||{},d=dMap.get(p.id)||{},qu=qualMap.get(p.id)||{},pr=prosMap.get(p.id)||{},ev=evalMap.get(p.id)||{};
+  const total=Number(pr.clients_total||0),updated=Number(pr.clients_maj||0),goal=Number(q.vad_objectif||0),done=Number(d.vad_realises||0);
+  const vadPct=goal?Math.min(100,done/goal*100):0,duoPct=Number(qu.qualite_duo_pct||0),prosPct=total?updated/total*100:100;
+  const staffs=Number(ev.staffs_realises||0),staffGoal=weeks.size*3,reportScore=Number(ev.rapport_mensuel_score||0);
+  const score=vadPct*w.vad/100+duoPct*w.duo/100+prosPct*w.prospection/100+Math.min(100,staffs/Math.max(1,staffGoal)*100)*w.staffs/100+reportScore/5*100*w.reports/100;
+  return{superviseur_id:p.id,full_name:p.full_name,mois:start,vm_count:vmCount,vad_objectif:goal,vad_realises:done,vad_quota_pct:vadPct,qualite_duo_pct:duoPct,clients_total:total,clients_maj:updated,prospection_pct:prosPct,staffs_realises:staffs,staffs_objectif:staffGoal,rapport_mensuel_score:reportScore,appreciation:ev.appreciation||null,recommandations:ev.recommandations||null,note_finale:Math.round(score*100)/100};
+ });
+ const sess=sessions.results||[],clientIds=[...new Set(sess.flatMap(x=>{try{return JSON.parse(x.medecins_vus_ids||"[]")}catch{return []}}))];
+ let clients=[],visitRows=[];
+ if(clientIds.length){
+  const marks=clientIds.map(()=>"?").join(",");
+  [clients,visitRows]=await Promise.all([
+   db.prepare("SELECT id,nom,specialite,centre FROM clients WHERE id IN ("+marks+")").bind(...clientIds).all().then(x=>x.results||[]),
+   db.prepare("SELECT v.id,v.vm_id,v.client_id,v.jour,v.latitude,v.longitude,v.horodatage,c.nom,c.centre FROM visites v LEFT JOIN clients c ON c.id=v.client_id WHERE v.jour>=? AND v.jour<? AND v.client_id IN ("+marks+") AND v.latitude IS NOT NULL AND v.longitude IS NOT NULL ORDER BY v.horodatage").bind(start,end,...clientIds).all().then(x=>x.results||[])
+  ]);
+ }
+ const normalizedSessions=sess.map(x=>({...x,medecins_vus_ids:(()=>{try{return JSON.parse(x.medecins_vus_ids||"[]")}catch{return []}})(),supervisor:{full_name:x.superviseur_nom},vm:{full_name:x.vm_nom}}));
+ if(request.method==="POST"){
+  const b=await requestJson(request),supId=String(b.superviseur_id||"");
+  if(!rows.some(x=>x.superviseur_id===supId))return json({error:"supervisor_not_found"},404,origin);
+  const staffs=Math.max(0,Math.min(1000,Math.floor(Number(b.staffs_realises)||0))),score=Math.max(0,Math.min(5,Math.floor(Number(b.rapport_mensuel_score)||0)));
+  const existing=await db.prepare("SELECT id FROM evaluations_superviseurs_mensuelles WHERE superviseur_id=? AND mois=? LIMIT 1").bind(supId,start).first();
+  const now=new Date().toISOString(),app=String(b.appreciation||"").slice(0,5000)||null,reco=String(b.recommandations||"").slice(0,5000)||null;
+  if(existing)await db.prepare("UPDATE evaluations_superviseurs_mensuelles SET staffs_realises=?,rapport_mensuel_score=?,appreciation=?,recommandations=?,evalue_par=?,evalue_at=?,updated_at=? WHERE id=?").bind(staffs,score,app,reco,s.id,now,now,existing.id).run();
+  else await db.prepare("INSERT INTO evaluations_superviseurs_mensuelles(id,superviseur_id,mois,staffs_realises,rapport_mensuel_score,appreciation,recommandations,evalue_par,evalue_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),supId,start,staffs,score,app,reco,s.id,now,now,now).run();
+  return json({ok:true},200,origin);
+ }
+ return json({evaluations:rows,sessions:normalizedSessions,clients,visitRows},200,origin);
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3363,6 +3419,7 @@ export default {
     if (url.pathname === "/api/management/programmes" && request.method === "GET") return managementProgrammes(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/overview" && request.method === "GET") return managementDashboardOverview(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/metrics" && request.method === "GET") return managementDashboardMetrics(request, env, origin || "");
+    if (url.pathname === "/api/management/supervisor-evaluations" && ["GET","POST"].includes(request.method)) return managementSupervisorEvaluations(request,env,origin || "");
     if (url.pathname === "/api/management/evaluations/monthly" && request.method === "GET") return managementMonthlyEvaluations(request, env, origin || "");
     if (url.pathname === "/api/management/closure-photo" && request.method === "GET") return managementClosurePhoto(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/progress" && request.method === "GET") return managementDashboardProgress(request, env, origin || "");
