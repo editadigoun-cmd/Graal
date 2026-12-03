@@ -2462,11 +2462,11 @@ async function managementSalesWeekly(request,env,origin){
  if(month&&!/^\d{4}-\d{2}$/.test(month))return json({error:"invalid_month"},400,origin);
  const db=env.PROVISIT_DB;
  const [labs,grossistes]=await Promise.all([
-  db.prepare("SELECT id,nom FROM laboratoires WHERE actif=1 ORDER BY nom").all(),
-  db.prepare("SELECT id,nom FROM grossistes WHERE actif=1 ORDER BY nom").all()
+  db.prepare("SELECT id,nom FROM laboratoires ORDER BY nom").all(),
+  db.prepare("SELECT id,nom FROM grossistes ORDER BY nom").all()
  ]);
  if(!lab)return json({labs:labs.results||[],grossistes:grossistes.results||[],products:[],sales:[],stockRows:[]},200,origin);
- const products=(await db.prepare("SELECT pp.produit_id AS id,p.nom,pp.pght FROM produits_pilotage pp JOIN produits p ON p.id=pp.produit_id WHERE pp.laboratoire_id=? AND p.actif=1 ORDER BY p.nom").bind(lab).all()).results||[];
+ const products=(await db.prepare("SELECT pp.produit_id AS id,p.nom,pp.pght FROM produits_pilotage pp JOIN produits p ON p.id=pp.produit_id WHERE pp.laboratoire_id=? ORDER BY p.nom").bind(lab).all()).results||[];
  if(!products.length)return json({labs:labs.results||[],grossistes:grossistes.results||[],products:[],sales:[],stockRows:[]},200,origin);
  if(!month)return json({labs:labs.results||[],grossistes:grossistes.results||[],products,sales:[],stockRows:[]},200,origin);
  const start=month+"-01",end=new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7)),0)).toISOString().slice(0,10);
