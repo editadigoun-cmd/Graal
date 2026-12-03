@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/Button'
 import { Badge, PotentielBadge } from '@/components/ui/Badge'
 import { IconSearch, IconCheck } from '@/components/ui/icons'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { isoWeekMonday, nowBenin } from '@/lib/time'
 
 type Client = { id:string; nom:string; centre:string|null; specialite:string|null; potentiel:string|null }
@@ -43,33 +43,29 @@ export default function PlanningVisitesSuperviseurs(){
  const deadlineText=deadlineLeft>0?`${Math.floor(deadlineLeft/86400000)} j ${Math.floor(deadlineLeft%86400000/3600000)} h ${Math.floor(deadlineLeft%3600000/60000)} min ${Math.floor(deadlineLeft%60000/1000)} s`:'Délai dépassé'
  const deadlineExpired=clock>deadline.getTime()
 
+ async function apiAction(action:string, extra:Record<string,unknown>={}) {
+  const token=localStorage.getItem('provisit_access_token')
+  if(!token) throw new Error('Session expirée. Reconnectez-vous.')
+  return provisitApi('/api/supervisor/planning',{token,method:'POST',body:{action,...extra}})
+ }
  async function load(){
   if(!profile?.id)return
   setLoading(true);setNotice('')
-  if(isAdmin){
-   const {data,error}=await (supabase as any).from('programmes_visites_superviseurs').select('*, profiles:profiles!programmes_visites_superviseurs_superviseur_id_fkey(full_name), lignes:programme_visites_superviseur_lignes(*,clients(id,nom,centre,specialite,potentiel))').in('statut',['SOUMIS','VALIDE','REFUSE']).order('semaine_debut',{ascending:false}).limit(100)
-   if(error)setNotice(error.message)
-   setAdminRows((data??[]) as (Programme & {lignes:Ligne[]})[])
-   setLoading(false);return
-  }
-  const db=supabase as any
-  const [{data:portfolio,error:portfolioError},{data:existing,error:programmeError}]=await Promise.all([
-   db.from('portefeuille_superviseurs').select('client_id').eq('superviseur_id',profile.id),
-   db.from('programmes_visites_superviseurs').select('*').eq('superviseur_id',profile.id).eq('semaine_debut',semaine).maybeSingle()
-  ])
-  if(portfolioError||programmeError){setNotice(portfolioError?.message??programmeError?.message??'Erreur de chargement');setLoading(false);return}
-  const ids=(portfolio??[]).map((x:any)=>x.client_id)
-  if(ids.length){const {data,error}=await db.from('clients').select('id,nom,centre,specialite,potentiel').in('id',ids).order('nom');if(error)setNotice(error.message);setClients((data??[]) as Client[])}else setClients([])
-  let prog=existing as Programme|null
-  if(!prog){const {data,error}=await db.from('programmes_visites_superviseurs').insert({superviseur_id:profile.id,semaine_debut:semaine}).select('*').single();if(error){setNotice(error.message);setLoading(false);return}prog=data as Programme}
-  setProgramme(prog)
-  const {data,error}=await db.from('programme_visites_superviseur_lignes').select('id,client_id,jour,type_visite,clients(id,nom,centre,specialite,potentiel)').eq('programme_id',prog.id).order('ordre')
-  if(error)setNotice(error.message)
-  setLignes((data??[]) as Ligne[])
-  const {data:objData,error:objError}=await db.from('objectifs_semaine_superviseurs').select('*').eq('programme_id',prog.id).order('created_at')
-  if(objError)setNotice(objError.message)
-  setObjectifs((objData??[]) as ObjectifSemaine[])
-  setLoading(false)
+  try {
+   const token=localStorage.getItem('provisit_access_token')
+   if(!token) throw new Error('Session expirée. Reconnectez-vous.')
+   if(isAdmin){
+    const result=await provisitApi<{programmes:Array<Programme & {profiles:{full_name:string}|null;lignes:Ligne[]}>}>('/api/supervisor/planning',{token})
+    setAdminRows(result.programmes??[])
+   } else {
+    const result=await provisitApi<{programme:Programme|null;clients:Client[];lignes:Ligne[];objectifs:ObjectifSemaine[]}>(`/api/supervisor/planning?week=${encodeURIComponent(semaine)}`,{token})
+    setProgramme(result.programme)
+    setClients(result.clients??[])
+    setLignes(result.lignes??[])
+    setObjectifs(result.objectifs??[])
+   }
+  } catch(e) { setNotice(e instanceof Error?e.message:'Erreur de chargement du planning.') }
+  finally { setLoading(false) }
  }
  useEffect(()=>{void load()},[profile?.id,profile?.role])
 
@@ -98,48 +94,53 @@ export default function PlanningVisitesSuperviseurs(){
   const libelle=nouvelObjectif.trim()
   if(!programme||!libelle||!isEditable)return
   setBusy(true)
-  const {data,error}=await (supabase as any).from('objectifs_semaine_superviseurs').insert({programme_id:programme.id,superviseur_id:profile?.id,semaine_debut:programme.semaine_debut,libelle}).select('*').single()
-  setBusy(false)
-  if(error){setNotice(error.message);return}
-  setObjectifs(old=>[...old,data as ObjectifSemaine]);setNouvelObjectif('')
+  try { await apiAction('add_objective',{programme_id:programme.id,libelle}); setNouvelObjectif(''); await load() }
+  catch(e){setNotice(e instanceof Error?e.message:'Impossible d’ajouter l’objectif.')}
+  finally{setBusy(false)}
  }
  async function supprimerObjectif(id:string){
-  setBusy(true);const {error}=await (supabase as any).from('objectifs_semaine_superviseurs').delete().eq('id',id);setBusy(false)
-  if(error){setNotice(error.message);return}
-  setObjectifs(old=>old.filter(o=>o.id!==id))
+  if(!programme)return
+  setBusy(true)
+  try { await apiAction('delete_objective',{programme_id:programme.id,id}); setObjectifs(old=>old.filter(o=>o.id!==id)) }
+  catch(e){setNotice(e instanceof Error?e.message:'Impossible de supprimer l’objectif.')}
+  finally{setBusy(false)}
  }
- 
-
  async function ajouterSelection(){
   if(!programme||selection.size===0)return
   setBusy(true);setNotice('')
-  const ids=Array.from(selection)
-  const {data,error}=await (supabase as any).from('programme_visites_superviseur_lignes').insert(ids.map((client_id,i)=>({programme_id:programme.id,client_id,jour,type_visite:type,ordre:jourLignes.length+i}))).select('id,client_id,jour,type_visite,clients(id,nom,centre,specialite,potentiel)')
-  setBusy(false)
-  if(error){setNotice(error.message);return}
-  setLignes(old=>[...old,...((data??[]) as Ligne[])]);setSelection(new Set());setPicking(false);setSearch('')
+  try {
+   await apiAction('add_lines',{programme_id:programme.id,jour,type_visite:type,client_ids:Array.from(selection)})
+   setSelection(new Set());setPicking(false);setSearch('');await load()
+  } catch(e){setNotice(e instanceof Error?e.message:'Impossible d’ajouter les clients.')}
+  finally{setBusy(false)}
  }
  async function retirer(id:string){
-  setBusy(true);const {error}=await (supabase as any).from('programme_visites_superviseur_lignes').delete().eq('id',id);setBusy(false)
-  if(error){setNotice(error.message);return}setLignes(old=>old.filter(x=>x.id!==id))
+  if(!programme)return
+  setBusy(true)
+  try { await apiAction('delete_line',{programme_id:programme.id,id});setLignes(old=>old.filter(x=>x.id!==id)) }
+  catch(e){setNotice(e instanceof Error?e.message:'Impossible de retirer cette visite.')}
+  finally{setBusy(false)}
  }
  async function soumettre(){
   if(!programme)return
   const parJour=JOURS.map(d=>({jour:d,medical:lignes.filter(l=>l.jour===d&&l.type_visite==='MEDICAL').length,pharma:lignes.filter(l=>l.jour===d&&l.type_visite==='PHARMACIE').length}))
   const incomplet=parJour.find(x=>x.medical!==8||x.pharma!==2)
   if(incomplet){setNotice(`Planning incomplet pour ${LABELS[incomplet.jour]} : il faut exactement 8 visites médicales et 2 pharmacies (actuellement ${incomplet.medical} médicales, ${incomplet.pharma} pharmacies).`);return}
-  setBusy(true);const {data,error}=await (supabase as any).from('programmes_visites_superviseurs').update({statut:'SOUMIS',soumis_at:new Date().toISOString()}).eq('id',programme.id).select('*').single();setBusy(false)
-  if(error){setNotice(error.message);return}setProgramme(data as Programme);setNotice('Planning hebdomadaire soumis à l’administration.')
+  setBusy(true)
+  try { await apiAction('submit',{programme_id:programme.id});setProgramme({...programme,statut:'SOUMIS',soumis_at:new Date().toISOString()});setNotice('Planning hebdomadaire soumis à l’administration.') }
+  catch(e){setNotice(e instanceof Error?e.message:'Impossible de soumettre le planning.')}
+  finally{setBusy(false)}
  }
  async function decision(p:Programme,statut:'VALIDE'|'REFUSE'){
   const motif=statut==='REFUSE'?(motifRejet[p.id]??'').trim():''
   if(statut==='REFUSE'&&!motif){setNotice('Le motif du rejet est obligatoire.');return}
   setBusy(true)
-  const {error}=await (supabase as any).from('programmes_visites_superviseurs').update({statut,valide_at:new Date().toISOString(),valide_par:profile?.id,motif_rejet:statut==='REFUSE'?motif:null}).eq('id',p.id)
-  if(error){setBusy(false);setNotice(error.message);return}
-  setBusy(false)
-  setNotice('Décision enregistrée. Le superviseur sera notifié automatiquement.')
-  await load()
+  try {
+   await apiAction('decision',{programme_id:p.id,statut,motif})
+   setNotice('Décision enregistrée. Une notification a été créée pour le superviseur.')
+   await load()
+  } catch(e){setNotice(e instanceof Error?e.message:'Impossible d’enregistrer la décision.')}
+  finally{setBusy(false)}
  }
 
  if(loading)return <div className="py-10 text-center text-sm text-ink-400">Chargement du planning hebdomadaire…</div>
