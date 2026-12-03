@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { Card } from '@/components/ui/Card'
 import { IconChevronLeft, IconBell } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import type { Database } from '@/types/database'
 import dayjs from 'dayjs'
 
@@ -14,15 +14,30 @@ export default function Notifications() {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    supabase.from('notifications').select('*').order('created_at', { ascending: false }).limit(50)
-      .then(({ data }) => {
-        setNotifs(data ?? [])
-        setLoading(false)
-        const unread = (data ?? []).filter((n) => !n.lue).map((n) => n.id)
-        if (unread.length) {
-          Promise.all(unread.map((id) => supabase.from('notifications').update({ lue: true }).eq('id', id)))
+    let active = true
+    const token = localStorage.getItem('provisit_access_token')
+    if (!token) {
+      setLoading(false)
+      return
+    }
+    provisitApi<{ data: Notif[] }>('/api/notifications', { token })
+      .then(async ({ data }) => {
+        if (!active) return
+        const rows = data ?? []
+        setNotifs(rows)
+        const unreadIds = rows.filter((n) => !n.lue).map((n) => n.id)
+        if (unreadIds.length) {
+          await provisitApi('/api/notifications', {
+            token, method: 'PATCH', body: { ids: unreadIds }
+          })
+          if (active) setNotifs(current => current.map(n => unreadIds.includes(n.id) ? { ...n, lue: true } : n))
         }
       })
+      .catch(() => {
+        if (active) setNotifs([])
+      })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
   }, [])
 
   return (
