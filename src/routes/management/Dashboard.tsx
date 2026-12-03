@@ -85,7 +85,7 @@ export default function ManagementDashboard() {
       // à null et donc TOUTES les statistiques du dashboard à zéro en permanence. On
       // reconstruit le nom d'équipe côté client à partir de la liste `equipes` déjà chargée
       // séparément (nécessaire de toute façon pour le filtre), ce qui évite l'embed fragile.
-      const [{ data: taux }, { data: profiles }, { data: notifs }, { data: clo }, { data: eq }, { data: progSemaine }, { data: staffBirthday }, { data: supervisorLinks }] = await Promise.all([
+      const [{ data: profiles }, { data: notifs }, { data: clo }, { data: eq }, { data: progSemaine }, { data: staffBirthday }, { data: supervisorLinks }] = await Promise.all([
         supabase.from('profiles').select('id, full_name, equipe_id').eq('role', 'vm'),
         supabase.from('notifications').select('id, titre, corps, created_at').order('created_at', { ascending: false }).limit(8),
         supabase.from('clotures_journalieres').select('id, vm_id, statut, heure_cloture, photo_path, en_retard, profiles(full_name)').eq('jour', today),
