@@ -667,7 +667,7 @@ async function submitVmPlanningWeek(request, env, origin) {
   const hour = typeof hourRaw === "string" ? hourRaw.replace(/^"|"$/g, "") : "14:00";
   const deadlineDate = new Date(programme.semaine_debut + "T00:00:00Z");
   deadlineDate.setUTCDate(deadlineDate.getUTCDate() - 2);
-  const deadline = new Date(deadlineDate.toISOString().slice(0,10) + "T" + (/^([01]\\d|2[0-3]):[0-5]\\d$/.test(hour) ? hour : "14:00") + ":00+01:00");
+  const deadline = new Date(deadlineDate.toISOString().slice(0,10) + "T" + (/^([01]\d|2[0-3]):[0-5]\d$/.test(hour) ? hour : "14:00") + ":00+01:00");
   if (programme.delai_supplementaire_jusqu_a && new Date(programme.delai_supplementaire_jusqu_a) > deadline) deadline.setTime(new Date(programme.delai_supplementaire_jusqu_a).getTime());
   if (Date.now() > deadline.getTime()) {
     return json({ data: { statut: "REJETE_HORS_DELAI", message: "Délai de soumission dépassé." } }, 200, origin);
@@ -2201,21 +2201,27 @@ async function managementProgrammes(request, env, origin) {
             if(med<minMed||ph<minPh)return json({error:"daily_minimum_not_met",message:"Minimum non atteint le "+day+" : "+med+" visites médicales (minimum "+minMed+"), "+ph+" pharmacies (minimum "+minPh+")."},400,origin);
           }
         }
+        const derogations=(await db.prepare("SELECT lever_zone,lever_potentiel FROM derogations_planning WHERE semaine_debut=? AND actif=1 AND (vm_id=? OR equipe_id=?)").bind(p.semaine_debut,p.vm_id,p.equipe_id).all()).results||[];
+        const derogZone=derogations.some(x=>Number(x.lever_zone)===1);
+        const derogPotentiel=derogations.some(x=>Number(x.lever_potentiel)===1);
+        const fawaz=String(p.full_name||"").toUpperCase().includes("FAWAZ")||p.vm_id==="2aada0be-9c4c-4e00-b366-cc3b7bc4ff7f";
         const thursday=lines.filter(x=>x.jour==="JEUDI");
         const weak=thursday.filter(x=>x.potentiel==="FAIBLE").length;
         const maxWeak=Number((await db.prepare("SELECT value FROM parametres WHERE key='seuil_faible_jeudi_pourcentage_max'").first())?.value||50);
-        if(thursday.length&&weak/thursday.length>maxWeak/100)return json({error:"thursday_weak_limit",message:"La part de clients FAIBLES le jeudi dépasse le seuil autorisé ("+maxWeak+" %)."},400,origin);
+        if(!p.mode_pharmacie_uniquement&&!fawaz&&!derogPotentiel&&thursday.length&&weak/thursday.length>maxWeak/100)return json({error:"thursday_weak_limit",message:"La part de clients FAIBLES le jeudi dépasse le seuil autorisé ("+maxWeak+" %)."},400,origin);
         const quotas=(await db.prepare("SELECT cible,quota_hebdomadaire FROM quotas_cibles WHERE equipe_id=?").bind(p.equipe_id).all()).results||[];
         const counts={};
         for(const line of lines){const key=line.specialite==="PHARMACIE"?"PHARMACIE":line.specialite||"AUTRE";counts[key]=(counts[key]||0)+1;}
         await db.prepare("DELETE FROM programme_conformite WHERE programme_id=?").bind(id).run();
         for(const q of quotas){const n=Number(counts[q.cible]||0);await db.prepare("INSERT INTO programme_conformite (id,programme_id,cible,quota_attendu,quantite_programmee,statut,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,q.cible,q.quota_hebdomadaire,n,n===q.quota_hebdomadaire?"CONFORME":n<q.quota_hebdomadaire?"SOUS_COUVERT":"SUR_COUVERT",now).run();}
         const sectorExempt=["2aada0be-9c4c-4e00-b366-cc3b7bc4ff7f","96388406-e88e-4146-a372-1df07481c8e4"].includes(p.vm_id)||String(p.full_name||"").toUpperCase().includes("FAWAZ");
-        if(p.vm_secteur&&!sectorExempt){
+        const programmeSector=p.secteur||p.vm_secteur;
+        if(!programmeSector&&!derogZone)return json({error:"sector_missing",message:"Impossible de soumettre un programme sans secteur défini."},400,origin);
+        if(programmeSector&&!sectorExempt&&!derogZone){
           const fusions=(await db.prepare("SELECT potentiels FROM fusions_secteurs WHERE semaine_debut=? AND actif=1").bind(p.semaine_debut).all()).results||[];
           const merged=new Set(fusions.flatMap(f=>{try{return JSON.parse(f.potentiels)}catch{return []}}));
-          const invalid=lines.find(l=>!merged.has(l.potentiel)&&l.secteur&&l.secteur!==p.vm_secteur);
-          if(invalid)return json({error:"sector_mismatch",message:"Programme non conforme au secteur "+p.vm_secteur+" : une dérogation de zone est nécessaire."},400,origin);
+          const invalid=lines.find(l=>!merged.has(l.potentiel)&&l.secteur&&l.secteur!==programmeSector);
+          if(invalid)return json({error:"sector_mismatch",message:"Programme non conforme au secteur "+programmeSector+" : une dérogation de zone est nécessaire."},400,origin);
         }
         await db.prepare("UPDATE programmes_hebdomadaires SET statut='SOUMIS',soumis_at=?,updated_at=? WHERE id=? AND statut='BROUILLON'").bind(now,now,id).run();
         return json({statut:"SOUMIS",message:"Programme soumis."},200,origin);
@@ -2226,7 +2232,7 @@ async function managementProgrammes(request, env, origin) {
       const week=typeof body.semaine_debut==="string"?body.semaine_debut:"";
       const potentials=Array.isArray(body.potentiels)?body.potentiels:[];
       const d=new Date(week+"T00:00:00Z");
-      if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(week)||!Number.isFinite(d.getTime())||d.getUTCDay()!==1||!potentials.length||potentials.some(x=>!["GROS","MOYEN","FAIBLE"].includes(x)))return json({error:"invalid_fusion",message:"Choisissez un lundi et au moins un potentiel valide."},400,origin);
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(week)||!Number.isFinite(d.getTime())||d.getUTCDay()!==1||!potentials.length||potentials.some(x=>!["GROS","MOYEN","FAIBLE"].includes(x)))return json({error:"invalid_fusion",message:"Choisissez un lundi et au moins un potentiel valide."},400,origin);
       const id=crypto.randomUUID();
       await db.prepare("INSERT INTO fusions_secteurs (id,semaine_debut,potentiels,cree_par,actif,created_at) VALUES (?,?,?,?,1,?)").bind(id,week,JSON.stringify(potentials),session.id,now).run();
       return json({ok:true,id},201,origin);
@@ -2241,7 +2247,7 @@ async function managementProgrammes(request, env, origin) {
       const week=typeof body.semaine_debut==="string"?body.semaine_debut:"";
       const vmId=body.vm_id||null,teamId=body.equipe_id||null;
       const d=new Date(week+"T00:00:00Z");
-      if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(week)||!Number.isFinite(d.getTime())||d.getUTCDay()!==1||(!!vmId===!!teamId)||(!body.lever_zone&&!body.lever_potentiel))return json({error:"invalid_derogation",message:"Sélectionnez un lundi, un seul VM ou une équipe, et au moins une contrainte à lever."},400,origin);
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(week)||!Number.isFinite(d.getTime())||d.getUTCDay()!==1||(!!vmId===!!teamId)||(!body.lever_zone&&!body.lever_potentiel))return json({error:"invalid_derogation",message:"Sélectionnez un lundi, un seul VM ou une équipe, et au moins une contrainte à lever."},400,origin);
       const id=crypto.randomUUID();
       await db.prepare("INSERT INTO derogations_planning (id,semaine_debut,vm_id,equipe_id,lever_zone,lever_potentiel,actif,cree_par,created_at) VALUES (?,?,?,?,?,?,1,?,?)").bind(id,week,vmId,teamId,body.lever_zone?1:0,body.lever_potentiel?1:0,session.id,now).run();
       return json({ok:true,id},201,origin);
