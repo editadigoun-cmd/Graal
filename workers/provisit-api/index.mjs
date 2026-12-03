@@ -564,8 +564,10 @@ async function saveVmVisit(request, env, origin) {
     if((owned.results||[]).length!==products.length)return json({error:"invalid_or_unassigned_product"},400,origin);
   }
   if(typeof body.commande_photo_path==="string"&&!body.commande_photo_path.startsWith(`order-proofs/${auth.session.id}/`))return json({error:"invalid_order_proof_path"},400,origin);
-  const existing=!isOut?await env.PROVISIT_DB.prepare("SELECT id FROM visites WHERE programme_ligne_id=? AND vm_id=? LIMIT 1").bind(lineId,auth.session.id).first():null;
-  const id=existing?.id||crypto.randomUUID(),now=new Date().toISOString();
+  const existing=!isOut
+    ? await env.PROVISIT_DB.prepare("SELECT id FROM visites WHERE programme_ligne_id=? AND vm_id=? LIMIT 1").bind(lineId,auth.session.id).first()
+    : (typeof body.id==="string" ? await env.PROVISIT_DB.prepare("SELECT id FROM visites WHERE id=? AND vm_id=? LIMIT 1").bind(body.id,auth.session.id).first() : null);
+  const id=existing?.id||(typeof body.id==="string"&&/^[0-9a-f-]{36}$/i.test(body.id)?body.id:crypto.randomUUID()),now=new Date().toISOString();
   const allowed=["cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees","stock_disponible","commande_obtenue","veille_concurrentielle","cachets_obtenus","engagements_prescription","produits_habituels_prescription","constats_prescription","resume_visite","stock_observe","commande_photo_path","activites_menees"];
   const v={};for(const key of allowed)if(body[key]!==undefined)v[key]=body[key];
   const columns=["id","programme_ligne_id","client_id","vm_id","jour","type_visite","statut","hors_programme","motif_hors_programme_id","motif_hors_programme_commentaire","client_nom_libre","client_specialite_libre","client_centre_libre","cachet_prospect","cachet_centre","promesses_obtenues","promesses_libre","prescriptions_constatees","stock_disponible","commande_obtenue","veille_concurrentielle","horodatage","latitude","longitude","created_at","cachets_obtenus","engagements_prescription","produits_habituels_prescription","constats_prescription","resume_visite","stock_observe","commande_photo_path","activites_menees"];
