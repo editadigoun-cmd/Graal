@@ -24,16 +24,7 @@ function makeSession(token: string, user: { id: string; email: string }, expires
   } as Session
 }
 
-async function api(path: string, token?: string, body?: unknown) {
-  const response = await fetch(`${API_URL}${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) })
-  })
-  const data = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(typeof data.message === 'string' ? data.message : data.error || 'Connexion impossible.')
-  return data
-}
+
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
@@ -61,7 +52,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let active = true
     const token = localStorage.getItem(TOKEN_KEY)
     if (!token) { setLoading(false); return }
-    api('/api/auth/me', token).then(async data => {
+    provisitApi('/api/auth/me', { token }).then(async data => {
       if (!active) return
       const nextSession = makeSession(token, data.user)
       setSession(nextSession)
