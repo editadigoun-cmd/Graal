@@ -649,7 +649,7 @@ export default {
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
-    const vmLineDeleteMatch = url.pathname.match(/^\\/api\\/vm\\/line\\/([^/]+)$/);
+    const vmLineDeleteMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
     if (vmLineDeleteMatch && request.method === "DELETE") return deleteVmPlanningLine(request, env, origin || "", decodeURIComponent(vmLineDeleteMatch[1]));
     const vmLineMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
     if (vmLineMatch && request.method === "GET") return vmLineDetail(request, env, origin || "", decodeURIComponent(vmLineMatch[1]));
