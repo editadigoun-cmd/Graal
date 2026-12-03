@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import type { Session } from '@supabase/supabase-js'
 import type { Database } from '@/types/database'
 import { getOfflineSnapshot, saveOfflineSnapshot, clearOfflineSnapshots } from '@/lib/offlineCache'
+import { provisitApi } from '@/lib/provisitApi'
 
 type Profile = Database['public']['Tables']['profiles']['Row']
 interface AuthState {
@@ -13,7 +14,6 @@ interface AuthState {
   refreshProfile: () => Promise<void>
 }
 const AuthContext = createContext<AuthState | null>(null)
-const API_URL = (import.meta.env.VITE_PROVISIT_API_URL as string | undefined)?.replace(/\/$/, '') || 'https://provisit-api.ccds22431.workers.dev'
 const TOKEN_KEY = 'provisit_access_token'
 
 function makeSession(token: string, user: { id: string; email: string }, expiresAt?: string): Session {
@@ -46,7 +46,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setProfile(cached?.data ?? null)
       return
     }
-    const data = await api('/api/auth/me', token)
+    const data = await provisitApi('/api/auth/me', { token })
     const next = data.profile as Profile
     if (!next?.actif) {
       localStorage.removeItem(TOKEN_KEY)
@@ -82,7 +82,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function signIn(email: string, password: string) {
     try {
-      const data = await api('/api/auth/login', undefined, { email, password })
+      const data = await provisitApi('/api/auth/login', { body: { email, password } })
       localStorage.setItem(TOKEN_KEY, data.access_token)
       setSession(makeSession(data.access_token, data.user, data.expires_at))
       setProfile(data.profile as Profile)
@@ -96,7 +96,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   async function signOut() {
     const userId = session?.user.id
     const token = localStorage.getItem(TOKEN_KEY)
-    try { if (token) await api('/api/auth/logout', token, {}) } catch { /* local logout remains available */ }
+    try { if (token) await provisitApi('/api/auth/logout', { token, body: {} }) } catch { /* local logout remains available */ }
     localStorage.removeItem(TOKEN_KEY)
     setSession(null); setProfile(null)
     if (userId) await clearOfflineSnapshots(userId)
