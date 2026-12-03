@@ -15,7 +15,7 @@ import dayjs from 'dayjs'
 
 export default function Visites() {
   const { session } = useAuth()
-  const { lignes, loading } = useVisitesDuJour()
+  const { lignes, loading, error, reload } = useVisitesDuJour()
   const [exporting, setExporting] = useState(false)
   const [confirmationOuverte, setConfirmationOuverte] = useState(false)
   const [downloadError, setDownloadError] = useState<string | null>(null)
@@ -161,7 +161,15 @@ export default function Visites() {
 
       {loading && Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-24" />)}
 
-      {!loading && lignes.length === 0 && (
+      {!loading && error && (
+        <Card className="border border-amber-200 bg-amber-50 text-center py-6">
+          <p className="text-sm font-semibold text-amber-800">Chargement des visites impossible</p>
+          <p className="text-xs text-amber-700 mt-1">Votre programme n'a pas pu être récupéré. Vérifiez la connexion puis réessayez.</p>
+          <Button className="mt-3" size="sm" variant="secondary" onClick={() => void reload()}>Réessayer</Button>
+        </Card>
+      )}
+
+      {!loading && !error && lignes.length === 0 && (
         <Card className="text-center py-10">
           <p className="text-sm font-semibold text-ink-500">Aucune visite programmée aujourd'hui</p>
           <p className="text-xs text-ink-400 mt-1">Vérifiez que votre programme hebdomadaire a bien été validé.</p>
