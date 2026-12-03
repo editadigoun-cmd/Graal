@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { Avatar } from '@/components/ui/Avatar'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import type { Database } from '@/types/database'
 import dayjs from 'dayjs'
@@ -28,7 +28,7 @@ const CRITERES: { key: CriterionKey; label: string; help: string }[] = [
 const EMPTY_FORM: Form = { vm_id: '', duo_session_id: '', preparation_visite: 3, utilisation_argumentaire: 3, gestion_objections: 3, obtention_engagement: 3, posture_professionnelle: 3, presence_terrain: 3, commentaire: '' }
 
 export default function ManagementRapportsDuo() {
-  const { profile } = useAuth()
+  const { profile, session } = useAuth()
   const [vms, setVms] = useState<Profile[]>([])
   const [equipes, setEquipes] = useState<EquipeOption[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
@@ -41,27 +41,20 @@ export default function ManagementRapportsDuo() {
   const [formOpen, setFormOpen] = useState(false)
 
   async function load() {
-    // The generated Supabase typings do not yet contain the VAD session table.
-    // Keep this query runtime-safe without weakening the rest of the page's typing.
-    const db = supabase as any
-    const sessionsQuery = profile?.role === 'superviseur'
-      ? db.from('vad_duo_sessions').select('id, vm_id, jour, statut, profiles!vad_duo_sessions_vm_id_fkey(full_name)').eq('superviseur_id', profile.id).eq('statut', 'TERMINE').order('jour', { ascending: false }).limit(50)
-      : db.from('vad_duo_sessions').select('id, vm_id, jour, statut, profiles!vad_duo_sessions_vm_id_fkey(full_name)').eq('statut', 'TERMINE').order('jour', { ascending: false }).limit(50)
-    const [{ data: pr }, { data: rd }, { data: eq }, { data: ss }] = await Promise.all([
-      supabase.from('profiles').select('*').eq('role', 'vm').order('full_name'),
-      supabase.from('rapports_duo').select('*, profiles!rapports_duo_vm_id_fkey(full_name, equipe_id)').order('jour', { ascending: false }).limit(50),
-      supabase.from('equipes').select('id, nom').order('nom'),
-      sessionsQuery
-    ])
-    setVms(pr ?? [])
-    setRapports((rd as unknown as RapportDuo[]) ?? [])
-    setEquipes(eq ?? [])
-    setSessions((ss as unknown as Session[]) ?? [])
-    if (!form.vm_id && pr?.length) setForm(f => ({ ...f, vm_id: pr[0].id }))
-    setLoading(false)
+    if(!session?.access_token)return
+    setLoading(true)
+    try{
+      const data=await provisitApi<{vms:Profile[];rapports:any[];equipes:EquipeOption[];sessions:any[]}>('/api/management/duo-reports',{token:session.access_token})
+      setVms(data.vms??[])
+      setRapports((data.rapports??[]).map(r=>({...r,profiles:{full_name:r.full_name,equipe_id:r.equipe_id}})) as RapportDuo[])
+      setEquipes(data.equipes??[])
+      setSessions((data.sessions??[]).map(s=>({...s,profiles:{full_name:s.full_name}})) as Session[])
+      if(!form.vm_id&&(data.vms??[]).length)setForm(f=>({...f,vm_id:data.vms[0].id}))
+    }catch(error){setNotice({type:'error',text:error instanceof Error?error.message:'Chargement des évaluations impossible.'})}
+    finally{setLoading(false)}
   }
 
-  useEffect(() => { void load() }, [profile?.id, profile?.role])
+  useEffect(() => { void load() }, [profile?.id, profile?.role, session?.access_token])
 
   const vmsFiltres = equipeFilter ? vms.filter(v => v.equipe_id === equipeFilter) : vms
   const rapportsFiltres = equipeFilter ? rapports.filter(r => r.profiles?.equipe_id === equipeFilter) : rapports
@@ -77,33 +70,23 @@ export default function ManagementRapportsDuo() {
 
   async function soumettre(e: React.FormEvent) {
     e.preventDefault()
-    if (!profile || !form.vm_id || !form.duo_session_id) return
-    setSaving(true)
-    setNotice(null)
-    const average = Math.round(CRITERES.reduce((sum, c) => sum + form[c.key], 0) / CRITERES.length)
+    if (!profile || !form.vm_id || !form.duo_session_id || !session?.access_token) return
+    setSaving(true);setNotice(null)
     const payload = {
-      superviseur_id: profile.id,
-      vm_id: form.vm_id,
-      duo_session_id: form.duo_session_id,
-      connaissance_produits: average,
-      maitrise_portefeuille: average,
-      relationnel: average,
+      vm_id: form.vm_id, duo_session_id: form.duo_session_id,
       preparation_visite: form.preparation_visite,
       utilisation_argumentaire: form.utilisation_argumentaire,
       gestion_objections: form.gestion_objections,
       obtention_engagement: form.obtention_engagement,
       posture_professionnelle: form.posture_professionnelle,
-      presence_terrain: form.presence_terrain,
-      commentaire: form.commentaire || null
+      presence_terrain: form.presence_terrain, commentaire: form.commentaire || ''
     }
-    const { error } = await supabase.from('rapports_duo').insert(payload as never)
-    setSaving(false)
-    if (error) setNotice({ type: 'error', text: error.message })
-    else {
-      setFormOpen(false)
-      setForm(EMPTY_FORM)
-      await load()
-    }
+    try{
+      await provisitApi('/api/management/duo-reports',{token:session.access_token,body:payload})
+      setFormOpen(false);setForm(EMPTY_FORM);await load()
+      setNotice({type:'success',text:'Évaluation VAD enregistrée.'})
+    }catch(error){setNotice({type:'error',text:error instanceof Error?error.message:'Enregistrement impossible.'})}
+    finally{setSaving(false)}
   }
 
   if (loading) return <div className="space-y-3"><Skeleton className="h-64" /><Skeleton className="h-40" /></div>
@@ -114,7 +97,7 @@ export default function ManagementRapportsDuo() {
       {equipes.length > 0 && <select value={equipeFilter} onChange={e => { setEquipeFilter(e.target.value); setForm(f => ({ ...f, vm_id: (e.target.value ? vms.filter(v => v.equipe_id === e.target.value) : vms)[0]?.id ?? '', duo_session_id: '' })) }} className="rounded-xl border border-ink-200 px-3.5 py-2 text-sm"><option value="">Toutes les équipes</option>{equipes.map(e => <option key={e.id} value={e.id}>{e.nom}</option>)}</select>}
     </div>
 
-    <Card className="border-royal-100 bg-royal-50/50"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm font-bold text-ink-800">Grille d'évaluation VAD</p><p className="text-xs text-ink-500">6 critères · notation de 1 à 5 · à renseigner après le VAD</p></div><Button size="sm" onClick={openForm} disabled={!sessions.length}>Évaluer un VAD</Button></div>{!sessions.length && <p className="mt-3 text-xs text-ink-400">Aucun VAD terminé n'est disponible pour le moment.</p>}</Card>
+    <Card className="border-royal-100 bg-royal-50/50"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm font-bold text-ink-800">Grille d'évaluation VAD</p><p className="text-xs text-ink-500">6 critères · notation de 1 à 5 · à renseigner après le VAD</p></div>{profile?.role === 'superviseur' && <Button size="sm" onClick={openForm} disabled={!sessions.length}>Évaluer un VAD</Button>}</div>{!sessions.length && <p className="mt-3 text-xs text-ink-400">Aucun VAD terminé n'est disponible pour le moment.</p>}</Card>
 
     <Modal open={formOpen} onClose={() => setFormOpen(false)} title="Évaluation du VAD" description="Renseignez les six critères observés pendant le VAD." maxWidth="max-w-2xl">
       <form onSubmit={soumettre} className="space-y-4">
