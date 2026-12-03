@@ -311,7 +311,7 @@ async function authLogout(request, env, origin) {
 
 
 function validIsoDate(value) {
-  return typeof value === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(value) &&
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
     !Number.isNaN(Date.parse(value + "T00:00:00Z"));
 }
 
