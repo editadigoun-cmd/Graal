@@ -628,7 +628,8 @@ async function vmDailySheet(request, env, origin, date) {
   const today=new Date(new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo"}).format(new Date())+"T12:00:00Z");
   const next=new Date(today); do{next.setUTCDate(next.getUTCDate()+1);}while([0,6].includes(next.getUTCDay()));
   const todayStr=today.toISOString().slice(0,10), nextStr=next.toISOString().slice(0,10);
-  if(date>todayStr)return json({error:"future_sheet_not_available"},403,origin);
+  const beninHour=Number(new Intl.DateTimeFormat("en-GB",{timeZone:"Africa/Porto-Novo",hour:"2-digit",hourCycle:"h23"}).format(new Date()));
+  if(date>todayStr && !(beninHour>=20 && date===nextStr))return json({error:"future_sheet_not_available"},403,origin);
   const weekday=["DIMANCHE","LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"][day.getUTCDay()];
   if(!["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"].includes(weekday))return json({error:"invalid_weekday"},400,origin);
   const monday=new Date(day);monday.setUTCDate(monday.getUTCDate()-((day.getUTCDay()+6)%7));
