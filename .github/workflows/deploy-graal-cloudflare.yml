@@ -23,6 +23,15 @@ jobs:
         run: npm run build
         env:
           VITE_APP_TIMEZONE: Africa/Porto-Novo
+      - name: Check that all frontend screens use Cloudflare APIs
+        id: migration_gate
+        run: |
+          if grep -R -nE "from ['\\"](@/lib/supabase|\\./supabase)['\\"]" src --include='*.ts' --include='*.tsx'; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Frontend deployment skipped: legacy Supabase data modules remain."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install API Worker dependencies
         working-directory: workers/provisit-api
         run: npm install --no-audit --no-fund
@@ -43,6 +52,7 @@ jobs:
           curl --fail --silent --show-error https://provisit-api.ccds22431.workers.dev/health
           curl --fail --silent --show-error https://provisit-api.ccds22431.workers.dev/ready | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s);if(!r.ok)process.exit(1);console.log('D1 readiness OK:',r.checks)})"
       - name: Deploy frontend Worker and static assets
+        if: steps.migration_gate.outputs.ready == 'true'
         run: npx wrangler@4 deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
