@@ -3,7 +3,7 @@ import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { IconCalendar, IconClock, IconTrendingUp, IconCheck, IconUsers } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import type { Database } from '@/types/database'
 
 type Parametre = Database['public']['Tables']['parametres']['Row']
@@ -21,6 +21,12 @@ type Group = {
 
 type QuotaCible = Database['public']['Tables']['quotas_cibles']['Row']
 type PoidsSpecialite = Database['public']['Tables']['poids_specialite_visite']['Row']
+
+async function managementSettingsApi<T>(body?: unknown, query = ''): Promise<T> {
+  const token = localStorage.getItem('provisit_access_token')
+  if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous.')
+  return provisitApi<T>(`/api/management/settings${query}`, { token, ...(body === undefined ? {} : { body }) })
+}
 type Specialite = Database['public']['Enums']['specialite_client']
 type Equipe = Database['public']['Tables']['equipes']['Row']
 
@@ -107,26 +113,30 @@ function CiblesPonderationsPanel() {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    void Promise.all([
-      supabase.from('equipes').select('*').order('nom'),
-      supabase.from('profiles').select('id, full_name, equipe_id').eq('role', 'vm').eq('actif', true).order('full_name')
-    ]).then(([e, v]) => {
-      setEquipes(e.data ?? [])
-      setVms(v.data ?? [])
-      if (e.data?.length) setEquipeId(e.data[0].id)
-      setLoading(false)
-    })
+    let alive = true
+    void managementSettingsApi<{ equipes: Equipe[]; vms: { id: string; full_name: string; equipe_id: string | null }[] }>()
+      .then(result => {
+        if (!alive) return
+        setEquipes(result.equipes ?? [])
+        setVms(result.vms ?? [])
+        if (result.equipes?.length) setEquipeId(result.equipes[0].id)
+      })
+      .catch(err => { if (alive) setError(err instanceof Error ? err.message : 'Chargement des équipes impossible.') })
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
   }, [])
 
   useEffect(() => {
     if (!equipeId) return
-    void Promise.all([
-      supabase.from('quotas_cibles').select('*').eq('equipe_id', equipeId).order('ordre'),
-      supabase.from('poids_specialite_visite').select('*').eq('equipe_id', equipeId)
-    ]).then(([q, p]) => {
-      setQuotas(q.data ?? [])
-      setPoids((p.data ?? []).sort((a, b) => SPECIALITE_LABEL[a.specialite].localeCompare(SPECIALITE_LABEL[b.specialite])))
-    })
+    let alive = true
+    void managementSettingsApi<{ quotas: QuotaCible[]; poids: PoidsSpecialite[] }>(
+      undefined, `?equipe_id=${encodeURIComponent(equipeId)}`
+    ).then(result => {
+      if (!alive) return
+      setQuotas(result.quotas ?? [])
+      setPoids((result.poids ?? []).sort((a, b) => SPECIALITE_LABEL[a.specialite].localeCompare(SPECIALITE_LABEL[b.specialite])))
+    }).catch(err => { if (alive) setError(err instanceof Error ? err.message : 'Chargement des quotas impossible.') })
+    return () => { alive = false }
   }, [equipeId])
 
   useEffect(() => {
@@ -134,17 +144,17 @@ function CiblesPonderationsPanel() {
     let alive = true
     async function charger() {
       const vm = vms.find(x => x.id === vmId)
-      const [q, p] = await Promise.all([
-        supabase.from('vm_quotas_cibles').select('*').eq('vm_id', vmId).order('ordre'),
-        supabase.from('vm_poids_specialite_visite').select('*').eq('vm_id', vmId)
-      ])
+      const result = await managementSettingsApi<{ vm_quotas: QuotaCible[]; vm_poids: PoidsSpecialite[] }>(
+        undefined, `?equipe_id=${encodeURIComponent(equipeId)}&vm_id=${encodeURIComponent(vmId)}`
+      )
       if (!alive) return
-      const overrides = (q.data?.length ?? 0) > 0 || (p.data?.length ?? 0) > 0
+      const q = result.vm_quotas ?? [], p = result.vm_poids ?? []
+      const overrides = q.length > 0 || p.length > 0
       setHasVmOverride(overrides)
       const teamQ = quotas.length ? quotas : []
       const teamP = poids.length ? poids : []
-      setVmQuotas(q.data?.length ? q.data : teamQ.map(x => ({ cible: x.cible, libelle: x.libelle, quota_hebdomadaire: x.quota_hebdomadaire, ordre: x.ordre })))
-      setVmPoids(p.data?.length ? p.data : teamP.map(x => ({ specialite: x.specialite, poids: x.poids })))
+      setVmQuotas(q.length ? q : teamQ.map(x => ({ cible: x.cible, libelle: x.libelle, quota_hebdomadaire: x.quota_hebdomadaire, ordre: x.ordre })))
+      setVmPoids(p.length ? p : teamP.map(x => ({ specialite: x.specialite, poids: x.poids })))
       if (vm?.equipe_id && vm.equipe_id !== equipeId) setError('Le VM sélectionné appartient à une autre équipe. Sélectionnez son équipe pour afficher ses valeurs héritées.')
     }
     void charger()
@@ -153,49 +163,40 @@ function CiblesPonderationsPanel() {
 
   async function sauvegarderQuotas() {
     setSavingQuotas(true); setError(null)
-    const resultats = await Promise.all(quotas.map(q => supabase.from('quotas_cibles').update({ quota_hebdomadaire: q.quota_hebdomadaire }).eq('equipe_id', q.equipe_id).eq('cible', q.cible)))
-    setSavingQuotas(false)
-    const erreur = resultats.find(r => r.error)?.error
-    if (erreur) { setError(erreur.message); return }
-    setSavedQuotas(true); setTimeout(() => setSavedQuotas(false), 2000)
+    try {
+      await managementSettingsApi({ action: 'save_team_quotas', equipe_id: equipeId, quotas })
+      setSavedQuotas(true); setTimeout(() => setSavedQuotas(false), 2000)
+    } catch (err) { setError(err instanceof Error ? err.message : 'Enregistrement des quotas impossible.') }
+    finally { setSavingQuotas(false) }
   }
 
   async function sauvegarderPoids() {
     setSavingPoids(true); setError(null)
-    const resultats = await Promise.all(poids.map(p => supabase.from('poids_specialite_visite').update({ poids: p.poids }).eq('equipe_id', p.equipe_id).eq('specialite', p.specialite)))
-    setSavingPoids(false)
-    const erreur = resultats.find(r => r.error)?.error
-    if (erreur) { setError(erreur.message); return }
-    setSavedPoids(true); setTimeout(() => setSavedPoids(false), 2000)
+    try {
+      await managementSettingsApi({ action: 'save_team_weights', equipe_id: equipeId, poids })
+      setSavedPoids(true); setTimeout(() => setSavedPoids(false), 2000)
+    } catch (err) { setError(err instanceof Error ? err.message : 'Enregistrement des pondérations impossible.') }
+    finally { setSavingPoids(false) }
   }
 
   async function sauvegarderVm() {
     if (!vmId) return
     setSavingVm(true); setError(null)
-    const [delQ, delP] = await Promise.all([
-      supabase.from('vm_quotas_cibles').delete().eq('vm_id', vmId),
-      supabase.from('vm_poids_specialite_visite').delete().eq('vm_id', vmId)
-    ])
-    if (delQ.error || delP.error) { setSavingVm(false); setError(delQ.error?.message ?? delP.error?.message ?? 'Erreur de suppression'); return }
-    const [q, p] = await Promise.all([
-      supabase.from('vm_quotas_cibles').insert(vmQuotas.map(x => ({ ...x, vm_id: vmId }))),
-      supabase.from('vm_poids_specialite_visite').insert(vmPoids.map(x => ({ ...x, vm_id: vmId })))
-    ])
-    setSavingVm(false)
-    if (q.error || p.error) { setError(q.error?.message ?? p.error?.message ?? 'Enregistrement impossible'); return }
-    setHasVmOverride(true); setSavedVm(true); setTimeout(() => setSavedVm(false), 2000)
+    try {
+      await managementSettingsApi({ action: 'save_vm_overrides', vm_id: vmId, quotas: vmQuotas, poids: vmPoids })
+      setHasVmOverride(true); setSavedVm(true); setTimeout(() => setSavedVm(false), 2000)
+    } catch (err) { setError(err instanceof Error ? err.message : 'Enregistrement des exceptions VM impossible.') }
+    finally { setSavingVm(false) }
   }
 
   async function reinitialiserVm() {
     if (!vmId) return
     setSavingVm(true); setError(null)
-    const [q, p] = await Promise.all([
-      supabase.from('vm_quotas_cibles').delete().eq('vm_id', vmId),
-      supabase.from('vm_poids_specialite_visite').delete().eq('vm_id', vmId)
-    ])
+    try {
+      await managementSettingsApi({ action: 'reset_vm_overrides', vm_id: vmId })
+      setHasVmOverride(false)
+    } catch (err) { setSavingVm(false); setError(err instanceof Error ? err.message : 'Réinitialisation impossible'); return }
     setSavingVm(false)
-    if (q.error || p.error) { setError(q.error?.message ?? p.error?.message ?? 'Réinitialisation impossible'); return }
-    setHasVmOverride(false)
     const vm = vms.find(x => x.id === vmId)
     const teamQ = quotas
     const teamP = poids
@@ -268,10 +269,15 @@ export default function ManagementParametres() {
   const [activeTab, setActiveTab] = useState(GROUPS[0].title)
 
   useEffect(() => {
-    void supabase.from('parametres').select('*').order('key').then(({ data }: { data: Parametre[] | null }) => {
-      setValeurs(Object.fromEntries((data ?? []).map(p => [p.key, String(p.value).replace(/^"|"$/g, '')])))
-      setLoading(false)
-    })
+    let alive = true
+    void managementSettingsApi<{ parametres: Parametre[] }>()
+      .then(result => {
+        if (!alive) return
+        setValeurs(Object.fromEntries((result.parametres ?? []).map(p => [p.key, String(p.value).replace(/^"|"$/g, '')])))
+      })
+      .catch(err => { if (alive) setSaveError(err instanceof Error ? err.message : 'Chargement des paramètres impossible.') })
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
   }, [])
 
   async function sauvegarderGroupe(group: Group) {
@@ -288,15 +294,12 @@ export default function ManagementParametres() {
       setSaveError(error instanceof Error ? error.message : 'Valeur JSON invalide.')
       return
     }
-    const resultats = await Promise.all(updates.map(({ key, value }) =>
-      supabase.from('parametres').update({ value }).eq('key', key).select('key')
-    ))
-    setSaving(null)
-    const erreur = resultats.find(r => r.error)?.error
-    if (erreur) { setSaveError(erreur.message); return }
-    const missing = resultats.find(r => !r.data?.length)
-    if (missing) { setSaveError('Un paramètre n’existe pas en base. Rechargez la page ou contactez l’administrateur technique.'); return }
-    setSaved(group.title); setTimeout(() => setSaved(null), 2000)
+    try {
+      await managementSettingsApi({ action: 'save_parameters', updates })
+      setSaved(group.title); setTimeout(() => setSaved(null), 2000)
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Enregistrement des paramètres impossible.')
+    } finally { setSaving(null) }
   }
 
   if (loading) return <div className="space-y-4"><Skeleton className="h-10" /><Skeleton className="h-64" /></div>
