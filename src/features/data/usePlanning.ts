@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { isoWeekMonday } from '@/lib/time'
 import dayjs from 'dayjs'
@@ -53,7 +52,7 @@ export function usePlanning() {
     if (!hasLoaded.current) setLoading(true)
     setError(null)
     const vmId = session.user.id
-    // Afficher immédiatement le dernier planning local pendant que Supabase
+    // Afficher immédiatement le dernier planning local pendant que Cloudflare
     // actualise les données en arrière-plan. Le cache est privé à ce VM.
     const cached = await getOfflineSnapshot<PlanningSnapshot>(vmId, 'planning')
     if (cached && !hasLoaded.current) {
