@@ -2636,6 +2636,91 @@ async function managementProgrammes(request, env, origin) {
   return json(result,200,origin);
 }
 
+
+async function managementSettings(request,env,origin){
+  const session=await authenticatedSession(request,env);
+  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+  if(session.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+  const db=env.PROVISIT_DB;
+  if(request.method==="GET"){
+    const url=new URL(request.url),equipeId=url.searchParams.get("equipe_id")||"",vmId=url.searchParams.get("vm_id")||"";
+    const [parametres,equipes,vms,quotas,poids,vmQuotas,vmPoids]=await Promise.all([
+      db.prepare("SELECT key,value,description,updated_at FROM parametres ORDER BY key").all(),
+      db.prepare("SELECT * FROM equipes ORDER BY nom").all(),
+      db.prepare("SELECT id,full_name,equipe_id FROM profiles WHERE role='vm' AND actif=1 ORDER BY full_name").all(),
+      equipeId?db.prepare("SELECT * FROM quotas_cibles WHERE equipe_id=? ORDER BY ordre").bind(equipeId).all():{results:[]},
+      equipeId?db.prepare("SELECT * FROM poids_specialite_visite WHERE equipe_id=?").bind(equipeId).all():{results:[]},
+      vmId?db.prepare("SELECT * FROM vm_quotas_cibles WHERE vm_id=? ORDER BY ordre").bind(vmId).all():{results:[]},
+      vmId?db.prepare("SELECT * FROM vm_poids_specialite_visite WHERE vm_id=?").bind(vmId).all():{results:[]}
+    ]);
+    return json({parametres:parametres.results||[],equipes:equipes.results||[],vms:vms.results||[],quotas:quotas.results||[],poids:poids.results||[],vm_quotas:vmQuotas.results||[],vm_poids:vmPoids.results||[]},200,origin);
+  }
+  if(request.method!=="POST")return json({error:"method_not_allowed"},405,origin);
+  const body=await requestJson(request),action=body?.action,now=new Date().toISOString();
+  if(action==="save_parameters"){
+    const updates=Array.isArray(body.updates)?body.updates:[];
+    if(!updates.length||updates.length>40)return json({error:"invalid_parameter_updates"},400,origin);
+    for(const item of updates){
+      if(typeof item?.key!=="string"||item.key.length>120)return json({error:"invalid_parameter_key"},400,origin);
+      const value=JSON.stringify(item.value);
+      const result=await db.prepare("UPDATE parametres SET value=?,updated_at=?,updated_by=? WHERE key=?").bind(value,now,session.id,item.key).run();
+      if(!Number(result.meta?.changes||0))return json({error:"parameter_not_found",key:item.key},404,origin);
+    }
+    return json({ok:true,updated:updates.length},200,origin);
+  }
+  if(action==="save_team_quotas"){
+    const equipeId=String(body.equipe_id||""),rows=Array.isArray(body.quotas)?body.quotas:[];
+    if(!equipeId||!rows.length||rows.length>40)return json({error:"invalid_team_quotas"},400,origin);
+    for(const row of rows){
+      const quota=Number(row.quota_hebdomadaire);
+      if(typeof row.cible!=="string"||!Number.isFinite(quota)||quota<0||quota>1000)return json({error:"invalid_quota"},400,origin);
+      await db.prepare("UPDATE quotas_cibles SET quota_hebdomadaire=? WHERE equipe_id=? AND cible=?").bind(quota,equipeId,row.cible).run();
+    }
+    return json({ok:true,updated:rows.length},200,origin);
+  }
+  if(action==="save_team_weights"){
+    const equipeId=String(body.equipe_id||""),rows=Array.isArray(body.poids)?body.poids:[];
+    if(!equipeId||rows.length>40)return json({error:"invalid_team_weights"},400,origin);
+    for(const row of rows){
+      const weight=Number(row.poids);
+      if(typeof row.specialite!=="string"||!Number.isFinite(weight)||weight<0||weight>100)return json({error:"invalid_specialty_weight"},400,origin);
+      await db.prepare("UPDATE poids_specialite_visite SET poids=? WHERE equipe_id=? AND specialite=?").bind(weight,equipeId,row.specialite).run();
+    }
+    return json({ok:true,updated:rows.length},200,origin);
+  }
+  if(action==="save_vm_overrides"){
+    const vmId=String(body.vm_id||""),quotas=Array.isArray(body.quotas)?body.quotas:[],weights=Array.isArray(body.poids)?body.poids:[];
+    const vm=await db.prepare("SELECT id FROM profiles WHERE id=? AND role='vm' AND actif=1 LIMIT 1").bind(vmId).first();
+    if(!vm||quotas.length>40||weights.length>40)return json({error:"invalid_vm_overrides"},400,origin);
+    await db.batch([
+      db.prepare("DELETE FROM vm_quotas_cibles WHERE vm_id=?").bind(vmId),
+      db.prepare("DELETE FROM vm_poids_specialite_visite WHERE vm_id=?").bind(vmId)
+    ]);
+    for(const row of quotas){
+      const quota=Number(row.quota_hebdomadaire);
+      if(typeof row.cible!=="string"||typeof row.libelle!=="string"||!Number.isFinite(quota)||quota<0||quota>1000)return json({error:"invalid_vm_quota"},400,origin);
+      await db.prepare("INSERT INTO vm_quotas_cibles(vm_id,cible,libelle,quota_hebdomadaire,ordre) VALUES(?,?,?,?,?)").bind(vmId,row.cible,row.libelle,quota,Number(row.ordre)||0).run();
+    }
+    for(const row of weights){
+      const weight=Number(row.poids);
+      if(typeof row.specialite!=="string"||!Number.isFinite(weight)||weight<0||weight>100)return json({error:"invalid_vm_specialty_weight"},400,origin);
+      await db.prepare("INSERT INTO vm_poids_specialite_visite(vm_id,specialite,poids) VALUES(?,?,?)").bind(vmId,row.specialite,weight).run();
+    }
+    return json({ok:true,quotas:quotas.length,poids:weights.length},200,origin);
+  }
+  if(action==="reset_vm_overrides"){
+    const vmId=String(body.vm_id||"");
+    const vm=await db.prepare("SELECT id FROM profiles WHERE id=? AND role='vm' LIMIT 1").bind(vmId).first();
+    if(!vm)return json({error:"vm_not_found"},404,origin);
+    await db.batch([
+      db.prepare("DELETE FROM vm_quotas_cibles WHERE vm_id=?").bind(vmId),
+      db.prepare("DELETE FROM vm_poids_specialite_visite WHERE vm_id=?").bind(vmId)
+    ]);
+    return json({ok:true},200,origin);
+  }
+  return json({error:"unknown_settings_action"},400,origin);
+}
+
 async function managementActivity(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({error:"session_invalid"},401,origin);
@@ -2859,6 +2944,7 @@ export default {
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/send-fcm" && request.method === "POST") return sendFcmNotification(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
+    if (url.pathname === "/api/management/settings" && ["GET","POST"].includes(request.method)) return managementSettings(request, env, origin || "");
     if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
     if (url.pathname === "/api/management/monthly-deadlines" && ["GET","POST"].includes(request.method)) return managementMonthlyDeadlines(request, env, origin || "");
     if (url.pathname === "/api/management/activity-plans" && ["GET","POST"].includes(request.method)) return managementActivityPlans(request, env, origin || "");
