@@ -481,23 +481,83 @@ async function vmToday(request, env, origin, date) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
   if (!validIsoDate(date)) return json({ error: "invalid_date" }, 400, origin);
-  const weekday = new Intl.DateTimeFormat("fr-FR", { weekday: "long", timeZone: "Africa/Porto-Novo" })
-    .format(new Date(date + "T12:00:00Z")).toLocaleUpperCase("fr-FR");
-  const programme = await env.PROVISIT_DB.prepare(
-    "SELECT id FROM programmes_hebdomadaires WHERE vm_id = ? AND semaine_debut <= ? ORDER BY semaine_debut DESC LIMIT 1"
-  ).bind(auth.session.id, date).first();
-  if (!programme) return json({ date, jour: weekday, lignes: [] }, 200, origin);
-  const rows = await env.PROVISIT_DB.prepare(
-    `SELECT pl.id AS programme_ligne_id, pl.jour, pl.type_visite, pl.ordre,
-            c.id AS client_id, c.nom AS client_nom, c.centre, c.specialite, c.potentiel,
-            v.id AS visite_id, v.statut AS visite_statut, v.horodatage
+
+  const target = new Date(date + "T12:00:00Z");
+  const weekdayNames = ["DIMANCHE", "LUNDI", "MARDI", "MERCREDI", "JEUDI", "VENDREDI", "SAMEDI"];
+  const weekday = weekdayNames[target.getUTCDay()];
+  const monday = new Date(target);
+  const mondayOffset = (target.getUTCDay() + 6) % 7;
+  monday.setUTCDate(monday.getUTCDate() - mondayOffset);
+  const weekStart = monday.toISOString().slice(0, 10);
+
+  const result = await env.PROVISIT_DB.prepare(
+    `SELECT pl.id AS programme_ligne_id, pl.programme_id, pl.client_id,
+            pl.jour, pl.type_visite, pl.ordre,
+            ph.vm_id, ph.semaine_debut, ph.statut AS programme_statut,
+            c.nom AS client_nom, c.centre, c.specialite, c.potentiel,
+            v.id AS visite_id, v.statut AS visite_statut, v.horodatage,
+            mvm.id AS motif_manquant_id,
+            vr.id AS report_id, vr.jour_report AS date_report
      FROM programme_lignes pl
+     JOIN programmes_hebdomadaires ph ON ph.id = pl.programme_id
      JOIN clients c ON c.id = pl.client_id
-     LEFT JOIN visites v ON v.programme_ligne_id = pl.id AND v.vm_id = ?
-     WHERE pl.programme_id = ? AND upper(pl.jour) = ?
+     LEFT JOIN visites v ON v.programme_ligne_id = pl.id AND v.vm_id = ph.vm_id
+     LEFT JOIN visite_manquante_motifs mvm ON mvm.programme_ligne_id = pl.id
+     LEFT JOIN visites_reportees vr ON vr.programme_ligne_id = pl.id AND vr.vm_id = ph.vm_id
+     WHERE ph.vm_id = ? AND ph.semaine_debut = ?
+       AND (
+         ph.statut IN ('VALIDE', 'VERROUILLE')
+         OR EXISTS (
+           SELECT 1 FROM programme_jours_validation pjv
+           WHERE pjv.programme_id = ph.id AND pjv.jour = pl.jour AND pjv.statut = 'VALIDE'
+         )
+       )
      ORDER BY pl.ordre`
-  ).bind(auth.session.id, programme.id, weekday).all();
-  return json({ date, jour: weekday, lignes: rows.results || [] }, 200, origin);
+  ).bind(auth.session.id, weekStart).all();
+
+  const offsets = {
+    LUNDI: 0, MONDAY: 0,
+    MARDI: 1, TUESDAY: 1,
+    MERCREDI: 2, WEDNESDAY: 2,
+    JEUDI: 3, THURSDAY: 3,
+    VENDREDI: 4, FRIDAY: 4,
+    SAMEDI: 5, SATURDAY: 5,
+    DIMANCHE: 6, SUNDAY: 6
+  };
+  const lignes = (result.results || []).flatMap(row => {
+    const dayName = String(row.jour || "").trim().toLocaleUpperCase("fr-FR");
+    const offset = offsets[dayName];
+    if (offset === undefined) return [];
+    const sourceDate = new Date(weekStart + "T12:00:00Z");
+    sourceDate.setUTCDate(sourceDate.getUTCDate() + offset);
+    const dateSource = sourceDate.toISOString().slice(0, 10);
+    const dateVisite = row.date_report || dateSource;
+    if (dateVisite !== date) return [];
+    const statutReel = row.visite_statut ||
+      (row.motif_manquant_id && !row.report_id ? "NON_FAITE" : "EN_ATTENTE");
+    return [{
+      programme_ligne_id: row.programme_ligne_id,
+      programme_id: row.programme_id,
+      vm_id: row.vm_id,
+      semaine_debut: row.semaine_debut,
+      jour: row.jour,
+      date_visite: dateVisite,
+      client_id: row.client_id,
+      client_nom: row.client_nom,
+      potentiel: row.potentiel,
+      specialite: row.specialite,
+      type_visite: row.type_visite,
+      programme_statut: row.programme_statut,
+      visite_id: row.visite_id,
+      statut_reel: statutReel,
+      reportee: Boolean(row.report_id),
+      date_report: row.date_report,
+      centre: row.centre,
+      visite_statut: row.visite_statut,
+      horodatage: row.horodatage
+    }];
+  });
+  return json({ date, jour: weekday, lignes }, 200, origin);
 }
 
 export default {
