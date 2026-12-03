@@ -1240,16 +1240,20 @@ async function syncVmClosure(request, env, origin) {
       "INSERT INTO rapports_journaliers_vm (id, vm_id, jour, type_rapport, points_forts, constat_prescription, points_faibles, commandes_obtenues, ventes_obtenues, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).bind(crypto.randomUUID(), auth.session.id, jour, rapport.type_rapport, rapport.points_forts.trim(), rapport.constat_prescription.trim(), rapport.points_faibles || null, rapport.commandes_obtenues || null, rapport.ventes_obtenues || null, now, now));
   }
-  statements.push(env.PROVISIT_DB.prepare(
-    `INSERT INTO clotures_journalieres
-      (id, vm_id, jour, statut, heure_cloture, photo_path, photo_horodatage, photo_latitude, photo_longitude, en_retard, created_at, photo_paths)
-     VALUES (?, ?, ?, 'CLOTUREE', ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(vm_id, jour) DO UPDATE SET
-       statut = 'CLOTUREE', heure_cloture = excluded.heure_cloture, photo_path = excluded.photo_path,
-       photo_horodatage = excluded.photo_horodatage, photo_latitude = excluded.photo_latitude,
-       photo_longitude = excluded.photo_longitude, en_retard = excluded.en_retard, photo_paths = excluded.photo_paths
-     WHERE clotures_journalieres.statut = 'EN_ATTENTE'`
-  ).bind(crypto.randomUUID(), auth.session.id, jour, now, paths[0], now, latitude, longitude, late, now, JSON.stringify(paths)));
+  if (existingClosure) {
+    statements.push(env.PROVISIT_DB.prepare(
+      `UPDATE clotures_journalieres
+       SET statut = 'CLOTUREE', heure_cloture = ?, photo_path = ?, photo_horodatage = ?,
+           photo_latitude = ?, photo_longitude = ?, en_retard = ?, photo_paths = ?
+       WHERE vm_id = ? AND jour = ? AND statut = 'EN_ATTENTE'`
+    ).bind(now, paths[0], now, latitude, longitude, late, JSON.stringify(paths), auth.session.id, jour));
+  } else {
+    statements.push(env.PROVISIT_DB.prepare(
+      `INSERT INTO clotures_journalieres
+       (id, vm_id, jour, statut, heure_cloture, photo_path, photo_horodatage, photo_latitude, photo_longitude, en_retard, created_at, photo_paths)
+       VALUES (?, ?, ?, 'CLOTUREE', ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(crypto.randomUUID(), auth.session.id, jour, now, paths[0], now, latitude, longitude, late, now, JSON.stringify(paths)));
+  }
   try {
     await env.PROVISIT_DB.batch(statements);
   } catch (error) {
