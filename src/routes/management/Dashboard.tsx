@@ -75,23 +75,22 @@ export default function ManagementDashboard() {
       const semaineProchaine = isoWeekMonday(nowBenin().add(7, 'day')).format('YYYY-MM-DD')
       const token = localStorage.getItem('provisit_access_token')
       if (!token) throw new Error('Session Provisit introuvable.')
-      const cloudProgress = await provisitApi<{
-        progress: VmProgress[]
-        equipes: { id: string; nom: string }[]
-      }>('/api/management/dashboard/progress', { token })
+      const [cloudProgress, cloudOverview] = await Promise.all([
+        provisitApi<{ progress: VmProgress[]; equipes: { id: string; nom: string }[] }>('/api/management/dashboard/progress', { token }),
+        provisitApi<{
+          alertes: { id: string; titre: string; corps: string | null; created_at: string }[]
+          clotures: ClotureRow[]
+          programmes_semaine_prochaine: string[]
+          anniversaires: { id: string; full_name: string; role: string; date_anniversaire: string }[]
+          superviseur_visites: number
+        }>('/api/management/dashboard/overview', { token })
+      ])
       // Requête volontairement sans embed equipes(nom) : cette combinaison précise
       // (filtre role=eq.vm + jointure) ne renvoyait jamais de réponse observable dans les
       // logs Supabase (uniquement le préflight CORS, jamais le GET), laissant `profiles`
       // à null et donc TOUTES les statistiques du dashboard à zéro en permanence. On
       // reconstruit le nom d'équipe côté client à partir de la liste `equipes` déjà chargée
       // séparément (nécessaire de toute façon pour le filtre), ce qui évite l'embed fragile.
-      const [{ data: notifs }, { data: clo }, { data: progSemaine }, { data: staffBirthday }] = await Promise.all([
-        supabase.from('notifications').select('id, titre, corps, created_at').order('created_at', { ascending: false }).limit(8),
-        supabase.from('clotures_journalieres').select('id, vm_id, statut, heure_cloture, photo_path, en_retard, profiles(full_name)').eq('jour', today),
-        supabase.from('programmes_hebdomadaires').select('vm_id').eq('semaine_debut', semaineProchaine),
-        supabase.from('anniversaires_collaborateurs').select('id, nom, date_anniversaire').order('date_anniversaire')
-      ])
-
       const visibleProfiles = cloudProgress.progress ?? []
       const visibleEquipes = cloudProgress.equipes ?? []
 
@@ -101,19 +100,16 @@ export default function ManagementDashboard() {
         equipe: p.equipe_id ? equipeNomById[p.equipe_id] ?? p.equipe ?? null : null
       }))
       setProgress(merged)
-      setAlertes(notifs ?? [])
-      setClotures((clo as unknown as ClotureRow[]) ?? [])
+      setAlertes(cloudOverview.alertes ?? [])
+      setClotures((cloudOverview.clotures ?? []).map((row) => ({ ...row, profiles: { full_name: (row as any).vm_name } })))
       setEquipes(visibleEquipes)
       const vmEquipeMap = Object.fromEntries(visibleProfiles.map((p) => [p.vm_id, p.equipe_id as string | null]))
       setVmEquipeById(vmEquipeMap)
 
-      const vmIdsAvecProgramme = new Set((progSemaine ?? []).map((pr) => pr.vm_id))
-      setAnniversaires((staffBirthday ?? []).map((a: any) => ({ id: a.id, full_name: a.nom, role: 'vm', date_anniversaire: a.date_anniversaire })) as { id: string; full_name: string; role: string; date_anniversaire: string }[])
+      const vmIdsAvecProgramme = new Set(cloudOverview.programmes_semaine_prochaine ?? [])
+      setAnniversaires(cloudOverview.anniversaires ?? [])
 
-      if (profile?.role === 'superviseur') {
-        const { count } = await supabase.from('visites').select('id', { count: 'exact', head: true }).eq('vm_id', profile.id).eq('jour', today).eq('statut', 'REALISEE')
-        setSuperviseurVisites(count ?? 0)
-      }
+      if (profile?.role === 'superviseur') setSuperviseurVisites(cloudOverview.superviseur_visites ?? 0)
 
       setVmsSansPlanning(
         visibleProfiles
