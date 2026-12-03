@@ -85,25 +85,15 @@ export default function ManagementDashboard() {
       // à null et donc TOUTES les statistiques du dashboard à zéro en permanence. On
       // reconstruit le nom d'équipe côté client à partir de la liste `equipes` déjà chargée
       // séparément (nécessaire de toute façon pour le filtre), ce qui évite l'embed fragile.
-      const [{ data: profiles }, { data: notifs }, { data: clo }, { data: eq }, { data: progSemaine }, { data: staffBirthday }, { data: supervisorLinks }] = await Promise.all([
-        supabase.from('profiles').select('id, full_name, equipe_id').eq('role', 'vm'),
+      const [{ data: notifs }, { data: clo }, { data: progSemaine }, { data: staffBirthday }] = await Promise.all([
         supabase.from('notifications').select('id, titre, corps, created_at').order('created_at', { ascending: false }).limit(8),
         supabase.from('clotures_journalieres').select('id, vm_id, statut, heure_cloture, photo_path, en_retard, profiles(full_name)').eq('jour', today),
-        supabase.from('equipes').select('id, nom').order('nom'),
         supabase.from('programmes_hebdomadaires').select('vm_id').eq('semaine_debut', semaineProchaine),
-        supabase.from('anniversaires_collaborateurs').select('id, nom, date_anniversaire').order('date_anniversaire'),
-        (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs')
-          ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id', profile.id)
-          : Promise.resolve({ data: [] as { equipe_id: string }[] })
+        supabase.from('anniversaires_collaborateurs').select('id, nom, date_anniversaire').order('date_anniversaire')
       ])
 
-      const supervisedIds = new Set((supervisorLinks ?? []).map((x) => x.equipe_id))
-      const visibleProfiles = (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs')
-        ? (profiles ?? []).filter((p) => p.equipe_id && supervisedIds.has(p.equipe_id))
-        : (profiles ?? [])
-      const visibleEquipes = (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs')
-        ? (eq ?? []).filter((e) => supervisedIds.has(e.id))
-        : (eq ?? [])
+      const visibleProfiles = cloudProgress.progress ?? []
+      const visibleEquipes = cloudProgress.equipes ?? []
 
       const equipeNomById = Object.fromEntries(visibleEquipes.map((e) => [e.id, e.nom]))
       const merged: VmProgress[] = (cloudProgress.progress ?? []).map((p) => ({
