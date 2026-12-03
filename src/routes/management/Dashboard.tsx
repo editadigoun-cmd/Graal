@@ -104,7 +104,7 @@ export default function ManagementDashboard() {
       setAlertes(notifs ?? [])
       setClotures((clo as unknown as ClotureRow[]) ?? [])
       setEquipes(visibleEquipes)
-      const vmEquipeMap = Object.fromEntries(visibleProfiles.map((p) => [p.id, p.equipe_id as string | null]))
+      const vmEquipeMap = Object.fromEntries(visibleProfiles.map((p) => [p.vm_id, p.equipe_id as string | null]))
       setVmEquipeById(vmEquipeMap)
 
       const vmIdsAvecProgramme = new Set((progSemaine ?? []).map((pr) => pr.vm_id))
@@ -117,8 +117,8 @@ export default function ManagementDashboard() {
 
       setVmsSansPlanning(
         visibleProfiles
-          .filter((p) => !vmIdsAvecProgramme.has(p.id))
-          .map((p) => ({ id: p.id, full_name: p.full_name, equipe: p.equipe_id ? equipeNomById[p.equipe_id] ?? null : null, equipe_id: p.equipe_id ?? null }))
+          .filter((p) => !vmIdsAvecProgramme.has(p.vm_id))
+          .map((p) => ({ id: p.vm_id, full_name: p.full_name, equipe: p.equipe_id ? equipeNomById[p.equipe_id] ?? null : null, equipe_id: p.equipe_id ?? null }))
       )
 
       const moisCourant = nowBenin().format('YYYY-MM-01')
@@ -127,7 +127,7 @@ export default function ManagementDashboard() {
           .eq('frequence_respectee', false).not('vm_id', 'is', null),
         supabase.from('justifications_frequence').select('client_id, vm_id').eq('mois', moisCourant)
       ])
-      const vmNomById = Object.fromEntries(visibleProfiles.map((p: any) => [p.id, p.full_name]))
+      const vmNomById = Object.fromEntries(visibleProfiles.map((p: any) => [p.vm_id, p.full_name]))
       setSousVisites(
         (freq ?? [])
           .filter((f): f is typeof f & { client_id: string; nom: string; potentiel: string; vm_id: string } =>
