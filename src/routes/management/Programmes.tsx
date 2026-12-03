@@ -5,7 +5,6 @@ import { Badge, PotentielBadge } from '@/components/ui/Badge'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatCard } from '@/components/ui/StatCard'
 import { IconCheckCircle, IconX, IconClock, IconCalendar, IconPill, IconUsers, IconAlert, IconSend, IconEye } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
 import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { isoWeekMonday, nowBenin, deadlineSoumission } from '@/lib/time'
@@ -141,35 +140,29 @@ export default function ManagementProgrammes() {
     return () => window.clearInterval(refresh)
   }, [])
 
+  async function programmeAction(body: Record<string, unknown>) {
+    const token=localStorage.getItem('provisit_access_token')
+    if(!token)throw new Error('Session expirée. Reconnectez-vous.')
+    return provisitApi<any>('/api/management/programmes',{token,method:'POST',body})
+  }
+
   const deadlinePassee = (semaineDebut: string) => nowBenin().isAfter(deadlineSoumission(semaineDebut))
   const delaiActif = (b: BrouillonRow) => !!b.delai_supplementaire_jusqu_a && dayjs(b.delai_supplementaire_jusqu_a).isAfter(nowBenin())
 
-  async function accorderDelai(programmeId: string) {
-    const valeur = delaiValeur[programmeId]
-    if (!valeur) return
-    setBusy(programmeId)
-    setForceMsg(null)
-    const { error } = await supabase.rpc('accorder_delai_supplementaire_programme', {
-      p_programme_id: programmeId, p_nouvelle_limite: dayjs(valeur).toISOString()
-    })
-    setBusy(null)
-    if (error) setForceMsg({ type: 'error', text: error.message })
-    else { setForceMsg({ type: 'success', text: 'Délai supplémentaire accordé.' }); load() }
+  async function accorderDelai(id:string){
+    const value=delaiValeur[id];if(!value)return
+    setBusy(id);setForceMsg(null)
+    try{await programmeAction({action:'grant_deadline',programme_id:id,until:dayjs(value).toISOString()});setForceMsg({type:'success',text:'Délai supplémentaire accordé.'});await load()}
+    catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Impossible d’accorder le délai.'})}
+    finally{setBusy(null)}
   }
 
-  async function retirerDelai(programmeId: string) {
-    if (!window.confirm('Retirer immédiatement le délai supplémentaire de ce programme ?')) return
-    setBusy(programmeId)
-    setForceMsg(null)
-    const { error } = await supabase.rpc('retirer_delai_supplementaire_programme', {
-      p_programme_id: programmeId
-    })
-    setBusy(null)
-    if (error) setForceMsg({ type: 'error', text: error.message })
-    else {
-      setForceMsg({ type: 'success', text: 'Délai supplémentaire retiré.' })
-      await load()
-    }
+  async function retirerDelai(id:string){
+    if(!window.confirm('Retirer immédiatement le délai supplémentaire de ce programme ?'))return
+    setBusy(id);setForceMsg(null)
+    try{await programmeAction({action:'revoke_deadline',programme_id:id});setForceMsg({type:'success',text:'Délai supplémentaire retiré.'});await load()}
+    catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Impossible de retirer le délai.'})}
+    finally{setBusy(null)}
   }
 
   async function ouvrirDetail(p: ProgrammeRow) {
@@ -216,127 +209,70 @@ export default function ManagementProgrammes() {
     }
   }
 
-  async function ajouterClientSamedi() {
-    if (!detail || !samediClientId || profile?.role !== 'admin') return
-    setSamediSaving(true)
-    setForceMsg(null)
-    const { error } = await supabase.from('programme_lignes').insert({
-      programme_id: detail.id,
-      client_id: samediClientId,
-      jour: 'SAMEDI' as any,
-      type_visite: samediClients.find((client) => client.id === samediClientId)?.specialite === 'PHARMACIE' ? 'PHARMACIE' : 'MEDICAL',
-      ordre: detailLignes.filter((ligne) => ligne.jour === 'SAMEDI').length
-    })
-    setSamediSaving(false)
-    if (error) {
-      setForceMsg({ type: 'error', text: 'Visite non ajoutée : ' + error.message })
-      return
-    }
-    const { data, error: reloadError } = await supabase.from('programme_lignes')
-      .select('id, jour, type_visite, clients(id, nom, potentiel, specialite, centre)')
-      .eq('programme_id', detail.id).order('ordre')
-    if (reloadError) setForceMsg({ type: 'error', text: 'Visite ajoutée, mais actualisation impossible : ' + reloadError.message })
-    else {
-      setDetailLignes((data as unknown as LigneRow[]) ?? [])
-      setSamediClientId('')
-      setForceMsg({ type: 'success', text: 'Visite ajoutée au samedi de Chadrac.' })
-      await chargerClientsSamedi(detail)
-    }
+  async function ajouterClientSamedi(){
+    if(!detail||!samediClientId||profile?.role!=='admin')return
+    setSamediSaving(true);setForceMsg(null)
+    try{
+      await programmeAction({action:'add_saturday',programme_id:detail.id,client_id:samediClientId})
+      const token=localStorage.getItem('provisit_access_token')||''
+      const r=await provisitApi<{detail:{lignes:LigneRow[]}}>(`/api/management/programmes?programme_id=${encodeURIComponent(detail.id)}`,{token})
+      setDetailLignes(r.detail?.lignes??[]);setSamediClientId('')
+      setForceMsg({type:'success',text:'Visite ajoutée au samedi de Chadrac.'});await chargerClientsSamedi(detail)
+    }catch(e){setForceMsg({type:'error',text:'Visite non ajoutée : '+(e instanceof Error?e.message:'erreur inconnue')})}
+    finally{setSamediSaving(false)}
   }
 
-  async function validerJour(programmeId: string, jour: string) {
-    setBusy(programmeId + ':' + jour)
-    setForceMsg(null)
-    const { data, error } = await supabase.rpc('valider_jour_programme', {
-      p_programme_id: programmeId, p_jour: jour, p_date_limite: null
-    })
-    setBusy(null)
-    if (error) {
-      setForceMsg({ type: 'error', text: error.message })
-      return
-    }
-
-    // Recharger les validations depuis la base : ne pas supposer que la journée
-    // est validée uniquement à partir du clic, et refléter le statut hebdomadaire.
-    const { data: validations, error: validationError } = await supabase
-      .from('programme_jours_validation')
-      .select('jour, statut, soumis_at')
-      .eq('programme_id', programmeId)
-    if (validationError) {
-      setForceMsg({ type: 'error', text: 'Journée validée, mais impossible d’actualiser son statut : ' + validationError.message })
-      await load()
-      return
-    }
-    setDetailJours(Object.fromEntries((validations ?? []).map((v: any) => [v.jour, { statut: v.statut, soumis_at: v.soumis_at }])))
-    const resultat = data as { programme_valide?: boolean } | null
-    setForceMsg({
-      type: 'success',
-      text: resultat?.programme_valide ? 'Les cinq journées ouvrables sont validées : programme validé.' : 'Journée validée.'
-    })
-    await load()
+  async function validerJour(id:string,jour:string){
+    setBusy(id+':'+jour);setForceMsg(null)
+    try{
+      const r=await programmeAction({action:'validate_day',programme_id:id,jour})
+      const token=localStorage.getItem('provisit_access_token')||''
+      const d=await provisitApi<{detail:{validations:{jour:string;statut:string;soumis_at?:string|null}[]}}>(`/api/management/programmes?programme_id=${encodeURIComponent(id)}`,{token})
+      setDetailJours(Object.fromEntries((d.detail?.validations??[]).map(v=>[v.jour,{statut:v.statut,soumis_at:v.soumis_at}])))
+      setForceMsg({type:'success',text:r.programme_valide?'Les cinq journées ouvrables sont validées : programme validé.':'Journée validée.'});await load()
+    }catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Impossible de valider cette journée.'})}
+    finally{setBusy(null)}
   }
 
-  async function invaliderJour(programmeId: string, jour: string) {
-    if (!window.confirm(`Invalider la validation du ${JOUR_LABEL[jour as keyof typeof JOUR_LABEL]} ? Le VM pourra à nouveau modifier cette journée.`)) return
-    setBusy(programmeId + ':' + jour)
-    setForceMsg(null)
-    const { error } = await supabase.rpc('invalider_jour_programme', {
-      p_programme_id: programmeId, p_jour: jour as any
-    })
-    if (error) {
-      setBusy(null)
-      setForceMsg({ type: 'error', text: error.message })
-      return
-    }
-    const { data: validations, error: validationError } = await supabase
-      .from('programme_jours_validation')
-      .select('jour, statut, soumis_at')
-      .eq('programme_id', programmeId)
-    setBusy(null)
-    if (validationError) {
-      setForceMsg({ type: 'error', text: 'Journée invalidée, mais impossible d’actualiser son statut : ' + validationError.message })
-      await load()
-      return
-    }
-    setDetailJours(Object.fromEntries((validations ?? []).map((v: any) => [v.jour, { statut: v.statut, soumis_at: v.soumis_at }])))
-    setForceMsg({ type: 'success', text: 'Validation annulée. Le VM peut de nouveau modifier cette journée.' })
-    await load()
+  async function invaliderJour(id:string,jour:string){
+    if(!window.confirm(`Invalider la validation du ${JOUR_LABEL[jour as keyof typeof JOUR_LABEL]} ? Le VM pourra à nouveau modifier cette journée.`))return
+    setBusy(id+':'+jour);setForceMsg(null)
+    try{
+      await programmeAction({action:'invalidate_day',programme_id:id,jour})
+      const token=localStorage.getItem('provisit_access_token')||''
+      const d=await provisitApi<{detail:{validations:{jour:string;statut:string;soumis_at?:string|null}[]}}>(`/api/management/programmes?programme_id=${encodeURIComponent(id)}`,{token})
+      setDetailJours(Object.fromEntries((d.detail?.validations??[]).map(v=>[v.jour,{statut:v.statut,soumis_at:v.soumis_at}])))
+      setForceMsg({type:'success',text:'Validation annulée. Le VM peut de nouveau modifier cette journée.'});await load()
+    }catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Impossible d’annuler la validation.'})}
+    finally{setBusy(null)}
   }
 
-  async function forcerSoumission(programmeId: string) {
-    setBusy(programmeId)
-    setForceMsg(null)
-    const { data, error } = await supabase.rpc('soumettre_programme_hebdomadaire', { p_programme_id: programmeId })
-    setBusy(null)
-    if (error) { setForceMsg({ type: 'error', text: error.message }); return }
-    const res = data as { statut: string; message?: string }
-    if (res.statut !== 'SOUMIS') setForceMsg({ type: 'error', text: res.message ?? 'Soumission refusée.' })
-    else { setForceMsg({ type: 'success', text: 'Programme soumis en votre nom.' }); load() }
+  async function forcerSoumission(id:string){
+    setBusy(id);setForceMsg(null)
+    try{const r=await programmeAction({action:'force_submit',programme_id:id});if(r.statut!=='SOUMIS')setForceMsg({type:'error',text:r.message??'Soumission refusée.'});else{setForceMsg({type:'success',text:'Programme soumis en votre nom.'});await load()}}
+    catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Soumission impossible.'})}
+    finally{setBusy(null)}
   }
 
-  async function valider(id: string) {
-    setBusy(id)
-    setForceMsg(null)
-    const { error } = await supabase.rpc('valider_programme_hebdomadaire', { p_programme_id: id })
-    setBusy(null)
-    if (error) setForceMsg({ type: 'error', text: error.message })
-    else load()
+  async function valider(id:string){
+    setBusy(id);setForceMsg(null)
+    try{await programmeAction({action:'approve',programme_id:id});await load()}
+    catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Validation impossible.'})}
+    finally{setBusy(null)}
   }
 
-  async function rejeter(id: string) {
-    setBusy(id)
-    setForceMsg(null)
-    const { error } = await supabase.rpc('rejeter_programme_hebdomadaire', { p_programme_id: id, p_motif: 'À revoir avec votre superviseur.' })
-    setBusy(null)
-    if (error) setForceMsg({ type: 'error', text: error.message })
-    else load()
+  async function rejeter(id:string){
+    setBusy(id);setForceMsg(null)
+    try{await programmeAction({action:'reject',programme_id:id,motif:'À revoir avec votre superviseur.'});await load()}
+    catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Rejet impossible.'})}
+    finally{setBusy(null)}
   }
 
-  async function togglePharmacieUniquement(programmeId: string, actif: boolean) {
-    setBusy(programmeId)
-    await supabase.rpc('definir_mode_pharmacie_uniquement', { p_programme_id: programmeId, p_actif: !actif })
-    setBusy(null)
-    load()
+  async function togglePharmacieUniquement(id:string,active:boolean){
+    setBusy(id);setForceMsg(null)
+    try{await programmeAction({action:'toggle_pharmacy_only',programme_id:id,active:!active});await load()}
+    catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Modification impossible.'})}
+    finally{setBusy(null)}
   }
 
   async function choisirProgrammeDerogation(programmeId: string) {
@@ -356,69 +292,46 @@ export default function ManagementProgrammes() {
     }
   }
 
-  async function accorderDerogation() {
-    if (!derogProgrammeId || !derogClientId) return
-    setDerogBusy(true)
-    setForceMsg(null)
-    const { error } = await supabase.rpc('accorder_derogation_doublon_client', {
-      p_programme_id: derogProgrammeId, p_client_id: derogClientId, p_motif: derogMotif || undefined
-    })
-    setDerogBusy(false)
-    if (error) setForceMsg({ type: 'error', text: error.message })
-    else {
-      setForceMsg({ type: 'success', text: 'Dérogation accordée : ce client peut désormais être programmé deux fois cette semaine.' })
-      setDerogProgrammeId(''); setDerogClientId(''); setDerogMotif(''); setDerogClients([])
-    }
+  async function accorderDerogation(){
+    if(!derogProgrammeId||!derogClientId)return
+    setDerogBusy(true);setForceMsg(null)
+    try{await programmeAction({action:'grant_duplicate',programme_id:derogProgrammeId,client_id:derogClientId,motif:derogMotif});setForceMsg({type:'success',text:'Dérogation accordée : ce client peut désormais être programmé deux fois cette semaine.'});setDerogProgrammeId('');setDerogClientId('');setDerogMotif('');setDerogClients([])}
+    catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Dérogation impossible.'})}
+    finally{setDerogBusy(false)}
   }
 
   function togglePotentiel(p: Potentiel) {
     setFusionPotentiels((cur) => cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p])
   }
 
-  async function activerFusion() {
-    if (fusionPotentiels.length === 0) return
-    setFusionBusy(true)
-    await supabase.rpc('definir_fusion_secteurs', {
-      p_semaine_debut: fusionSemaine, p_potentiels: fusionPotentiels, p_actif: true
-    })
-    setFusionBusy(false)
-    load()
+  async function activerFusion(){
+    if(!fusionPotentiels.length)return
+    setFusionBusy(true);setForceMsg(null)
+    try{await programmeAction({action:'activate_fusion',semaine_debut:fusionSemaine,potentiels:fusionPotentiels});await load()}
+    catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Fusion impossible.'})}
+    finally{setFusionBusy(false)}
   }
 
-  async function desactiverFusion(f: FusionRow) {
-    setBusy(f.id)
-    await supabase.from('fusions_secteurs').update({ actif: false }).eq('id', f.id)
-    setBusy(null)
-    load()
+  async function desactiverFusion(f:FusionRow){
+    setBusy(f.id);setForceMsg(null)
+    try{await programmeAction({action:'deactivate_fusion',id:f.id});await load()}
+    catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Désactivation impossible.'})}
+    finally{setBusy(null)}
   }
 
-  async function enregistrerDerogationPlanning() {
-    if ((!derogVmId && derogCibleType === 'vm') || (!derogEquipeId && derogCibleType === 'equipe') || (!derogZone && !derogPotentiel && !derogGeneralistes) || (derogGeneralistes && derogCibleType !== 'vm')) return
-    setDerogPlanningBusy(true)
-    setForceMsg(null)
-    const { error } = await (supabase as any).rpc('definir_derogation_planning', {
-      p_semaine_debut: derogSemaine,
-      p_vm_id: derogCibleType === 'vm' ? derogVmId : null,
-      p_equipe_id: derogCibleType === 'equipe' ? derogEquipeId : null,
-      p_lever_zone: derogZone,
-      p_lever_potentiel: derogPotentiel,
-      p_actif: true
-    })
-    setDerogPlanningBusy(false)
-    if (error) setForceMsg({ type: 'error', text: error.message })
-    else {
-      setForceMsg({ type: 'success', text: 'Dérogation de planning enregistrée pour la semaine sélectionnée.' })
-      setDerogZone(false); setDerogPotentiel(false); setDerogGeneralistes(false)
-      await load()
-    }
+  async function enregistrerDerogationPlanning(){
+    if((!derogVmId&&derogCibleType==='vm')||(!derogEquipeId&&derogCibleType==='equipe')||(!derogZone&&!derogPotentiel&&!derogGeneralistes)||(derogGeneralistes&&derogCibleType!=='vm'))return
+    setDerogPlanningBusy(true);setForceMsg(null)
+    try{await programmeAction({action:'save_planning_derogation',semaine_debut:derogSemaine,vm_id:derogCibleType==='vm'?derogVmId:null,equipe_id:derogCibleType==='equipe'?derogEquipeId:null,lever_zone:derogZone,lever_potentiel:derogPotentiel});setForceMsg({type:'success',text:'Dérogation de planning enregistrée pour la semaine sélectionnée.'});setDerogZone(false);setDerogPotentiel(false);setDerogGeneralistes(false);await load()}
+    catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Enregistrement impossible.'})}
+    finally{setDerogPlanningBusy(false)}
   }
 
-  async function desactiverDerogationPlanning(d: DerogationPlanningRow) {
-    setBusy(d.id)
-    const { error } = await (supabase as any).from('derogations_planning').update({ actif: false }).eq('id', d.id)
-    setBusy(null)
-    if (error) setForceMsg({ type: 'error', text: error.message })
-    else await load()
+  async function desactiverDerogationPlanning(d:DerogationPlanningRow){
+    setBusy(d.id);setForceMsg(null)
+    try{await programmeAction({action:'deactivate_planning_derogation',id:d.id});await load()}
+    catch(e){setForceMsg({type:'error',text:e instanceof Error?e.message:'Désactivation impossible.'})}
+    finally{setBusy(null)}
   }
 
   if (loading) return <div className="space-y-3"><Skeleton className="h-24" /><Skeleton className="h-24" /></div>
