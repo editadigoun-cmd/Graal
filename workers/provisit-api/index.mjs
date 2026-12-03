@@ -342,6 +342,30 @@ async function vmPortfolio(request, env, origin) {
   }, 200, origin);
 }
 
+async function vmPlanningMetrics(request, env, origin, from, to) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  if (!validIsoDate(from) || !validIsoDate(to) || from >= to) {
+    return json({ error: "invalid_date_range" }, 400, origin);
+  }
+  const [visites, secteurs] = await Promise.all([
+    env.PROVISIT_DB.prepare(
+      `SELECT client_id, jour
+       FROM visites
+       WHERE vm_id = ? AND statut IN ('REALISEE', 'HORS_PROGRAMME')
+         AND jour >= ? AND jour < ?
+       ORDER BY jour`
+    ).bind(auth.session.id, from, to).all(),
+    env.PROVISIT_DB.prepare(
+      "SELECT secteur FROM vm_secteurs WHERE vm_id = ? ORDER BY secteur"
+    ).bind(auth.session.id).all()
+  ]);
+  return json({
+    visites: visites.results || [],
+    secteurs: (secteurs.results || []).map(row => row.secteur)
+  }, 200, origin);
+}
+
 async function vmPlanning(request, env, origin, date) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -656,6 +680,7 @@ export default {
     if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env, origin || "");
     if (url.pathname === "/api/vm/portfolio" && request.method === "GET") return vmPortfolio(request, env, origin || "");
     if (url.pathname === "/api/vm/planning" && request.method === "GET") return vmPlanning(request, env, origin || "", url.searchParams.get("week"));
+    if (url.pathname === "/api/vm/planning/metrics" && request.method === "GET") return vmPlanningMetrics(request, env, origin || "", url.searchParams.get("from"), url.searchParams.get("to"));
     if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
     const vmLineDeleteMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
     if (vmLineDeleteMatch && request.method === "DELETE") return deleteVmPlanningLine(request, env, origin || "", decodeURIComponent(vmLineDeleteMatch[1]));
