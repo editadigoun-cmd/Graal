@@ -2252,7 +2252,9 @@ async function managementProgrammes(request, env, origin) {
       const d=new Date(week+"T00:00:00Z");
       if(!/^\d{4}-\d{2}-\d{2}$/.test(week)||!Number.isFinite(d.getTime())||d.getUTCDay()!==1||(!!vmId===!!teamId)||(!body.lever_zone&&!body.lever_potentiel))return json({error:"invalid_derogation",message:"Sélectionnez un lundi, un seul VM ou une équipe, et au moins une contrainte à lever."},400,origin);
       const id=crypto.randomUUID();
-      await db.prepare("INSERT INTO derogations_planning (id,semaine_debut,vm_id,equipe_id,lever_zone,lever_potentiel,actif,cree_par,created_at) VALUES (?,?,?,?,?,?,1,?,?)").bind(id,week,vmId,teamId,body.lever_zone?1:0,body.lever_potentiel?1:0,session.id,now).run();
+      const specialiteAutorisee=body.specialite_autorisee==="GENERALISTE"&&vmId?"GENERALISTE":null;
+      if(!body.lever_zone&&!body.lever_potentiel&&!specialiteAutorisee)return json({error:"invalid_derogation",message:"Sélectionnez au moins une contrainte à lever."},400,origin);
+      await db.prepare("INSERT INTO derogations_planning (id,semaine_debut,vm_id,equipe_id,lever_zone,lever_potentiel,actif,cree_par,created_at,specialite_autorisee) VALUES (?,?,?,?,?,?,1,?,?,?)").bind(id,week,vmId,teamId,body.lever_zone?1:0,body.lever_potentiel?1:0,session.id,now,specialiteAutorisee).run();
       return json({ok:true,id},201,origin);
     }
     if(action==="deactivate_planning_derogation") {
