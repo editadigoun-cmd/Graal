@@ -66,10 +66,8 @@ export default function CouvertureMensuelle() {
       }
       const {teamRows,vmsRes,teamsRes,dailyRes,portfolioRes,visitsRes,linesRes,approvalsRes,guardsRes}=response
       if (cancelled) return
-      const failure = [vmsRes, dailyRes, portfolioRes, visitsRes, linesRes, approvalsRes, guardsRes].find(r => r.error)
-      if (failure?.error) { setError(failure.error.message); setLoading(false); return }
       const teamNames = new Map((teamsRes.data ?? []).map(t => [t.id, t.nom]))
-      const allowedTeams = new Set((teamRows ?? []).map(t => t.equipe_id))
+      const allowedTeams = new Set((teamRows.data ?? []).map((t: {equipe_id:string}) => t.equipe_id))
       const scopedVms = (vmsRes.data ?? []).filter((vm: Vm) => (profile?.role !== 'superviseur' && profile?.role !== 'superviseur_obs') || (!!vm.equipe_id && allowedTeams.has(vm.equipe_id)))
       const daily = (dailyRes.data ?? []) as Daily[]
       const portfolios = (portfolioRes.data ?? []) as unknown as Portfolio[]
