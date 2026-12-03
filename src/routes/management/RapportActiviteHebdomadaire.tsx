@@ -5,11 +5,11 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { IconPlus } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import { useAuth } from '@/features/auth/AuthProvider'
 
 export default function RapportActiviteHebdomadaire() {
-  const { profile } = useAuth()
+  const { profile, session } = useAuth()
   const [semaine, setSemaine] = useState(dayjs().startOf('week').add(1, 'day').format('YYYY-MM-DD'))
   const [vmId, setVmId] = useState('')
   const [vms, setVms] = useState<any[]>([])
@@ -20,20 +20,18 @@ export default function RapportActiviteHebdomadaire() {
   const [formOpen, setFormOpen] = useState(false)
 
   async function load() {
-    if (profile?.role === 'superviseur') return
-    const [{ data: v }, { data: r }, teams] = await Promise.all([
-      supabase.from('profiles').select('id,full_name').eq('role','vm').eq('actif',true).order('full_name'),
-      supabase.from('rapports_activite_hebdomadaires' as any).select('*').order('semaine_debut',{ascending:false}).limit(100) as any,
-      (profile?.role === 'superviseur' || profile?.role === 'superviseur_obs') ? supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id',profile.id) : Promise.resolve({data:[] as {equipe_id:string}[]})
-    ])
-    const teamIds=(teams.data??[]).map((x:any)=>x.equipe_id)
-    const allowedVmIds=new Set((v??[]).filter((x:any)=>profile?.role==='admin'||teamIds.includes(x.equipe_id)).map((x:any)=>x.id))
-    setSupervisedIds(teamIds)
-    setVms((v??[]).filter((x:any)=>allowedVmIds.has(x.id)))
-    setRapports((r??[]).filter((x:any)=>profile?.role==='admin'||allowedVmIds.has(x.vm_id)))
-    if (v?.[0] && !vmId) setVmId(v[0].id)
+    if (!session?.access_token || profile?.role === 'superviseur') return
+    try {
+      const data = await provisitApi<{vms:any[];rapports:any[];supervisedIds:string[]}>('/api/management/weekly-activity-reports',{token:session.access_token})
+      setSupervisedIds(data.supervisedIds ?? [])
+      setVms(data.vms ?? [])
+      setRapports(data.rapports ?? [])
+      if (data.vms?.[0] && !vmId) setVmId(data.vms[0].id)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Chargement impossible.')
+    }
   }
-  useEffect(() => { load() }, [profile?.id])
+  useEffect(() => { void load() }, [profile?.id, session?.access_token])
 
   function nouveau() {
     setNotice('')
@@ -53,11 +51,18 @@ export default function RapportActiviteHebdomadaire() {
 
   async function save() {
     if (!profile || !vmId) return
-    const { error } = await (supabase.from('rapports_activite_hebdomadaires' as any).upsert({
-      superviseur_id:profile.id, vm_id:vmId, equipe_id:vms.find((v:any)=>v.id===vmId)?.equipe_id ?? null, semaine_debut:semaine, points_forts:form.forts, points_faibles:form.faibles,
-      commandes_obtenues:form.commandes, commandes_negociation:form.negociation,
-      objectifs_semaine_suivante:form.objectifs, commentaires:form.commentaires
-    }, { onConflict:'vm_id,semaine_debut' }) as any)
+    try {
+      await provisitApi('/api/management/weekly-activity-reports',{token:session?.access_token,body:{
+        vm_id:vmId,semaine_debut:semaine,points_forts:form.forts,points_faibles:form.faibles,
+        commandes_obtenues:form.commandes,commandes_negociation:form.negociation,
+        objectifs_semaine_suivante:form.objectifs,commentaires:form.commentaires
+      }})
+      setNotice('Rapport enregistré.')
+      setFormOpen(false)
+      await load()
+    } catch(error) {
+      setNotice(error instanceof Error ? error.message : 'Enregistrement impossible.')
+    }
     setNotice(error ? error.message : 'Rapport enregistré.')
     if (!error) { setFormOpen(false); load() }
   }
