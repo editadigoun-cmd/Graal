@@ -3,7 +3,7 @@ import { motion } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { Button } from '@/components/ui/Button'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import logoFull from '@/assets/logo-full.png'
 
 export default function SetPassword() {
@@ -26,10 +26,16 @@ export default function SetPassword() {
       return
     }
     setLoading(true)
-    const { error: updateError } = await supabase.auth.updateUser({ password })
-    setLoading(false)
-    if (updateError) setError(updateError.message)
-    else navigate('/', { replace: true })
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error("Votre session a expiré. Demandez un nouveau lien d'activation.")
+      await provisitApi('/api/profile/password', { token, body: { password } })
+      setLoading(false)
+      navigate('/', { replace: true })
+    } catch (err) {
+      setLoading(false)
+      setError(err instanceof Error ? err.message : "Impossible de mettre à jour le mot de passe.")
+    }
   }
 
   return (
