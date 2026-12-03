@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useState } from 'react'
-import { supabase } from '@/lib/supabase'
 import { compresserPhoto } from '@/lib/imageCompression'
 import { getPendingCloture, clearPendingCloture } from '@/lib/offlineCloture'
+import { provisitApi, provisitUpload } from '@/lib/provisitApi'
 import { useOnlineStatus } from './useOnlineStatus'
 
-/** Synchronise automatiquement la clôture de journée saisie hors-ligne dès le retour du réseau. */
+/** Synchronise la clôture hors-ligne vers Cloudflare D1 et R2 dès le retour du réseau. */
 export function useOfflineClotureSync() {
   const online = useOnlineStatus()
   const [syncing, setSyncing] = useState(false)
   const [hasPending, setHasPending] = useState(false)
 
   const refresh = useCallback(() => {
-    getPendingCloture().then((p) => setHasPending(!!p)).catch((error) => {
+    getPendingCloture().then(p => setHasPending(!!p)).catch(error => {
       console.error('Impossible de lire la clôture hors ligne en attente :', error)
     })
   }, [])
@@ -23,69 +23,56 @@ export function useOfflineClotureSync() {
   }, [refresh])
 
   const flush = useCallback(async () => {
-    if (syncing) return
+    if (syncing || !navigator.onLine) return
     const pending = await getPendingCloture()
     if (!pending) return
+    const token = localStorage.getItem('provisit_access_token')
+    if (!token) return
+
     setSyncing(true)
     try {
-      const { data: sessionData } = await supabase.auth.getSession()
-      const uid = sessionData.session?.user.id
-      if (!uid) return
-
-      for (const m of pending.motifsLocaux) {
-        // La contrainte UNIQUE(programme_ligne_id) rend cette reprise idempotente.
-        // En cas d'erreur, on conserve toute la clôture locale pour réessayer sans perte.
-        const { error: motifError } = await supabase.from('visite_manquante_motifs').upsert({
-          programme_ligne_id: m.programmeLigneId,
-          motif_id: m.motifId,
-          commentaire: m.commentaire,
-          cree_par: uid
-        }, { onConflict: 'programme_ligne_id' })
-        if (motifError) {
-          console.error('Échec de synchronisation d’un motif de visite manquante :', motifError)
-          return
-        }
-      }
-
-      if (pending.rapport) {
-        const { error: reportError } = await (supabase as any).from('rapports_journaliers_vm').upsert({ vm_id: uid, jour: pending.jour, ...pending.rapport }, { onConflict: 'vm_id,jour' })
-        if (reportError) { console.error('Échec de synchronisation du rapport journalier :', reportError); return }
-      }
-
-      const paths: string[] = []
       const blobs = pending.photoBlobs?.length
         ? pending.photoBlobs
         : pending.photoBlob ? [pending.photoBlob] : []
-      const types = pending.photoTypes?.length
-        ? pending.photoTypes
-        : [pending.photoType || blobs[0]?.type || 'image/jpeg']
-      if (blobs.length === 0) return
+      if (!blobs.length) throw new Error('La clôture en attente ne contient aucune photo.')
+
+      const photoPaths: string[] = []
       for (let i = 0; i < blobs.length; i++) {
-        const blob = await compresserPhoto(blobs[i])
-        const type = 'image/jpeg'
-        const extension = 'jpg'
-        const batchId = pending.createdAt.replace(/[^0-9]/g, '').slice(0, 17) || 'pending'
-        const path = `${uid}/${pending.jour}-${batchId}-${i + 1}.${extension}`
-        const { error: uploadError } = await supabase.storage.from('fiches-papier')
-          .upload(path, blob, { contentType: type, upsert: true })
-        if (uploadError) return
-        paths.push(path)
+        const compressed = await compresserPhoto(blobs[i])
+        const uploaded = await provisitUpload<{ path: string }>(
+          '/api/vm/closure/photos', compressed, `fiche-${i + 1}.jpg`,
+          { jour: pending.jour }, token
+        )
+        if (!uploaded.path) throw new Error('Le stockage Cloudflare n’a pas retourné le chemin de la photo.')
+        photoPaths.push(uploaded.path)
       }
 
-      const { error: rpcError } = await (supabase as any).rpc('cloturer_journee_multi', {
-        p_photo_paths: paths, p_photo_latitude: pending.latitude, p_photo_longitude: pending.longitude,
-        p_reports: pending.reports ?? []
+      await provisitApi('/api/vm/closure/sync', {
+        token,
+        method: 'POST',
+        body: {
+          jour: pending.jour,
+          latitude: pending.latitude,
+          longitude: pending.longitude,
+          photo_paths: photoPaths,
+          motifsLocaux: pending.motifsLocaux,
+          reports: pending.reports ?? [],
+          rapport: pending.rapport
+        }
       })
-      if (rpcError) return
 
       await clearPendingCloture()
+      setHasPending(false)
+    } catch (error) {
+      console.error('Échec de synchronisation de la clôture Cloudflare :', error)
     } finally {
       setSyncing(false)
+      refresh()
     }
-  }, [syncing])
+  }, [syncing, refresh])
 
   useEffect(() => {
-    if (online) flush()
+    if (online) void flush()
   }, [online, flush])
 
   return { syncing, hasPending, flush }
