@@ -1848,6 +1848,68 @@ async function managementDashboardMetrics(request, env, origin) {
   return json({ sous_visites: sousVisites, scores_ponderes: scoresPonderes, mois: monthStart, semaine_debut: weekStart }, 200, origin);
 }
 
+async function managementMonthlyEvaluations(request, env, origin) {
+  const session = await authenticatedSession(request, env);
+  if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
+  if (session.role !== "admin") return json({ error: "role_not_allowed" }, 403, origin);
+  const month = new URL(request.url).searchParams.get("month");
+  if (!/^\\d{4}-\\d{2}-01$/.test(month || "")) return json({ error: "invalid_month" }, 400, origin);
+  const start = month;
+  const endDate = new Date(month + "T00:00:00Z");
+  endDate.setUTCMonth(endDate.getUTCMonth() + 1);
+  const end = endDate.toISOString().slice(0,10);
+  const [vms, rows] = await Promise.all([
+    env.PROVISIT_DB.prepare("SELECT id,full_name FROM profiles WHERE role='vm' AND actif=1 ORDER BY full_name").all(),
+    env.PROVISIT_DB.prepare(
+      `SELECT p.id AS vm_id,
+        (SELECT COUNT(*) FROM portefeuille pf JOIN clients c ON c.id=pf.client_id WHERE pf.vm_id=p.id AND c.actif=1 AND c.frequence_visite_mensuelle>0) AS clients_frequence,
+        (SELECT COUNT(*) FROM portefeuille pf JOIN clients c ON c.id=pf.client_id
+          WHERE pf.vm_id=p.id AND c.actif=1 AND c.frequence_visite_mensuelle>0
+          AND (SELECT COUNT(*) FROM visites v WHERE v.vm_id=p.id AND v.client_id=c.id AND v.statut='REALISEE' AND v.jour>=? AND v.jour<?) >= c.frequence_visite_mensuelle) AS clients_frequence_ok,
+        (SELECT COUNT(*) FROM programmes_hebdomadaires ph WHERE ph.vm_id=p.id AND ph.semaine_debut>=? AND ph.semaine_debut<?) AS programmes,
+        (SELECT COUNT(*) FROM programmes_hebdomadaires ph WHERE ph.vm_id=p.id AND ph.semaine_debut>=? AND ph.semaine_debut<?
+          AND ph.soumis_at IS NOT NULL AND ph.soumis_at <= datetime(ph.semaine_debut, '-4 days', '+21 hours')) AS programmes_a_temps,
+        (SELECT COUNT(*) FROM (
+          SELECT ph.id,pl.jour,
+            SUM(CASE WHEN v.statut='REALISEE' THEN 1 ELSE 0 END)*1.0/COUNT(*) AS taux
+          FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id
+          LEFT JOIN visites v ON v.programme_ligne_id=pl.id AND v.vm_id=ph.vm_id
+          LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour
+          WHERE ph.vm_id=p.id AND ph.semaine_debut>=? AND ph.semaine_debut<?
+            AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE')
+          GROUP BY ph.id,pl.jour
+        )) AS jours_valides,
+        (SELECT COALESCE(AVG(taux),1) FROM (
+          SELECT ph.id,pl.jour,
+            SUM(CASE WHEN v.statut='REALISEE' THEN 1 ELSE 0 END)*1.0/COUNT(*) AS taux
+          FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id
+          LEFT JOIN visites v ON v.programme_ligne_id=pl.id AND v.vm_id=ph.vm_id
+          LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour
+          WHERE ph.vm_id=p.id AND ph.semaine_debut>=? AND ph.semaine_debut<?
+            AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE')
+          GROUP BY ph.id,pl.jour
+        )) AS execution,
+        (SELECT COUNT(*) FROM clotures_journalieres cj WHERE cj.vm_id=p.id AND cj.jour>=? AND cj.jour<?) AS clotures,
+        (SELECT COUNT(*) FROM clotures_journalieres cj WHERE cj.vm_id=p.id AND cj.jour>=? AND cj.jour<?
+          AND cj.statut='CLOTUREE' AND cj.en_retard=0) AS clotures_a_temps
+       FROM profiles p WHERE p.role='vm' AND p.actif=1 ORDER BY p.full_name`
+    ).bind(start,end,start,end,start,end,start,end,start,end,start,end).all()
+  ]);
+  const byId = new Map((rows.results || []).map(row => [row.vm_id,row]));
+  const evaluations = (vms.results || []).map(vm => {
+    const row = byId.get(vm.id) || {};
+    const coverage = Number(row.clients_frequence || 0) ? Number(row.clients_frequence_ok || 0)/Number(row.clients_frequence) : 1;
+    const punctuality = Number(row.programmes || 0) ? Number(row.programmes_a_temps || 0)/Number(row.programmes) : 1;
+    const execution = row.execution == null ? 1 : Number(row.execution);
+    const discipline = Number(row.clotures || 0) ? Number(row.clotures_a_temps || 0)/Number(row.clotures) : 1;
+    return { id:vm.id, full_name:vm.full_name, taux_couverture:Math.round(coverage*10000)/100,
+      ponctualite:Math.round(punctuality*10000)/100, execution_planning:Math.round(execution*10000)/100,
+      discipline_clotures:Math.round(discipline*10000)/100,
+      score_global:Math.round((coverage*30+punctuality*15+execution*30+discipline*25)*100)/100 };
+  });
+  return json({ evaluations, mois:month },200,origin);
+}
+
 async function managementDashboardProgress(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
@@ -2023,6 +2085,7 @@ export default {
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/overview" && request.method === "GET") return managementDashboardOverview(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/metrics" && request.method === "GET") return managementDashboardMetrics(request, env, origin || "");
+    if (url.pathname === "/api/management/evaluations/monthly" && request.method === "GET") return managementMonthlyEvaluations(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/progress" && request.method === "GET") return managementDashboardProgress(request, env, origin || "");
     if (url.pathname === "/api/management/portfolio" && request.method === "GET") return managementPortfolio(request, env, origin || "");
     if (url.pathname === "/api/management/clients" && request.method === "GET") return managementClients(request, env, origin || "");
