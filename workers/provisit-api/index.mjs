@@ -2638,6 +2638,56 @@ async function managementProgrammes(request, env, origin) {
 
 
 
+
+async function managementProducts(request,env,origin){
+  const session=await authenticatedSession(request,env);
+  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+  if(session.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+  const db=env.PROVISIT_DB;
+  if(request.method==="GET"){
+    const [products,teams]=await Promise.all([
+      db.prepare("SELECT * FROM produits ORDER BY nom").all(),
+      db.prepare("SELECT * FROM equipes ORDER BY nom").all()
+    ]);
+    return json({produits:products.results||[],equipes:teams.results||[]},200,origin);
+  }
+  const body=await requestJson(request),action=body?.action;
+  if(action==="save"){
+    const nom=typeof body.nom==="string"?body.nom.trim():"",equipeId=String(body.equipe_id||""),id=typeof body.id==="string"?body.id:"";
+    if(!nom||nom.length>160||!equipeId)return json({error:"invalid_product_payload"},400,origin);
+    const duplicate=await db.prepare("SELECT id FROM produits WHERE equipe_id=? AND lower(nom)=lower(?) AND id<>? LIMIT 1").bind(equipeId,nom,id).first();
+    if(duplicate)return json({error:"product_already_exists"},409,origin);
+    if(id){
+      const result=await db.prepare("UPDATE produits SET nom=?,equipe_id=? WHERE id=?").bind(nom,equipeId,id).run();
+      if(!Number(result.meta?.changes||0))return json({error:"product_not_found"},404,origin);
+      return json({ok:true,id},200,origin);
+    }
+    const newId=crypto.randomUUID();
+    await db.prepare("INSERT INTO produits(id,nom,actif,created_at,equipe_id) VALUES(?,?,1,?,?)").bind(newId,nom,new Date().toISOString(),equipeId).run();
+    return json({ok:true,id:newId},201,origin);
+  }
+  if(action==="toggle"){
+    const id=String(body.id||""),actif=body.actif===true?1:0;
+    const result=await db.prepare("UPDATE produits SET actif=? WHERE id=?").bind(actif,id).run();
+    if(!Number(result.meta?.changes||0))return json({error:"product_not_found"},404,origin);
+    return json({ok:true},200,origin);
+  }
+  if(action==="import"){
+    const equipeId=String(body.equipe_id||""),names=Array.isArray(body.noms)?body.noms:[];
+    if(!equipeId||!names.length||names.length>500)return json({error:"invalid_product_import"},400,origin);
+    const clean=[...new Set(names.filter(n=>typeof n==="string").map(n=>n.trim()).filter(n=>n&&n.length<=160))];
+    let inserted=0,ignored=names.length-clean.length;
+    for(const nom of clean){
+      const exists=await db.prepare("SELECT id FROM produits WHERE equipe_id=? AND lower(nom)=lower(?) LIMIT 1").bind(equipeId,nom).first();
+      if(exists){ignored++;continue;}
+      await db.prepare("INSERT INTO produits(id,nom,actif,created_at,equipe_id) VALUES(?,?,1,?,?)").bind(crypto.randomUUID(),nom,new Date().toISOString(),equipeId).run();
+      inserted++;
+    }
+    return json({ok:true,inserted,ignored,total:names.length},200,origin);
+  }
+  return json({error:"unknown_product_action"},400,origin);
+}
+
 async function managementZones(request,env,origin){
   const session=await authenticatedSession(request,env);
   if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
@@ -2984,6 +3034,7 @@ export default {
     if (url.pathname === "/api/push/config" && request.method === "GET") return pushConfig(request, env, origin || "");
     if (url.pathname === "/api/push/send-fcm" && request.method === "POST") return sendFcmNotification(request, env, origin || "");
     if (url.pathname === "/api/push/subscriptions" && ["GET", "POST", "DELETE"].includes(request.method)) return pushSubscription(request, env, origin || "");
+    if (url.pathname === "/api/management/products" && ["GET","POST"].includes(request.method)) return managementProducts(request, env, origin || "");
     if (url.pathname === "/api/management/zones" && ["GET","POST"].includes(request.method)) return managementZones(request, env, origin || "");
     if (url.pathname === "/api/management/settings" && ["GET","POST"].includes(request.method)) return managementSettings(request, env, origin || "");
     if (url.pathname === "/api/management/activity" && request.method === "GET") return managementActivity(request, env, origin || "");
