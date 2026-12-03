@@ -5,7 +5,6 @@ import { isoWeekMonday } from '@/lib/time'
 import dayjs from 'dayjs'
 import type { Database } from '@/types/database'
 import { getOfflineSnapshot, saveOfflineSnapshot } from '@/lib/offlineCache'
-import { provisitApi } from '@/lib/provisitApi'
 
 type Programme = Database['public']['Tables']['programmes_hebdomadaires']['Row']
 type Ligne = Database['public']['Tables']['programme_lignes']['Row'] & {
@@ -38,18 +37,17 @@ export function usePlanning() {
   const hasLoaded = useRef(false)
 
   const retirerLigne = useCallback(async (id: string) => {
-    const ligneSupprimee = lignes.find((ligne) => ligne.id === id)
-    if (!ligneSupprimee) return
-    setLignes((current) => current.filter((ligne) => ligne.id !== id))
-    try {
-      const token = localStorage.getItem('provisit_access_token')
-      if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous pour modifier le planning.')
-      await provisitApi(`/api/vm/line/${encodeURIComponent(id)}`, { token, method: 'DELETE' })
-    } catch (error) {
-      setLignes((current) => [...current.filter((ligne) => ligne.id !== id), ligneSupprimee].sort((a, b) => a.ordre - b.ordre))
+    let ligneSupprimee: Ligne | undefined
+    setLignes((current) => {
+      ligneSupprimee = current.find((ligne) => ligne.id === id)
+      return current.filter((ligne) => ligne.id !== id)
+    })
+    const { error } = await supabase.from('programme_lignes').delete().eq('id', id)
+    if (error) {
+      if (ligneSupprimee) setLignes((current) => [...current, ligneSupprimee!].sort((a, b) => a.ordre - b.ordre))
       throw error
     }
-  }, [lignes])
+  }, [])
 
   const load = useCallback(async () => {
     if (!session) return
