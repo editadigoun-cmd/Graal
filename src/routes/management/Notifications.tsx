@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 import { IconBell, IconCheckCircle } from '@/components/ui/icons'
 import { provisitApi } from '@/lib/provisitApi'
+import { supabase } from '@/lib/supabase' // Conservé provisoirement pour l'envoi FCM, pas encore migré
 import { useAuth } from '@/features/auth/AuthProvider'
 
 type NotificationRow = {
