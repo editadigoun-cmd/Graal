@@ -6,7 +6,7 @@ import { Badge, PotentielBadge } from '@/components/ui/Badge'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatCard } from '@/components/ui/StatCard'
 import { IconPlus, IconUsers, IconSearch, IconLock, IconCheckCircle, IconCheck, IconX, IconDownload } from '@/components/ui/icons'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 import ImportPortefeuilleAssistant from '@/routes/management/ImportPortefeuille'
 import type { Database } from '@/types/database'
 
@@ -83,54 +83,32 @@ export default function ManagementClients() {
 
   async function load() {
     setLoading(true)
-    const batchSize = 1000
-    const [vmResult, supervisorResult] = await Promise.all([
-      supabase.from('profiles').select('*').eq('role', 'vm').order('full_name'),
-      supabase.from('profiles').select('*').eq('role', 'superviseur').order('full_name')
-    ])
-
-    // Lire la table clients par lots pour dépasser la limite PostgREST de 1 000 lignes.
-    const allClients: Client[] = []
-    for (let from = 0; ; from += batchSize) {
-      const { data, error } = await supabase
-        .from('clients')
-        .select('*')
-        .order('nom')
-        .order('id')
-        .range(from, from + batchSize - 1)
-      if (error) {
-        console.error('Erreur de chargement des clients :', error)
-        break
-      }
-      allClients.push(...((data ?? []) as Client[]))
-      if (!data || data.length < batchSize) break
+    try {
+      const token = localStorage.getItem('provisit_access_token')
+      if (!token) throw new Error('Session Cloudflare introuvable.')
+      const result = await provisitApi<{
+        clients: Client[]
+        portefeuille: { client_id: string; vm_id: string }[]
+        superviseurAssignments: { client_id: string; superviseur_id: string }[]
+        vms: Profile[]
+        superviseurs: Profile[]
+      }>('/api/management/clients', { token })
+      setClients(result.clients ?? [])
+      setPortefeuille(result.portefeuille ?? [])
+      setSuperviseurParClient(Object.fromEntries((result.superviseurAssignments ?? []).map((p) => [p.client_id, p.superviseur_id])))
+      setVms(result.vms ?? [])
+      setSuperviseurs(result.superviseurs ?? [])
+    } catch (error) {
+      console.error('Erreur de chargement des clients Cloudflare :', error)
+      setBulkMsg({ type: 'error', text: error instanceof Error ? error.message : 'Impossible de charger les clients.' })
+      setClients([])
+      setPortefeuille([])
+      setSuperviseurParClient({})
+      setVms([])
+      setSuperviseurs([])
+    } finally {
+      setLoading(false)
     }
-
-    const allAssignments: { client_id: string; vm_id: string }[] = []
-    for (let from = 0; ; from += batchSize) {
-      const { data, error } = await supabase
-        .from('portefeuille')
-        .select('client_id, vm_id')
-        .order('client_id')
-        .range(from, from + batchSize - 1)
-      if (error) {
-        console.error('Erreur de chargement du portefeuille clients :', error)
-        break
-      }
-      allAssignments.push(...(data ?? []))
-      if (!data || data.length < batchSize) break
-    }
-
-    setClients(allClients)
-    setPortefeuille(allAssignments)
-    const { data: sp, error: supervisorAssignmentsError } = await supabase
-      .from('portefeuille_superviseurs')
-      .select('client_id, superviseur_id')
-    if (supervisorAssignmentsError) console.error('Erreur de chargement des affectations superviseurs :', supervisorAssignmentsError)
-    setSuperviseurParClient(Object.fromEntries((sp ?? []).map((p) => [p.client_id, p.superviseur_id])))
-    setVms(vmResult.data ?? [])
-    setSuperviseurs(supervisorResult.data ?? [])
-    setLoading(false)
   }
 
   useEffect(() => { load() }, [])
