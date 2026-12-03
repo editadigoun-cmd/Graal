@@ -12,7 +12,7 @@ on:
     paths:
       - 'assets/**'
       - 'src/**'
-      - 'supabase/migrations/**'
+      - 'workers/provisit-api/migrations/**'
       - 'android/**'
       - 'capacitor.config.ts'
       - 'package.json'
@@ -46,11 +46,6 @@ jobs:
         run: npm install
       - name: Generate Android icons from repository artwork
         run: npx capacitor-assets generate --android
-      - name: Verify Supabase build configuration
-        run: |
-          test -n "$VITE_SUPABASE_URL"
-          test -n "$VITE_SUPABASE_PUBLISHABLE_KEY"
-          echo "Supabase public configuration is present."
       - name: Build web application
         run: npm run build
       - name: Sync Capacitor Android
