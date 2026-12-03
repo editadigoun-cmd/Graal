@@ -667,11 +667,10 @@ async function decodeLogoPng() {
 async function buildDailySheetPdf({date,weekday,vmName,sector,medical,pharmacy}) {
   const W=841.89,H=595.28,margin=40,cw=W-80,streams=[];
   const logo=await decodeLogoPng();
-  const page=(title,rows)=>{
+  const page=(title,rows,pageNo,pageTotal)=>{
     const a=[];
     const t=(x,y,size,value,bold=false,color="0.08 0.20 0.38")=>a.push("BT /F"+(bold?2:1)+" "+size+" Tf "+color+" rg "+x+" "+y+" Td ("+pdfEscape(value)+") Tj ET");
     a.push("0.08 0.29 0.68 rg 0 588 842 7 re f");
-    // Logo officiel, incorporé dans le PDF (aucune ressource externe).
     a.push("q 82 0 0 "+(82*logo.height/logo.width)+" 40 510 cm /Logo Do Q");
     t(270,550,15,"FICHE JOURNALIERE",true);
     t(270,531,9,weekday+" - "+date);
@@ -679,24 +678,42 @@ async function buildDailySheetPdf({date,weekday,vmName,sector,medical,pharmacy})
     t(50,489,7,"VISITEUR MEDICAL",true,"0.38 0.42 0.48");t(50,474,10,vmName,true);
     t(430,489,7,"SECTEUR",true,"0.38 0.42 0.48");t(430,474,10,sector,true);
     t(40,442,11,title,true);
+    if(pageTotal>1)t(690,442,8,"PAGE "+pageNo+"/"+pageTotal,false,"0.38 0.42 0.48");
     const headers=title==="VOLET MEDICAL"?["Nom du prospect","Cachet prospect","Cachet centre","Produits presentes","Promesses obtenues","Prescriptions constatees"]:["Pharmacie programmee","Stocks disponibles","Negociations obtenues","Constat de prescription / veille concurrentielle"];
     const widths=title==="VOLET MEDICAL"?[114,105,105,150,154,cw-628]:[150,180,180,cw-510];
     let x=margin;const top=425,hh=34,rh=64;
     headers.forEach((h,i)=>{a.push("0.08 0.29 0.68 rg "+x+" "+(top-hh)+" "+widths[i]+" "+hh+" re f");const fs=7;const approx=Math.max(12,Math.floor((widths[i]-10)/(fs*.52)));const words=h.split(" ");const lines=[];let line="";for(const word of words){if((line+" "+word).trim().length>approx&&line){lines.push(line);line=word;}else line=(line+" "+word).trim();}if(line)lines.push(line);const lh=8,firstY=top-hh/2+((lines.length-1)*lh)/2-2.5;lines.forEach((v,j)=>t(x+5,firstY-j*lh,fs,v,true,"1 1 1"));x+=widths[i];});
-    const names=rows.map(r=>String(r.nom ?? "").replace(/\s*#1\s*$/i, "").trim()).concat(["",""]);
-    for(let r=0;r<Math.max(5,names.length);r++){let y=top-hh-(r+1)*rh;x=margin;for(let col=0;col<widths.length;col++){a.push("1 1 1 rg 0.25 0.31 0.40 RG "+x+" "+y+" "+widths[col]+" "+rh+" re B");if(col===0&&names[r]){const fs=8,approx=Math.max(12,Math.floor((widths[col]-12)/(fs*.52))),words=String(names[r]).split(/\s+/),lines=[];let line="";for(const word of words){if((line+" "+word).trim().length>approx&&line){lines.push(line);line=word;}else line=(line+" "+word).trim();}if(line)lines.push(line);const shown=lines.slice(0,6),lh=10,base=y+rh/2+((shown.length-1)*lh)/2-2.8;shown.forEach((v,j)=>t(x+6,base-j*lh,fs,v));}x+=widths[col];}}
-    t(40,28,7,title+" - "+rows.length+" visite(s)",false,"0.38 0.42 0.48");
+    const names=rows.map(r=>String(r.nom??"").replace(/\\s*#1\\s*$/i,"").trim());
+    for(let r=0;r<rows.length;r++){let y=top-hh-(r+1)*rh;x=margin;for(let col=0;col<widths.length;col++){a.push("1 1 1 rg 0.25 0.31 0.40 RG "+x+" "+y+" "+widths[col]+" "+rh+" re B");if(col===0&&names[r]){const fs=8,approx=Math.max(12,Math.floor((widths[col]-12)/(fs*.52))),words=String(names[r]).split(/\\s+/),lines=[];let line="";for(const word of words){if((line+" "+word).trim().length>approx&&line){lines.push(line);line=word;}else line=(line+" "+word).trim();}if(line)lines.push(line);const shown=lines.slice(0,6),lh=10,base=y+rh/2+((shown.length-1)*lh)/2-2.8;shown.forEach((v,j)=>t(x+6,base-j*lh,fs,v));}x+=widths[col];}}
+    t(40,28,7,title+" - "+rows.length+" visite(s)"+(pageTotal>1?" - page "+pageNo+"/"+pageTotal:""),false,"0.38 0.42 0.48");
     streams.push(a.join("\n"));
   };
-  page("VOLET MEDICAL",medical);page("VOLET PHARMACIE",pharmacy);
-  const objs=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [5 0 R 7 0 R] /Count 2 >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"];
-  for(let i=0;i<2;i++){const p=5+i*2,st=streams[i];objs.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "+W+" "+H+"] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Logo 9 0 R >> >> /Contents "+(p+1)+" 0 R >>");objs.push("<< /Length "+new TextEncoder().encode(st).length+" >>\nstream\n"+st+"\nendstream");}
-  objs.push("<< /Type /XObject /Subtype /Image /Width "+logo.width+" /Height "+logo.height+" /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /FlateDecode] /DecodeParms [null << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns "+logo.width+" >>] /Length "+(logo.hex.length+1)+" >>\nstream\n"+logo.hex+">\nendstream");
-  let out="%PDF-1.4\n",offsets=[0];
-  objs.forEach((o,i)=>{offsets.push(new TextEncoder().encode(out).length);out+=(i+1)+" 0 obj\n"+o+"\nendobj\n";});
-  const xref=new TextEncoder().encode(out).length;out+="xref\n0 "+(objs.length+1)+"\n0000000000 65535 f \n";
-  for(let i=1;i<offsets.length;i++)out+=String(offsets[i]).padStart(10,"0")+" 00000 n \n";
-  out+="trailer\n<< /Size "+(objs.length+1)+" /Root 1 0 R >>\nstartxref\n"+xref+"\n%%EOF";
+  // 5 lignes maximum par page : chaque tableau reste intégralement dans la zone imprimable.
+  const perPage=5;
+  const makeSection=(title,rows)=>{
+    const safeRows=rows.length?rows:[];
+    const chunks=safeRows.length?Array.from({length:Math.ceil(safeRows.length/perPage)},(_,i)=>safeRows.slice(i*perPage,(i+1)*perPage)):[[]];
+    chunks.forEach((chunk,i)=>page(title,chunk,i+1,chunks.length));
+  };
+  makeSection("VOLET MEDICAL",medical);
+  makeSection("VOLET PHARMACIE",pharmacy);
+  const pageCount=streams.length;
+  const pageObjects=[];
+  for(let i=0;i<pageCount;i++)pageObjects.push(5+i*2);
+  const logoObject=5+pageCount*2;
+  const kids=pageObjects.map(n=>n+" 0 R").join(" ");
+  const objs=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids ["+kids+"] /Count "+pageCount+" >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"];
+  for(let i=0;i<pageCount;i++){
+    const p=pageObjects[i],st=streams[i];
+    objs.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "+W+" "+H+"] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Logo "+logoObject+" 0 R >> >> /Contents "+(p+1)+" 0 R >>");
+    objs.push("<< /Length "+new TextEncoder().encode(st).length+" >>\\nstream\\n"+st+"\\nendstream");
+  }
+  objs.push("<< /Type /XObject /Subtype /Image /Width "+logo.width+" /Height "+logo.height+" /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /FlateDecode] /DecodeParms [null << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns "+logo.width+" >>] /Length "+(logo.hex.length+1)+" >>\\nstream\\n"+logo.hex+">\\nendstream");
+  let out="%PDF-1.4\\n",offsets=[0];
+  objs.forEach((o,i)=>{offsets.push(new TextEncoder().encode(out).length);out+=(i+1)+" 0 obj\\n"+o+"\\nendobj\\n";});
+  const xref=new TextEncoder().encode(out).length;out+="xref\\n0 "+(objs.length+1)+"\\n0000000000 65535 f \\n";
+  for(let i=1;i<offsets.length;i++)out+=String(offsets[i]).padStart(10,"0")+" 00000 n \\n";
+  out+="trailer\\n<< /Size "+(objs.length+1)+" /Root 1 0 R >>\\nstartxref\\n"+xref+"\\n%%EOF";
   return new TextEncoder().encode(out);
 }
 
