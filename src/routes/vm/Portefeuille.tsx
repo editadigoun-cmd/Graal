@@ -5,11 +5,10 @@ import { PotentielBadge } from '@/components/ui/Badge'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { IconSearch, IconChevronRight, IconAlert } from '@/components/ui/icons'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
-import type { Database } from '@/types/database'
+import { provisitApi } from '@/lib/provisitApi'
 import { getOfflineSnapshot, saveOfflineSnapshot } from '@/lib/offlineCache'
 
-type ClientFreq = Database['public']['Views']['v_client_frequence']['Row']
+type ClientFreq = { client_id: string; nom: string; potentiel: string | null; frequence_visite_mensuelle: number; visites_mois_courant: number; frequence_respectee: boolean }
 
 export default function Portefeuille() {
   const { profile, session } = useAuth()
@@ -32,15 +31,16 @@ export default function Portefeuille() {
         if (active) { setClients(cached?.data ?? []); setLoading(false) }
         return
       }
-      const { data, error } = await supabase.from('v_client_frequence').select('*').order('nom')
-      if (!active) return
-      if (error) {
-        const cached = await getOfflineSnapshot<ClientFreq[]>(session.user.id, key)
-        if (active && cached) setClients(cached.data)
-      } else {
-        const rows = data ?? []
+      try {
+        const token = localStorage.getItem('provisit_access_token') || ''
+        const response = await provisitApi<{ data: ClientFreq[] }>('/api/vm/portfolio', { token })
+        if (!active) return
+        const rows = response.data ?? []
         setClients(rows)
         await saveOfflineSnapshot(session.user.id, key, rows)
+      } catch {
+        const cached = await getOfflineSnapshot<ClientFreq[]>(session.user.id, key)
+        if (active && cached) setClients(cached.data)
       }
       if (active) setLoading(false)
     }
