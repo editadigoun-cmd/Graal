@@ -3331,6 +3331,71 @@ async function managementSupervisorEvaluations(request,env,origin){
  return json({evaluations:rows,sessions:normalizedSessions,clients,visitRows},200,origin);
 }
 
+
+async function managementSalesDashboard(request,env,origin){
+ const s=await authenticatedSession(request,env);if(!s||!s.actif)return json({error:"session_invalid"},401,origin);
+ if(s.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+ const db=env.PROVISIT_DB,url=new URL(request.url);
+ if(request.method==="GET"){
+  const lab=url.searchParams.get("lab")||"",week=url.searchParams.get("week")||"",month=url.searchParams.get("month")||"";
+  if(!lab||!/^\d{4}-\d{2}-\d{2}$/.test(week)||!/^\d{4}-\d{2}-01$/.test(month))return json({error:"invalid_sales_dashboard_filter"},400,origin);
+  const [labs,grossistes,equipes,products]=await Promise.all([
+   db.prepare("SELECT id,nom FROM laboratoires ORDER BY nom").all(),
+   db.prepare("SELECT id,nom FROM grossistes ORDER BY nom").all(),
+   db.prepare("SELECT id,nom FROM equipes ORDER BY nom").all(),
+   db.prepare("SELECT pp.produit_id AS produitId,p.nom,p.actif,pp.pght FROM produits_pilotage pp JOIN produits p ON p.id=pp.produit_id WHERE pp.laboratoire_id=? ORDER BY p.nom").bind(lab).all()
+  ]);
+  const ids=(products.results||[]).map(p=>p.produitId);if(!ids.length)return json({laboratoires:labs.results||[],grossistes:grossistes.results||[],equipes:equipes.results||[],lignes:[]},200,origin);
+  const marks=ids.map(()=>"?").join(",");
+  const [sales,goals,stock,cumulative]=await Promise.all([
+   db.prepare("SELECT produit_id,grossiste_id,semaine_debut,quantite FROM ventes_hebdomadaires WHERE produit_id IN ("+marks+") AND semaine_debut>=? AND semaine_debut<=?").bind(...ids,month,week).all(),
+   db.prepare("SELECT produit_id,objectif_quantite FROM objectifs_hebdomadaires_produits WHERE produit_id IN ("+marks+") AND semaine_debut=?").bind(...ids,week).all(),
+   db.prepare("SELECT produit_id,SUM(stock_quantity) AS stock_total,SUM(order_quantity) AS commandes_en_cours_total FROM (SELECT produit_id,grossiste_id,stock_quantity,order_quantity,ROW_NUMBER() OVER(PARTITION BY produit_id,grossiste_id ORDER BY created_at DESC) AS rn FROM grossiste_sales_snapshots WHERE produit_id IN ("+marks+")) WHERE rn=1 GROUP BY produit_id").bind(...ids).all(),
+   db.prepare("SELECT produit_id,SUM(cumulative_quantity) AS quantite_mois FROM (SELECT produit_id,grossiste_id,cumulative_quantity,ROW_NUMBER() OVER(PARTITION BY produit_id,grossiste_id ORDER BY created_at DESC) AS rn FROM grossiste_sales_snapshots WHERE produit_id IN ("+marks+") AND report_month=?) WHERE rn=1 GROUP BY produit_id").bind(...ids,month).all()
+  ]);
+  const goalMap=new Map((goals.results||[]).map(x=>[x.produit_id,Number(x.objectif_quantite)]));
+  const stockMap=new Map((stock.results||[]).map(x=>[x.produit_id,x]));
+  const cumMap=new Map((cumulative.results||[]).map(x=>[x.produit_id,Number(x.quantite_mois||0)]));
+  const salesBy=new Map();for(const x of sales.results||[]){const a=salesBy.get(x.produit_id)||{};a[x.grossiste_id]=Number(x.quantite||0);salesBy.set(x.produit_id,a);}
+  const rows=(products.results||[]).map(p=>{const own=(sales.results||[]).filter(x=>x.produit_id===p.produitId);const cum= cumMap.has(p.produitId)?cumMap.get(p.produitId):own.reduce((a,x)=>a+Number(x.quantite||0),0);const st=stockMap.get(p.produitId);return{produitId:p.produitId,nom:p.nom,actif:!!p.actif,pght:Number(p.pght||0),objectifSemaine:goalMap.has(p.produitId)?goalMap.get(p.produitId):null,ventesSemaine:salesBy.get(p.produitId)||{},cumulMensuel:cum,stockGlobal:st?Number(st.stock_total||0):null,approvisionnementEnCours:st?Number(st.commandes_en_cours_total||0):null};});
+  return json({laboratoires:labs.results||[],grossistes:grossistes.results||[],equipes:equipes.results||[],lignes:rows},200,origin);
+ }
+ const b=await requestJson(request),action=String(b?.action||""),now=new Date().toISOString();
+ if(action==="sale"){
+  const product=String(b.produit_id||""),gross=String(b.grossiste_id||""),week=String(b.semaine_debut||""),qty=Number(b.quantite);
+  if(!product||!gross||!/^\d{4}-\d{2}-\d{2}$/.test(week)||!Number.isFinite(qty)||qty<0)return json({error:"invalid_sale"},400,origin);
+  const old=await db.prepare("SELECT id FROM ventes_hebdomadaires WHERE produit_id=? AND grossiste_id=? AND semaine_debut=? LIMIT 1").bind(product,gross,week).first();
+  if(old)await db.prepare("UPDATE ventes_hebdomadaires SET quantite=?,updated_at=? WHERE id=?").bind(qty,now,old.id).run();
+  else await db.prepare("INSERT INTO ventes_hebdomadaires(id,produit_id,grossiste_id,semaine_debut,quantite,created_by,updated_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(),product,gross,week,qty,s.id,now).run();
+  return json({ok:true},200,origin);
+ }
+ if(action==="goal"){
+  const product=String(b.produit_id||""),week=String(b.semaine_debut||""),value=b.objectif_quantite===null?null:Number(b.objectif_quantite);
+  if(!product||!/^\d{4}-\d{2}-\d{2}$/.test(week)||(value!==null&&(!Number.isFinite(value)||value<0)))return json({error:"invalid_weekly_goal"},400,origin);
+  const old=await db.prepare("SELECT id FROM objectifs_hebdomadaires_produits WHERE produit_id=? AND semaine_debut=? LIMIT 1").bind(product,week).first();
+  if(value===null){if(old)await db.prepare("DELETE FROM objectifs_hebdomadaires_produits WHERE id=?").bind(old.id).run();}
+  else if(old)await db.prepare("UPDATE objectifs_hebdomadaires_produits SET objectif_quantite=?,updated_at=? WHERE id=?").bind(value,now,old.id).run();
+  else await db.prepare("INSERT INTO objectifs_hebdomadaires_produits(id,produit_id,semaine_debut,objectif_quantite,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(),product,week,value,s.id,now,now).run();
+  return json({ok:true},200,origin);
+ }
+ if(action==="pght"){
+  const product=String(b.produit_id||""),value=Number(b.pght);if(!product||!Number.isFinite(value)||value<=0)return json({error:"invalid_pght"},400,origin);
+  const result=await db.prepare("UPDATE produits_pilotage SET pght=?,updated_at=? WHERE produit_id=?").bind(value,now,product).run();
+  return result.meta?.changes?json({ok:true},200,origin):json({error:"product_not_found"},404,origin);
+ }
+ if(action==="create_product"){
+  const name=String(b.nom||"").trim(),team=String(b.equipe_id||""),lab=String(b.laboratoire_id||""),pght=Number(b.pght);
+  if(!name||name.length>180||!team||!lab||!Number.isFinite(pght)||pght<=0)return json({error:"invalid_product"},400,origin);
+  const teamRow=await db.prepare("SELECT id FROM equipes WHERE id=?").bind(team).first(),labRow=await db.prepare("SELECT id FROM laboratoires WHERE id=?").bind(lab).first();
+  if(!teamRow||!labRow)return json({error:"team_or_lab_not_found"},404,origin);
+  const id=crypto.randomUUID();
+  try{await db.batch([db.prepare("INSERT INTO produits(id,nom,actif,created_at,equipe_id) VALUES(?,?,1,?,?)").bind(id,name,now,team),db.prepare("INSERT INTO produits_pilotage(produit_id,laboratoire_id,pght,created_at,updated_at) VALUES(?,?,?,?,?)").bind(id,lab,pght,now,now)]);}
+  catch{return json({error:"product_create_failed"},409,origin);}
+  return json({id},201,origin);
+ }
+ return json({error:"unknown_sales_action"},400,origin);
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
   async fetch(request, env) {
@@ -3382,6 +3447,7 @@ export default {
     if (url.pathname === "/api/management/daily-reports" && request.method === "GET") return managementDailyReports(request, env, origin || "");
     if (url.pathname === "/api/management/duo-reports" && ["GET","POST"].includes(request.method)) return managementDuoReports(request, env, origin || "");
     if (url.pathname === "/api/management/monthly-goals" && ["GET","POST","DELETE"].includes(request.method)) return managementMonthlyGoals(request,env,origin || "");
+    if (url.pathname === "/api/management/sales-dashboard" && ["GET","POST"].includes(request.method)) return managementSalesDashboard(request,env,origin || "");
     if (url.pathname === "/api/management/sales-weekly" && request.method === "GET") return managementSalesWeekly(request, env, origin || "");
     if (url.pathname === "/api/management/anniversaires" && ["GET","POST","PATCH"].includes(request.method)) return managementAnniversaires(request, env, origin || "");
     if (url.pathname === "/api/vm/reporting/pdf" && request.method === "GET") return vmWeeklyReportingPdf(request, env, origin || "", url.searchParams.get("week"));
