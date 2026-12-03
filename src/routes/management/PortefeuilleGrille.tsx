@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Card } from '@/components/ui/Card'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useAuth } from '@/features/auth/AuthProvider'
-import { supabase } from '@/lib/supabase'
+import { provisitApi } from '@/lib/provisitApi'
 
 type Mode = 'superviseurs' | 'vm'
 type Client = {
@@ -16,7 +16,7 @@ const SPECIALITES = ['GENERALISTE','GYNECOLOGUE','PEDIATRE','CARDIOLOGUE','RHUMA
 const LABELS: Record<string,string> = { GENERALISTE:'Généraliste',GYNECOLOGUE:'Gynécologue',PEDIATRE:'Pédiatre',CARDIOLOGUE:'Cardiologue',RHUMATOLOGUE:'Rhumatologue',ORL:'ORL',AUTRE_SPECIALITE:'Autre',MATERNITE:'Maternité',DISPENSAIRE:'Dispensaire',PHARMACIE:'Pharmacie',IDE:'Infirmier(ère)',ANESTHESISTE:'Anesthésiste',CHIRURGIEN:'Chirurgien',CHIRURGIEN_PEDIATRIQUE:'Chirurgien pédiatrique',DERMATOLOGUE:'Dermatologue',DIABETOLOGUE:'Diabétologue',ENDOCRINOLOGUE:'Endocrinologue',GASTROENTEROLOGUE:'Gastro-entérologue',SAGE_FEMME:'Sage-femme',NEPHROLOGUE:'Néphrologue',NEUROLOGUE:'Neurologue',NEUROCHIRURGIEN:'Neurochirurgien',NUTRITIONNISTE:'Nutritionniste',ONCOLOGUE:'Oncologue',PNEUMOLOGUE:'Pneumologue',REANIMATEUR:'Réanimateur',TRAUMATOLOGUE:'Traumatologue',URGENTISTE:'Urgentiste',UROLOGUE:'Urologue',INTERNISTE:'Interniste',PSYCHOLOGUE:'Psychologue',DREPANOCYTOSE:'Drépanocytose',CUMAS:'CUMAS',CUGO:'CUGO',URGENCE:'Urgence',REANIMATION_ANESTHESIE:'Réanimation / Anesthésie',CHIRURGIE_GENERALE:'Chirurgie générale' }
 const FILTER_FIELDS = [{value:'nom',label:'Nom'},{value:'centre',label:'Centre'},{value:'specialite',label:'Spécialité'},{value:'potentiel',label:'Potentiel'},{value:'secteur',label:'Secteur'},{value:'vm',label:'VM'},{value:'actif',label:'Statut'}]
 export default function PortefeuilleGrille({ mode }: { mode: Mode }) {
-  const { profile } = useAuth()
+  const { profile, session } = useAuth()
   const isAdmin = profile?.role === 'admin'
   const canManageVmLinks = isAdmin || profile?.role === 'superviseur'
   const [clients,setClients] = useState<Client[]>([])
@@ -40,52 +40,18 @@ export default function PortefeuilleGrille({ mode }: { mode: Mode }) {
   const supervisorById = useMemo(()=>Object.fromEntries(superviseurs.map(v=>[v.id,v.full_name])),[superviseurs])
 
   async function load() {
-    if (!profile) return
+    if(!profile||!session?.access_token)return
     setLoading(true)
-    const [{data:vmProfiles},{data:spProfiles}] = await Promise.all([
-      supabase.from('profiles').select('id,full_name,role,equipe_id').eq('role','vm').order('full_name'),
-      supabase.from('profiles').select('id,full_name,role,equipe_id').eq('role','superviseur').order('full_name')
-    ])
-    const vmRows = (vmProfiles ?? []) as Profile[]
-    const spRows = (spProfiles ?? []) as Profile[]
-    setVms(vmRows); setSuperviseurs(spRows)
-    let allowed: string[] | null = null
-    if (!isAdmin) {
-      const {data:teamLinks} = await supabase.from('superviseur_equipes').select('equipe_id').eq('superviseur_id',profile.id)
-      const teamIds = (teamLinks ?? []).map(x=>x.equipe_id)
-      allowed = vmRows.filter(v=>v.equipe_id && teamIds.includes(v.equipe_id)).map(v=>v.id)
-    }
-    setAllowedVmIds(allowed)
-    let allClients: Client[] = []
-    for(let from=0;;from+=1000){
-      const {data,error} = await supabase.from('clients').select('id,nom,centre,specialite,potentiel,secteur,frequence_visite_mensuelle,contacts,observations,actif').order('nom').range(from,from+999)
-      if(error){setNotice(error.message);break}
-      allClients = allClients.concat((data ?? []) as Client[])
-      if(!data || data.length<1000) break
-    }
-    let vmAssignments: {client_id:string;vm_id:string}[] = []
-    let spAssignments: {client_id:string;superviseur_id:string}[] = []
-    for(let from=0;;from+=1000){
-      let q = supabase.from('portefeuille').select('client_id,vm_id').range(from,from+999)
-      if(allowed) q=q.in('vm_id',allowed.length?allowed:['00000000-0000-0000-0000-000000000000'])
-      const {data,error}=await q
-      if(error){setNotice(error.message);break}
-      vmAssignments=vmAssignments.concat(data??[])
-      if(!data || data.length<1000)break
-    }
-    if(mode==='superviseurs' || isAdmin){
-      for(let from=0;;from+=1000){
-        let q=supabase.from('portefeuille_superviseurs').select('client_id,superviseur_id').range(from,from+999)
-        if(!isAdmin) q=q.eq('superviseur_id',profile.id)
-        const {data,error}=await q
-        if(error){setNotice(error.message);break}
-        spAssignments=spAssignments.concat(data??[])
-        if(!data || data.length<1000)break
-      }
-    }
-    setClients(allClients);setVmLinks(vmAssignments);setSupervisorLinks(spAssignments);setLoading(false)
+    try{
+      const data=await provisitApi<{clients:Client[];vms:Profile[];superviseurs:Profile[];portefeuille:{client_id:string;vm_id:string}[];superviseurAssignments:{client_id:string;superviseur_id:string}[];allowedVmIds:string[]|null}>('/api/management/clients',{token:session.access_token})
+      setClients(data.clients??[]);setVms(data.vms??[]);setSuperviseurs(data.superviseurs??[])
+      setVmLinks(data.portefeuille??[]);setSupervisorLinks(data.superviseurAssignments??[])
+      setAllowedVmIds(data.allowedVmIds??null)
+      setNotice('')
+    }catch(error){setNotice(error instanceof Error?error.message:'Chargement du portefeuille impossible.')}
+    finally{setLoading(false)}
   }
-  useEffect(()=>{void load()},[profile?.id,mode])
+  useEffect(()=>{void load()},[profile?.id,mode,session?.access_token])
   const visible = useMemo(()=>{
     const q=search.trim().toLowerCase()
     return clients.filter(c=>{
@@ -116,123 +82,79 @@ export default function PortefeuilleGrille({ mode }: { mode: Mode }) {
   useEffect(()=>setPage(1),[search,vmFilter,supervisorFilter,filters])
   const shown=visible.slice((page-1)*pageSize,page*pageSize)
   async function saveCell(c:Client,field:keyof Client,value:string){
-    if(String(c[field]??'')===value)return
+    if(String(c[field]??'')===value||!session?.access_token)return
     setSaving(c.id+field);setNotice('')
-    const numeric=['frequence_visite_mensuelle'].includes(field)
+    const numeric=field==='frequence_visite_mensuelle'
     const payload:Record<string,unknown>={[field]:numeric?Number(value):field==='actif'?value==='true':value===''?null:value}
-    const {error}=await supabase.from('clients').update(payload as any).eq('id',c.id)
-    setSaving(null)
-    if(error){setNotice('Modification refusée : '+error.message);return}
-    setClients(rows=>rows.map(x=>x.id===c.id?{...x,...payload} as Client:x))
-    setNotice('Modification enregistrée.')
+    try{
+      await provisitApi('/api/management/clients',{token:session.access_token,method:'PATCH',body:{id:c.id,...payload}})
+      setClients(rows=>rows.map(x=>x.id===c.id?{...x,...payload} as Client:x))
+      setNotice('Modification enregistrée.')
+    }catch(error){setNotice('Modification refusée : '+(error instanceof Error?error.message:'erreur'))}
+    finally{setSaving(null)}
   }
   async function saveAssignment(c:Client,field:'vm_id'|'superviseur_id',value:string,remove=false){
+    if(!session?.access_token)return
     setSaving(c.id+field);setNotice('')
-    const table=field==='vm_id'?'portefeuille':'portefeuille_superviseurs'
-    const key=field==='vm_id'?'vm_id':'superviseur_id'
-    const current=field==='vm_id'?vmLinks:supervisorLinks
-    const existing=current.some(x=>x.client_id===c.id && (field==='vm_id'?(x as any).vm_id:(x as any).superviseur_id)===value)
-    if(remove){
-      const {error}=await supabase.from(table).delete().eq('client_id',c.id).eq(key,value)
-      if(error){setNotice('Impossible de retirer cette affectation : '+error.message);setSaving(null);return}
-    } else if(!existing && value){
-      const {error}=await supabase.from(table).insert({client_id:c.id,[key]:value})
-      if(error){setNotice('Impossible d’ajouter ce VM : '+error.message);setSaving(null);return}
-    }
-    if(field==='vm_id')setVmLinks(rows=>remove?rows.filter(x=>!(x.client_id===c.id && x.vm_id===value)):[...rows,...(!existing&&value?[{client_id:c.id,vm_id:value}]:[])])
-    else setSupervisorLinks(rows=>remove?rows.filter(x=>!(x.client_id===c.id && x.superviseur_id===value)):[...rows,...(!existing&&value?[{client_id:c.id,superviseur_id:value}]:[])])
-    setSaving(null);setNotice(remove?'VM retiré du portefeuille du client.':'VM associé au client.')
+    const kind=field==='vm_id'?'vm':'superviseur'
+    try{
+      await provisitApi('/api/management/portfolio-assignments',{token:session.access_token,method:remove?'DELETE':'POST',body:{action:'assignment',client_id:c.id,kind,value}})
+      if(field==='vm_id')setVmLinks(rows=>remove?rows.filter(x=>!(x.client_id===c.id&&x.vm_id===value)):[...rows,...(!rows.some(x=>x.client_id===c.id&&x.vm_id===value)?[{client_id:c.id,vm_id:value}]:[])])
+      else setSupervisorLinks(rows=>remove?rows.filter(x=>!(x.client_id===c.id&&x.superviseur_id===value)):[...rows,...(!rows.some(x=>x.client_id===c.id&&x.superviseur_id===value)?[{client_id:c.id,superviseur_id:value}]:[])])
+      setNotice(remove?'Affectation retirée.':'Affectation enregistrée.')
+    }catch(error){setNotice('Modification refusée : '+(error instanceof Error?error.message:'erreur'))}
+    finally{setSaving(null)}
   }
   async function deleteClient(c:Client){
-    if(!isAdmin){setNotice('La suppression définitive est réservée aux administrateurs. Les superviseurs peuvent retirer le client de leur portefeuille avec le bouton ×.');return}
-    const targetVm = mode==='vm' ? (vmFilter || (isAdmin ? '' : '')) : ''
-    const targetSupervisor = mode==='superviseurs' ? (supervisorFilter || (profile?.role==='superviseur' ? profile.id : '')) : ''
-    if(mode==='vm' && !targetVm){setNotice('Sélectionnez d’abord le VM concerné dans le filtre pour préciser le portefeuille à nettoyer.');return}
-    if(mode==='superviseurs' && !targetSupervisor){setNotice('Sélectionnez d’abord le superviseur concerné dans le filtre.');return}
-    const targetExists = mode==='vm'
-      ? vmLinks.some(x=>x.client_id===c.id && x.vm_id===targetVm)
-      : supervisorLinks.some(x=>x.client_id===c.id && x.superviseur_id===targetSupervisor)
-    if(!targetExists){setNotice('Ce client n’est pas associé au portefeuille sélectionné.');return}
-    const targetLabel = mode==='vm' ? (vmById[targetVm]??'ce VM') : (supervisorById[targetSupervisor]??'ce superviseur')
-    if(!window.confirm('Confirmer le nettoyage de « '+c.nom+' » dans le portefeuille de '+targetLabel+' ? Si aucune autre affectation ne subsiste, la fiche sera supprimée définitivement.'))return
+    if(!isAdmin){setNotice('La suppression définitive est réservée aux administrateurs.');return}
+    const targetVm=mode==='vm'?(vmFilter||''):''
+    const targetSupervisor=mode==='superviseurs'?(supervisorFilter||''):''
+    if(mode==='vm'&&!targetVm){setNotice('Sélectionnez d’abord le VM concerné dans le filtre.');return}
+    if(mode==='superviseurs'&&!targetSupervisor){setNotice('Sélectionnez d’abord le superviseur concerné dans le filtre.');return}
+    const exists=mode==='vm'?vmLinks.some(x=>x.client_id===c.id&&x.vm_id===targetVm):supervisorLinks.some(x=>x.client_id===c.id&&x.superviseur_id===targetSupervisor)
+    if(!exists){setNotice('Ce client n’est pas associé au portefeuille sélectionné.');return}
+    const label=mode==='vm'?(vmById[targetVm]??'ce VM'):(supervisorById[targetSupervisor]??'ce superviseur')
+    if(!window.confirm('Retirer « '+c.nom+' » du portefeuille de '+label+' ? Si aucune autre affectation ne subsiste, la fiche sera supprimée uniquement si aucun historique ne la référence.'))return
     setSaving(c.id+'delete');setNotice('')
-    const otherVmCount = vmLinks.filter(x=>x.client_id===c.id && x.vm_id!==targetVm).length
-    const otherSupervisorCount = supervisorLinks.filter(x=>x.client_id===c.id && x.superviseur_id!==targetSupervisor).length
-    const hasOtherLinks = otherVmCount+otherSupervisorCount>0
-    if(hasOtherLinks){
-      const table=mode==='vm'?'portefeuille':'portefeuille_superviseurs'
-      const key=mode==='vm'?'vm_id':'superviseur_id'
-      const value=mode==='vm'?targetVm:targetSupervisor
-      const {error}=await supabase.from(table).delete().eq('client_id',c.id).eq(key,value)
-      if(error){setNotice('Retrait du portefeuille impossible : '+error.message);setSaving(null);return}
-      if(mode==='vm')setVmLinks(rows=>rows.filter(x=>!(x.client_id===c.id && x.vm_id===targetVm)))
-      else setSupervisorLinks(rows=>rows.filter(x=>!(x.client_id===c.id && x.superviseur_id===targetSupervisor)))
-      setSaving(null);setNotice('Client retiré du portefeuille de '+targetLabel+'. Sa fiche et ses autres affectations sont conservées.')
-      return
-    }
-    const checks=await Promise.all([
-      supabase.from('visites').select('id',{count:'exact',head:true}).eq('client_id',c.id),
-      supabase.from('programme_lignes').select('id',{count:'exact',head:true}).eq('client_id',c.id),
-      supabase.from('programme_visites_superviseur_lignes').select('id',{count:'exact',head:true}).eq('client_id',c.id),
-      supabase.from('tournee_programmations').select('id',{count:'exact',head:true}).eq('client_id',c.id),
-      supabase.from('tournee_decouvertes').select('id',{count:'exact',head:true}).eq('client_id',c.id),
-      supabase.from('tournee_rencontres').select('id',{count:'exact',head:true}).eq('client_id',c.id)
-    ])
-    const failed=checks.find(x=>x.error)
-    if(failed){setNotice('Vérification impossible. Suppression annulée : '+failed.error!.message);setSaving(null);return}
-    const [visites,programmes,programmesSuperviseur,tourneesProgrammees,tourneesDecouvertes,tourneesRencontres]=checks.map(x=>x.count??0)
-    if(visites+programmes+programmesSuperviseur+tourneesProgrammees+tourneesDecouvertes+tourneesRencontres>0){
-      setNotice('Aucune autre affectation ne subsiste, mais la fiche est encore utilisée ('+visites+' visite(s), '+programmes+' programme(s) VM, '+programmesSuperviseur+' programme(s) superviseur, '+tourneesProgrammees+' programmation(s) de tournée, '+tourneesDecouvertes+' découverte(s), '+tourneesRencontres+' rencontre(s)). Pour préserver ces données, la suppression définitive est bloquée.')
-      setSaving(null);return
-    }
-    const {error}=await supabase.from('clients').delete().eq('id',c.id)
-    if(error){setNotice('Suppression impossible : '+error.message);setSaving(null);return}
-    setClients(rows=>rows.filter(x=>x.id!==c.id))
-    setVmLinks(rows=>rows.filter(x=>x.client_id!==c.id))
-    setSupervisorLinks(rows=>rows.filter(x=>x.client_id!==c.id))
-    setSaving(null);setNotice('Client supprimé définitivement : aucune autre affectation ni historique bloquant.')
+    const otherVm=vmLinks.some(x=>x.client_id===c.id&&x.vm_id!==targetVm)
+    const otherSup=supervisorLinks.some(x=>x.client_id===c.id&&x.superviseur_id!==targetSupervisor)
+    try{
+      if(otherVm||otherSup){
+        await provisitApi('/api/management/portfolio-assignments',{token:session!.access_token,method:'DELETE',body:{action:'assignment',client_id:c.id,kind:mode==='vm'?'vm':'superviseur',value:mode==='vm'?targetVm:targetSupervisor}})
+        if(mode==='vm')setVmLinks(rows=>rows.filter(x=>!(x.client_id===c.id&&x.vm_id===targetVm)))
+        else setSupervisorLinks(rows=>rows.filter(x=>!(x.client_id===c.id&&x.superviseur_id===targetSupervisor)))
+        setNotice('Client retiré du portefeuille de '+label+'. Sa fiche et son historique sont conservés.')
+      }else{
+        await provisitApi('/api/management/portfolio-assignments',{token:session!.access_token,method:'DELETE',body:{action:'delete_client',client_id:c.id}})
+        setClients(rows=>rows.filter(x=>x.id!==c.id));setVmLinks(rows=>rows.filter(x=>x.client_id!==c.id));setSupervisorLinks(rows=>rows.filter(x=>x.client_id!==c.id))
+        setNotice('Client supprimé définitivement.')
+      }
+    }catch(error){
+      const msg=error instanceof Error?error.message:'Suppression impossible.'
+      setNotice(msg.includes('client_has_history')?'Suppression bloquée : ce client est encore référencé dans un historique ou un programme. '+msg:msg)
+    }finally{setSaving(null)}
   }
   async function createClient(){
-    const isSupervisor = profile?.role === 'superviseur'
-    if(!isAdmin && !isSupervisor){setNotice('Vous ne disposez pas des droits nécessaires pour créer un client.');return}
+    const isSupervisor=profile?.role==='superviseur'
+    if(!isAdmin&&!isSupervisor){setNotice('Vous ne disposez pas des droits nécessaires pour créer un client.');return}
     if(!newClient.nom.trim()){setNotice('Le nom du client est obligatoire.');return}
-    if(mode==='vm' && newClient.vmIds.length===0){setNotice('Associez au moins un VM à ce client.');return}
-    if(isAdmin && mode==='superviseurs' && !newClient.superviseurId){setNotice('Sélectionnez le superviseur responsable de ce client.');return}
+    if(mode==='vm'&&newClient.vmIds.length===0){setNotice('Associez au moins un VM à ce client.');return}
+    if(isAdmin&&mode==='superviseurs'&&!newClient.superviseurId){setNotice('Sélectionnez le superviseur responsable de ce client.');return}
+    if(!session?.access_token)return
     setSaving('new-client');setNotice('')
-    if(isSupervisor){
-      const {error:rpcError}=await supabase.rpc('superviseur_creer_client_portefeuille',{
-        p_nom:newClient.nom.trim(),p_centre:newClient.centre.trim()||null,
-        p_specialite:newClient.specialite,p_potentiel:newClient.potentiel,p_secteur:newClient.secteur,
-        p_frequence:Number(newClient.frequence_visite_mensuelle)||1,
-        p_contacts:newClient.contacts.trim()||null,p_observations:newClient.observations.trim()||null,
-        p_vm_ids:newClient.vmIds
-      })
-      if(rpcError){setNotice('Création impossible : '+rpcError.message);setSaving(null);return}
-      await load()
+    try{
+      const data=await provisitApi<{client:Client;vm_ids:string[];superviseur_id:string|null}>('/api/management/portfolio-assignments',{token:session.access_token,body:{
+        action:'create_client',
+        client:{nom:newClient.nom.trim(),centre:newClient.centre.trim()||null,specialite:newClient.specialite,potentiel:newClient.potentiel,secteur:newClient.secteur,frequence_visite_mensuelle:Number(newClient.frequence_visite_mensuelle)||1,contacts:newClient.contacts.trim()||null,observations:newClient.observations.trim()||null},
+        vm_ids:newClient.vmIds,superviseur_id:newClient.superviseurId||null
+      }})
+      setClients(rows=>[...rows,data.client].sort((a,b)=>a.nom.localeCompare(b.nom)))
+      setVmLinks(rows=>[...rows,...data.vm_ids.map(vm_id=>({client_id:data.client.id,vm_id}))])
+      if(data.superviseur_id)setSupervisorLinks(rows=>[...rows,{client_id:data.client.id,superviseur_id:data.superviseur_id}])
       setNewClient({nom:'',centre:'',specialite:'GENERALISTE',potentiel:'MOYEN',secteur:'A',frequence_visite_mensuelle:'1',contacts:'',observations:'',vmIds:[],superviseurId:''})
-      setNewClientOpen(false);setSaving(null);setNotice('Nouveau client créé et ajouté à votre portefeuille.')
-      return
-    }
-    const {data,error}=await supabase.from('clients').insert({
-      nom:newClient.nom.trim(),centre:newClient.centre.trim()||null,
-      specialite:newClient.specialite,potentiel:newClient.potentiel,secteur:newClient.secteur,
-      frequence_visite_mensuelle:Number(newClient.frequence_visite_mensuelle)||1,
-      contacts:newClient.contacts.trim()||null,observations:newClient.observations.trim()||null,actif:true
-    }).select('id,nom,centre,specialite,potentiel,secteur,frequence_visite_mensuelle,contacts,observations,actif').single()
-    if(error){setNotice('Création impossible : '+error.message);setSaving(null);return}
-    if(mode==='superviseurs' && newClient.superviseurId){
-      const {error:supervisorError}=await supabase.from('portefeuille_superviseurs').insert({client_id:data.id,superviseur_id:newClient.superviseurId})
-      if(supervisorError){setNotice('Client créé, mais son affectation au superviseur a échoué : '+supervisorError.message);await load();setSaving(null);return}
-      setSupervisorLinks(rows=>[...rows,{client_id:data.id,superviseur_id:newClient.superviseurId}])
-    }
-    if(newClient.vmIds.length){
-      const {error:assignError}=await supabase.from('portefeuille').insert(newClient.vmIds.map(vm_id=>({client_id:data.id,vm_id})))
-      if(assignError){setNotice('Client créé, mais certaines affectations VM ont échoué : '+assignError.message);await load();setSaving(null);return}
-      setVmLinks(rows=>[...rows,...newClient.vmIds.map(vm_id=>({client_id:data.id,vm_id}))])
-    }
-    setClients(rows=>[...rows,data as Client].sort((a,b)=>a.nom.localeCompare(b.nom)))
-    setNewClient({nom:'',centre:'',specialite:'GENERALISTE',potentiel:'MOYEN',secteur:'A',frequence_visite_mensuelle:'1',contacts:'',observations:'',vmIds:[],superviseurId:''})
-    setNewClientOpen(false);setSaving(null);setNotice('Nouveau client créé.')
+      setNewClientOpen(false);setNotice('Nouveau client créé.')
+    }catch(error){setNotice('Création impossible : '+(error instanceof Error?error.message:'erreur'))}
+    finally{setSaving(null)}
   }
   if(loading)return <div className="space-y-3"><Skeleton className="h-20"/><Skeleton className="h-72"/></div>
   const title=mode==='superviseurs'?'Portefeuille superviseurs':'Portefeuille VM'
