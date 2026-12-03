@@ -29,6 +29,7 @@ export default function Login() {
   const [loading, setLoading] = useState(false)
   const [canBiometric, setCanBiometric] = useState(false)
   const [firstLoginOpen, setFirstLoginOpen] = useState(false)
+  const [recoveryMode, setRecoveryMode] = useState(false)
   const [firstLoginStep, setFirstLoginStep] = useState<'email' | 'otp' | 'password'>('email')
   const [firstLoginEmail, setFirstLoginEmail] = useState('')
   const [firstLoginOtp, setFirstLoginOtp] = useState('')
@@ -70,7 +71,7 @@ export default function Login() {
     setFirstLoginLoading(true)
     const normalizedEmail = firstLoginEmail.trim().toLowerCase()
     try {
-      await provisitApi('/api/auth/first-login/request', { body: { email: normalizedEmail } })
+      await provisitApi(recoveryMode ? '/api/auth/recovery/request' : '/api/auth/first-login/request', { body: { email: normalizedEmail } })
     } catch (error) {
       setFirstLoginLoading(false)
       setFirstLoginError(error instanceof Error ? error.message : "Impossible d'envoyer le code. Réessayez dans une minute.")
@@ -111,7 +112,7 @@ export default function Login() {
     }
     setFirstLoginLoading(true)
     try {
-      await provisitApi('/api/auth/first-login/verify', {
+      await provisitApi(recoveryMode ? '/api/auth/recovery/verify' : '/api/auth/first-login/verify', {
         body: { email: firstLoginEmail, code: firstLoginOtp.trim(), password: firstLoginPassword }
       })
     } catch (error) {
@@ -212,9 +213,9 @@ export default function Login() {
           <div className="glass-panel rounded-[1.75rem] border border-white/80 bg-white/90 p-6 shadow-[0_18px_55px_rgba(22,62,99,.09)] backdrop-blur-xl sm:p-8 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none lg:backdrop-blur-none">
             {firstLoginOpen ? (
               <>
-                <h1 className="text-lg font-bold text-ink-800 text-center lg:text-left font-display">Première connexion</h1>
+                <h1 className="text-lg font-bold text-ink-800 text-center lg:text-left font-display">{recoveryMode ? 'Réinitialiser le mot de passe' : 'Première connexion'}</h1>
                 <p className="text-sm text-ink-400 text-center lg:text-left mt-1 mb-6">
-                  Vérifiez votre adresse professionnelle pour créer votre mot de passe.
+                  {recoveryMode ? 'Vérifiez votre adresse e-mail pour choisir un nouveau mot de passe.' : 'Vérifiez votre adresse professionnelle pour créer votre mot de passe.'}
                 </p>
 
                 {firstLoginStep === 'email' && (
@@ -327,6 +328,7 @@ export default function Login() {
             </form>
 
             <button type="button" onClick={() => {
+              setRecoveryMode(false)
               setFirstLoginOpen(true)
               setFirstLoginStep('email')
               setFirstLoginEmail(email)
@@ -336,6 +338,19 @@ export default function Login() {
               setSuccessMessage(null)
             }} className="mt-4 w-full text-sm font-semibold text-royal-600 hover:text-royal-700">
               Première connexion ? Définir mon mot de passe
+            </button>
+
+            <button type="button" onClick={() => {
+              setRecoveryMode(true)
+              setFirstLoginOpen(true)
+              setFirstLoginStep('email')
+              setFirstLoginEmail(email)
+              setFirstLoginError(null)
+              setFirstLoginNotice(null)
+              setError(null)
+              setSuccessMessage(null)
+            }} className="mt-2 w-full text-sm font-medium text-ink-500 hover:text-royal-600">
+              Mot de passe oublié ?
             </button>
 
             {canBiometric && (
