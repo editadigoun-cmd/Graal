@@ -245,7 +245,7 @@ if(route==="/inspect/promo/authenticated"){
  stage="promo_login";
  const auth=await promoLogin(page,env);
  if(!auth.ok)return json({provider:"promo",status:auth.reason,mode:"read-only",source:PROMO_PORTAL,diagnostics:auth.diagnostics,secondPasswordConfigured:Boolean(env.PROMO_SECOND_PASSWORD),elapsedMs:Date.now()-started},auth.reason==="verification_required"?409:502);
- if(!env.SUPABASE_URL||!env.SUPABASE_SERVICE_ROLE_KEY)return json({provider:"promo",status:"checkpoint_storage_not_configured",error:"Supabase checkpoint storage is required."},503);
+ if(!env.PROVISIT_DB)return json({provider:"promo",status:"checkpoint_storage_not_configured",error:"D1 binding missing."},503);
  const checkpointRun=await insertRun(env,{grossiste_id:"e3841ec1-ceaa-4745-bd54-339fa3e196be",source:"browser",status:"running",started_at:new Date().toISOString(),rows_found:0,rows_matched:0,rows_unmatched:0,summary:"PROMO : collecte progressive en cours. Chaque écran est sauvegardé."});
  promoCheckpointRunId=checkpointRun.id;
  const captureBuffer=[];
@@ -387,15 +387,7 @@ export function buildUbipharmSnapshotRows(rows,capturedDate,month){
   return records;
  });
 }
-async function persistSnapshots(env,rows,capturedDate,month){
- if(!env.SUPABASE_URL||!env.SUPABASE_SERVICE_ROLE_KEY)throw new Error("supabase_secrets_missing");
- if(!rows.length)throw new Error("no_sales_rows_parsed");
- const url=env.SUPABASE_URL.replace(/\/$/,"")+"/rest/v1/grossiste_ventes_snapshots?on_conflict=grossiste_id,code_externe,mois_reference,date_capture";
- const body=buildUbipharmSnapshotRows(rows,capturedDate,month);
- const res=await fetch(url,{method:"POST",headers:{apikey:env.SUPABASE_SERVICE_ROLE_KEY,authorization:"Bearer "+env.SUPABASE_SERVICE_ROLE_KEY,"content-type":"application/json",Prefer:"resolution=merge-duplicates,return=minimal"},body:JSON.stringify(body)});
- if(!res.ok)throw new Error("supabase_write_failed_"+res.status+"_"+(await res.text()).slice(0,250));
- return body.length;
-}
+async function persistSnapshots(env,rows,capturedDate,month){if(!env.PROVISIT_DB)throw Error("d1_binding_missing");if(!rows.length)throw Error("no_sales_rows_parsed");const body=buildUbipharmSnapshotRows(rows,capturedDate,month),now=new Date().toISOString(),q=[];for(const r of body){const old=await env.PROVISIT_DB.prepare("SELECT id FROM grossiste_ventes_snapshots WHERE grossiste_id=? AND code_externe=? AND mois_reference=? AND date_capture=? LIMIT 1").bind(r.grossiste_id,r.code_externe,r.mois_reference,r.date_capture).first();if(old)q.push(env.PROVISIT_DB.prepare("UPDATE grossiste_ventes_snapshots SET produit_source=?,cumul_mois=?,raw_row=? WHERE id=?").bind(r.produit_source,r.cumul_mois,JSON.stringify(r.raw_row),old.id));else q.push(env.PROVISIT_DB.prepare("INSERT INTO grossiste_ventes_snapshots (id,grossiste_id,code_externe,produit_source,mois_reference,date_capture,cumul_mois,raw_row,created_at) VALUES (?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),r.grossiste_id,r.code_externe,r.produit_source,r.mois_reference,r.date_capture,r.cumul_mois,JSON.stringify(r.raw_row),now));}if(q.length)await env.PROVISIT_DB.batch(q);return body.length;}
 async function dailyPromoCollection(env,capturedDate){
  const base=env.WORKER_URL||"https://provisit-grossiste-sync.ccds22431.workers.dev";
  const headers={authorization:"Bearer "+env.SYNC_TOKEN,"content-type":"application/json"};
@@ -432,38 +424,11 @@ async function dailyCollection(env){
 
 const MANUAL_GROSSISTE_ID="c7af99dc-93fd-4c93-a5d8-504ebcb4cba8";
 const CORS={"access-control-allow-origin":"*","access-control-allow-methods":"POST, OPTIONS","access-control-allow-headers":"authorization, content-type","access-control-max-age":"86400"};
-async function sbRequest(env,path,options={}) {
- const base=env.SUPABASE_URL.replace(/\/$/,"");
- return fetch(base+path,{...options,headers:{apikey:env.SUPABASE_SERVICE_ROLE_KEY,authorization:"Bearer "+env.SUPABASE_SERVICE_ROLE_KEY,"content-type":"application/json",...(options.headers||{})}});
-}
-async function authorizeAdmin(request,env) {
- const bearer=request.headers.get("authorization")||"";
- const token=bearer.replace(/^Bearer\s+/i,"");
- if(!token||!env.SUPABASE_URL||!env.SUPABASE_SERVICE_ROLE_KEY)return null;
- const userRes=await fetch(env.SUPABASE_URL.replace(/\/$/,"")+"/auth/v1/user",{headers:{apikey:env.SUPABASE_SERVICE_ROLE_KEY,authorization:"Bearer "+token}});
- if(!userRes.ok)return null;
- const user=await userRes.json();
- if(!user?.id)return null;
- const profileRes=await sbRequest(env,"/rest/v1/profiles?select=role,actif&id=eq."+encodeURIComponent(user.id));
- if(!profileRes.ok)return null;
- const rows=await profileRes.json();
- return rows?.[0]?.role==="admin"&&rows?.[0]?.actif===true?user:null;
-}
-async function insertRun(env,values) {
- const res=await sbRequest(env,"/rest/v1/grossiste_sync_runs",{method:"POST",headers:{Prefer:"return=representation"},body:JSON.stringify(values)});
- if(!res.ok)throw new Error("run_create_failed_"+res.status+"_"+(await res.text()).slice(0,180));
- return (await res.json())[0];
-}
-async function patchRun(env,id,values) {
- const res=await sbRequest(env,"/rest/v1/grossiste_sync_runs?id=eq."+encodeURIComponent(id),{method:"PATCH",headers:{Prefer:"return=minimal"},body:JSON.stringify(values)});
- if(!res.ok)throw new Error("run_update_failed_"+res.status+"_"+(await res.text()).slice(0,180));
-}
-async function savePreviewPages(env,runId,pages,startOrder=0) {
- if(!pages.length)return;
- const rows=pages.map((p,i)=>({sync_run_id:runId,page_order:startOrder+i,page_url:p.url||PORTAL,page_title:p.title||"UBIPHARM",page_kind:p.page_kind||"portal",extracted_payload:p,review_status:"pending"}));
- const res=await sbRequest(env,"/rest/v1/grossiste_sync_preview_pages",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify(rows)});
- if(!res.ok)throw new Error("preview_save_failed_"+res.status+"_"+(await res.text()).slice(0,180));
-}
+async function sha256(v){const d=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v));return [...new Uint8Array(d)].map(x=>x.toString(16).padStart(2,"0")).join("");}
+async function authorizeAdmin(req,env){const token=(req.headers.get("authorization")||"").replace(/^Bearer\\s+/i,"").trim();if(!token||!env.PROVISIT_DB)return null;const h=await sha256(token),n=new Date().toISOString(),r=await env.PROVISIT_DB.prepare("SELECT u.id,u.email,p.role,p.actif FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id JOIN profiles p ON p.id=u.id WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>? AND u.deleted_at IS NULL AND (u.banned_until IS NULL OR u.banned_until<=?) LIMIT 1").bind(h,n,n).first();return r?.role==="admin"&&Number(r.actif)===1?{id:r.id,email:r.email}:null;}
+async function insertRun(env,v){const r={id:crypto.randomUUID(),...v,metadata:JSON.stringify(v.metadata||{}),created_at:new Date().toISOString()},k=["id","grossiste_id","source","status","started_at","finished_at","report_month","rows_found","rows_matched","rows_unmatched","source_file_name","source_file_hash","summary","error_code","error_message","metadata","created_at"];await env.PROVISIT_DB.prepare("INSERT INTO grossiste_sync_runs ("+k.join(",")+") VALUES ("+k.map(()=>"?").join(",")+")").bind(...k.map(x=>r[x]??null)).run();return {...r,metadata:v.metadata||{}};}
+async function patchRun(env,id,v){const allow=["status","finished_at","report_month","rows_found","rows_matched","rows_unmatched","source_file_name","source_file_hash","summary","error_code","error_message","metadata"],e=Object.entries(v).filter(([k])=>allow.includes(k));if(e.length)await env.PROVISIT_DB.prepare("UPDATE grossiste_sync_runs SET "+e.map(([k])=>k+"=?").join(",")+" WHERE id=?").bind(...e.map(([k,x])=>k==="metadata"?JSON.stringify(x??{}):x),id).run();}
+async function savePreviewPages(env,id,pages,start=0){if(!pages.length)return;const now=new Date().toISOString(),q=pages.map((p,i)=>env.PROVISIT_DB.prepare("INSERT INTO grossiste_sync_preview_pages (id,sync_run_id,page_order,page_url,page_title,page_kind,extracted_payload,review_status,created_at) VALUES (?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,start+i,p.url||PORTAL,p.title||"UBIPHARM",p.page_kind||"portal",JSON.stringify(p),"pending",now));await env.PROVISIT_DB.batch(q);}
 async function aiMapPromoDetails(env, details, captureDate){
  if(!env.AI||!details.length)return new Map();
  const monthName=new Date(captureDate+"T12:00:00").toLocaleDateString("fr-FR",{month:"long",timeZone:"Africa/Porto-Novo"});
@@ -501,7 +466,7 @@ function parsePromoProductRows(text){
  return rows;
 }
 async function storePromoPreview(request,env){
- if(!env.SUPABASE_URL||!env.SUPABASE_SERVICE_ROLE_KEY)return json({status:"storage_not_configured",error:"Supabase service credentials are missing."},503);
+ if(!env.PROVISIT_DB)return json({status:"storage_not_configured",error:"D1 binding missing."},503);
  let payload;try{payload=await request.json()}catch{return json({status:"invalid_json"},400)}
  const suppliers=Array.isArray(payload?.supplierResults)?payload.supplierResults:[];
  if(!suppliers.length)return json({status:"empty_preview",error:"No supplier results supplied."},400);
@@ -594,17 +559,7 @@ export function parseUbipharmStockRows(payload) {
  }
  return out;
 }
-async function persistStockRows(env,runId,rows) {
- if(!rows.length)return 0;
- const mapRes=await sbRequest(env,"/rest/v1/mappings_produits_grossistes?select=code_externe,produit_id&grossiste_id=eq."+MANUAL_GROSSISTE_ID);
- if(!mapRes.ok)throw new Error("mapping_read_failed_"+mapRes.status);
- const mappings=new Map((await mapRes.json()).map(x=>[String(x.code_externe).trim(),x.produit_id]));
- const reportMonth=monthStart(beninDateParts());
- const records=rows.map(r=>({sync_run_id:runId,grossiste_id:MANUAL_GROSSISTE_ID,produit_id:mappings.get(r.code_externe)||null,code_externe:r.code_externe,designation_source:r.designation_source,report_month:reportMonth,cumulative_quantity:r.cumulative_quantity,stock_quantity:r.stock_quantity,order_quantity:r.order_quantity,source_row:{portal_row:r.source_row,stock_months:r.stock_months,average_month_sales:r.average_month_sales},reviewed:false}));
- const res=await sbRequest(env,"/rest/v1/grossiste_sales_snapshots",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify(records)});
- if(!res.ok)throw new Error("stock_save_failed_"+res.status+"_"+(await res.text()).slice(0,220));
- return records.length;
-}
+async function persistStockRows(env,id,rows){if(!rows.length)return 0;const m=await env.PROVISIT_DB.prepare("SELECT code_externe,produit_id FROM mappings_produits_grossistes WHERE grossiste_id=?").bind(MANUAL_GROSSISTE_ID).all(),map=new Map((m.results||[]).map(x=>[String(x.code_externe).trim(),x.produit_id])),month=monthStart(beninDateParts()),now=new Date().toISOString(),q=rows.map(r=>env.PROVISIT_DB.prepare("INSERT INTO grossiste_sales_snapshots (id,sync_run_id,grossiste_id,produit_id,code_externe,designation_source,report_month,cumulative_quantity,stock_quantity,order_quantity,source_row,reviewed,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,MANUAL_GROSSISTE_ID,map.get(r.code_externe)||null,r.code_externe,r.designation_source,month,r.cumulative_quantity,r.stock_quantity,r.order_quantity,JSON.stringify({portal_row:r.source_row,stock_months:r.stock_months,average_month_sales:r.average_month_sales}),0,now));if(q.length)await env.PROVISIT_DB.batch(q);return rows.length;}
 async function manualUbipharmSync(request,env) {
  if(request.method!=="POST")return json({error:"Method not allowed"},405);
  const user=await authorizeAdmin(request,env);
@@ -650,8 +605,8 @@ async function manualUbipharmSync(request,env) {
   const rows=parseUbipharmStockRows({pages:extracted});
   stage="persist_preview"; await savePreviewPages(env,run.id,extracted);
   stage="persist_stock"; const saved=await persistStockRows(env,run.id,rows);
-  const mapRes=await sbRequest(env,"/rest/v1/mappings_produits_grossistes?select=code_externe&grossiste_id=eq."+MANUAL_GROSSISTE_ID);
-  const mappedCodes=mapRes.ok?new Set((await mapRes.json()).map(x=>String(x.code_externe).trim())):new Set();
+  const mapRes=await env.PROVISIT_DB.prepare("SELECT code_externe FROM mappings_produits_grossistes WHERE grossiste_id=?").bind(MANUAL_GROSSISTE_ID).all();
+   const mappedCodes=new Set((mapRes.results||[]).map(x=>String(x.code_externe).trim()));
   const matched=rows.filter(r=>mappedCodes.has(r.code_externe)).length;
   await patchRun(env,run.id,{status:"needs_human",finished_at:new Date().toISOString(),rows_found:rows.length,rows_matched:matched,rows_unmatched:Math.max(0,rows.length-matched),summary:"Connexion UBIPHARM confirmée. "+saved+" lignes de stock enregistrées en attente de revue administrateur.",metadata:{portal_authentication:"confirmed",stock_rows_saved:saved,pages_extracted:extracted.length,review_required:true,report_month_assigned:monthStart(beninDateParts())}});
   console.log(JSON.stringify({event:"ubipharm_manual_sync",run_id:run.id,authenticated:true,stock_rows:saved,stage:"completed"}));
