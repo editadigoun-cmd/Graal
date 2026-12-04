@@ -13,6 +13,13 @@
   "ai": {
     "binding": "AI"
   },
+  "d1_databases": [
+    {
+      "binding": "PROVISIT_DB",
+      "database_name": "provisit-db",
+      "database_id": "78084f6f-e7ac-4994-b58a-2f2a4aba92ed"
+    }
+  ],
   "triggers": {
     "crons": [
       "0 7 * * *"
