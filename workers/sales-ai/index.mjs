@@ -492,7 +492,6 @@ async function supabaseUpsert(env, apikey, token, table, row, conflict) {
 async function verifyActiveUser(request, env) {
   const token = request.headers.get("Authorization")?.replace(/^Bearer\\s+/i, "").trim();
   if (!token) throw new Error("Session Provisit manquante. Reconnectez-vous.");
-  if (!env.PROVISIT_DB) throw new Error("Base Cloudflare D1 indisponible.");
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   const tokenHash = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
   const now = new Date().toISOString();
