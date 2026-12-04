@@ -7,6 +7,13 @@
   "ai": {
     "binding": "AI"
   },
+  "d1_databases": [
+    {
+      "binding": "PROVISIT_DB",
+      "database_name": "provisit-db",
+      "database_id": "78084f6f-e7ac-4994-b58a-2f2a4aba92ed"
+    }
+  ],
   "vars": {
     "SUPABASE_URL": "https://bjwcsfdvucrwtlheivuu.supabase.co",
     "ALLOWED_ORIGINS": "https://graal.ccds22431.workers.dev,http://localhost:5173"
