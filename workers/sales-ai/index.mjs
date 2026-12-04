@@ -495,7 +495,7 @@ async function verifyActiveUser(request, env) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   const tokenHash = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
   const now = new Date().toISOString();
-  const session = await env.PROVISIT_DB.prepare(
+  const session = env.PROVISIT_DB ? await env.PROVISIT_DB.prepare(
     `SELECT u.id AS user_id, u.email, p.id, p.role, p.actif, p.full_name, p.equipe_id, p.secteur
      FROM auth_sessions s
      JOIN auth_users u ON u.id = s.user_id
@@ -503,7 +503,7 @@ async function verifyActiveUser(request, env) {
      WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?
        AND u.deleted_at IS NULL AND (u.banned_until IS NULL OR u.banned_until < ?)
      LIMIT 1`
-  ).bind(tokenHash, now, now).first();
+  ).bind(tokenHash, now, now).first() : null;
   if (session && session.actif && ["admin", "superviseur", "vm"].includes(session.role)) {
     await env.PROVISIT_DB.prepare("UPDATE auth_sessions SET last_seen_at = ? WHERE token_hash = ?")
       .bind(now, tokenHash).run();
