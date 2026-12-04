@@ -15,7 +15,6 @@
     }
   ],
   "vars": {
-    "SUPABASE_URL": "https://bjwcsfdvucrwtlheivuu.supabase.co",
     "ALLOWED_ORIGINS": "https://graal.ccds22431.workers.dev,http://localhost:5173"
   }
 }
