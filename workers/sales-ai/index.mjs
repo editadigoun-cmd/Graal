@@ -490,24 +490,34 @@ async function supabaseUpsert(env, apikey, token, table, row, conflict) {
 }
 
 async function verifyActiveUser(request, env) {
-  const token = request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "").trim();
-  const apikey = request.headers.get("apikey")?.trim();
-  if (!token || !apikey) throw new Error("Session Supabase manquante. Reconnectez-vous.");
-  const authResponse = await fetch(getSupabaseUrl(env) + "/auth/v1/user", {
-    headers: headersForSupabase(apikey, token)
-  });
-  if (!authResponse.ok) throw new Error("Session invalide ou expirée. Reconnectez-vous.");
-  const user = await authResponse.json();
-  const profiles = await supabaseGet(env, apikey, token, "profiles", {
-    select: "id,role,actif,full_name,equipe_id,secteur",
-    id: "eq." + user.id,
-    limit: "1"
-  });
-  const profile = Array.isArray(profiles) ? profiles[0] : null;
-  if (!profile || !["admin", "superviseur", "vm"].includes(profile.role) || profile.actif === false) {
-    throw new Error("Agent Provisit réservé aux comptes actifs.");
+  const token = request.headers.get("Authorization")?.replace(/^Bearer\\s+/i, "").trim();
+  if (!token) throw new Error("Session Provisit manquante. Reconnectez-vous.");
+  if (!env.PROVISIT_DB) throw new Error("Base Cloudflare D1 indisponible.");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  const tokenHash = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+  const now = new Date().toISOString();
+  const session = await env.PROVISIT_DB.prepare(
+    `SELECT u.id AS user_id, u.email, p.id, p.role, p.actif, p.full_name, p.equipe_id, p.secteur
+     FROM auth_sessions s
+     JOIN auth_users u ON u.id = s.user_id
+     JOIN profiles p ON p.id = u.id
+     WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?
+       AND u.deleted_at IS NULL AND (u.banned_until IS NULL OR u.banned_until < ?)
+     LIMIT 1`
+  ).bind(tokenHash, now, now).first();
+  if (!session || !session.actif || !["admin", "superviseur", "vm"].includes(session.role)) {
+    throw new Error("Session invalide, expirée ou compte inactif. Reconnectez-vous.");
   }
-  return { userId: user.id, token, apikey, profile };
+  await env.PROVISIT_DB.prepare("UPDATE auth_sessions SET last_seen_at = ? WHERE token_hash = ?")
+    .bind(now, tokenHash).run();
+  return {
+    userId: session.user_id,
+    token,
+    profile: {
+      id: session.id, role: session.role, actif: !!session.actif,
+      full_name: session.full_name, equipe_id: session.equipe_id, secteur: session.secteur
+    }
+  };
 }
 
 async function verifyConversation(env, auth, conversationId) {
