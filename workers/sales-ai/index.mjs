@@ -505,19 +505,37 @@ async function verifyActiveUser(request, env) {
        AND u.deleted_at IS NULL AND (u.banned_until IS NULL OR u.banned_until < ?)
      LIMIT 1`
   ).bind(tokenHash, now, now).first();
-  if (!session || !session.actif || !["admin", "superviseur", "vm"].includes(session.role)) {
-    throw new Error("Session invalide, expirée ou compte inactif. Reconnectez-vous.");
+  if (session && session.actif && ["admin", "superviseur", "vm"].includes(session.role)) {
+    await env.PROVISIT_DB.prepare("UPDATE auth_sessions SET last_seen_at = ? WHERE token_hash = ?")
+      .bind(now, tokenHash).run();
+    return {
+      userId: session.user_id,
+      token,
+      profile: {
+        id: session.id, role: session.role, actif: !!session.actif,
+        full_name: session.full_name, equipe_id: session.equipe_id, secteur: session.secteur
+      }
+    };
   }
-  await env.PROVISIT_DB.prepare("UPDATE auth_sessions SET last_seen_at = ? WHERE token_hash = ?")
-    .bind(now, tokenHash).run();
-  return {
-    userId: session.user_id,
-    token,
-    profile: {
-      id: session.id, role: session.role, actif: !!session.actif,
-      full_name: session.full_name, equipe_id: session.equipe_id, secteur: session.secteur
+
+  // Compatibilité temporaire : les écrans commerciaux en cours de migration envoient encore un jeton Supabase.
+  const apikey = request.headers.get("apikey")?.trim();
+  if (apikey) {
+    const authResponse = await fetch(getSupabaseUrl(env) + "/auth/v1/user", {
+      headers: headersForSupabase(apikey, token)
+    });
+    if (authResponse.ok) {
+      const user = await authResponse.json();
+      const profiles = await supabaseGet(env, apikey, token, "profiles", {
+        select: "id,role,actif,full_name,equipe_id,secteur", id: "eq." + user.id, limit: "1"
+      });
+      const profile = Array.isArray(profiles) ? profiles[0] : null;
+      if (profile && ["admin", "superviseur", "vm"].includes(profile.role) && profile.actif !== false) {
+        return { userId: user.id, token, apikey, profile };
+      }
     }
-  };
+  }
+  throw new Error("Session invalide, expirée ou compte inactif. Reconnectez-vous.");
 }
 
 async function verifyConversation(env, auth, conversationId) {
