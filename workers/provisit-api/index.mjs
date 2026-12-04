@@ -386,7 +386,7 @@ async function vmPortfolio(request, env, origin) {
   monthEndDate.setUTCMonth(monthEndDate.getUTCMonth() + 1);
   const monthEnd = monthEndDate.toISOString().slice(0,10);
   const rows = await env.PROVISIT_DB.prepare(
-    `SELECT c.id AS client_id, c.nom, c.centre, c.specialite, c.potentiel, c.secteur,
+    `SELECT c.id AS id, c.id AS client_id, c.nom, c.centre, c.specialite, c.potentiel, c.secteur,
             c.frequence_visite_mensuelle, c.actif,
             COUNT(v.id) AS visites_mois_courant,
             CASE WHEN COUNT(v.id) >= c.frequence_visite_mensuelle THEN 1 ELSE 0 END AS frequence_respectee
