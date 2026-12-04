@@ -2485,7 +2485,12 @@ async function managementProgrammes(request, env, origin) {
         if(!["LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"].includes(jour))return json({error:"invalid_day"},400,origin);
         const count=await db.prepare("SELECT COUNT(*) AS n FROM programme_lignes WHERE programme_id=? AND jour=?").bind(id,jour).first();
         if(!Number(count?.n))return json({error:"empty_day",message:"Impossible de valider un jour sans visite programmée."},400,origin);
-        await db.prepare("INSERT INTO programme_jours_validation (id,programme_id,jour,statut,valide_at,valide_par,updated_at) VALUES (?,?,?,'VALIDE',?,?,?) ON CONFLICT(programme_id,jour) DO UPDATE SET statut='VALIDE',valide_at=excluded.valide_at,valide_par=excluded.valide_par,updated_at=excluded.updated_at").bind(crypto.randomUUID(),id,jour,now,session.id,now).run();
+        const existingDay=await db.prepare("SELECT id FROM programme_jours_validation WHERE programme_id=? AND jour=? LIMIT 1").bind(id,jour).first();
+        if(existingDay) {
+          await db.prepare("UPDATE programme_jours_validation SET statut='VALIDE',valide_at=?,valide_par=?,updated_at=? WHERE id=?").bind(now,session.id,now,existingDay.id).run();
+        } else {
+          await db.prepare("INSERT INTO programme_jours_validation (id,programme_id,jour,statut,valide_at,valide_par,updated_at) VALUES (?,?,?,'VALIDE',?,?,?)").bind(crypto.randomUUID(),id,jour,now,session.id,now).run();
+        }
         const v=await db.prepare("SELECT COUNT(*) AS n FROM programme_jours_validation WHERE programme_id=? AND statut='VALIDE' AND jour IN ('LUNDI','MARDI','MERCREDI','JEUDI','VENDREDI')").bind(id).first();
         const validated=Number(v?.n||0)===5;
         if(validated)await db.prepare("UPDATE programmes_hebdomadaires SET statut='VALIDE',soumis_at=COALESCE(soumis_at,?),valide_at=?,valide_par=?,updated_at=? WHERE id=? AND statut NOT IN ('VALIDE','VERROUILLE')").bind(now,now,session.id,now,id).run();
