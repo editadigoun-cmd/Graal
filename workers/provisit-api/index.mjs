@@ -2475,7 +2475,8 @@ async function managementProgrammes(request, env, origin) {
       const statuses=action==="approve"||action==="reject"?["SOUMIS"]:action==="force_submit"?["BROUILLON"]:action==="validate_day"?["BROUILLON","SOUMIS"]:action==="invalidate_day"?["BROUILLON","SOUMIS","VALIDE","VERROUILLE"]:["BROUILLON"];
       const scoped=await scopedProgramme(id,statuses);if(scoped.error)return scoped.error;
       const p=scoped.p;
-      if(["validate_day","invalidate_day","add_saturday","grant_duplicate","force_submit"].includes(action)&&!isAdmin)return json({error:"admin_required"},403,origin);
+      if(["invalidate_day","add_saturday","grant_duplicate","force_submit"].includes(action)&&!isAdmin)return json({error:"admin_required"},403,origin);
+      if(action==="validate_day"&&!["admin", "superviseur"].includes(session.role))return json({error:"role_not_allowed"},403,origin);
       if(action==="approve"&&!isAdmin&&!isSupervisor)return json({error:"role_not_allowed"},403,origin);
       if(action==="grant_deadline") {
         const until=typeof body.until==="string"?new Date(body.until):null;
@@ -3830,7 +3831,7 @@ export default {
     if (url.pathname === "/api/management/activity-plans/files" && request.method === "POST") return uploadActivityPlanFile(request, env, origin || "");
     if (url.pathname === "/api/management/activity-plans/file" && request.method === "GET") return downloadActivityPlanFile(request, env, origin || "");
     if (url.pathname === "/api/management/vad" && ["GET","POST"].includes(request.method)) return managementVad(request, env, origin || "");
-    if (url.pathname === "/api/management/programmes" && request.method === "GET") return managementProgrammes(request, env, origin || "");
+    if (url.pathname === "/api/management/programmes" && ["GET","POST"].includes(request.method)) return managementProgrammes(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/overview" && request.method === "GET") return managementDashboardOverview(request, env, origin || "");
     if (url.pathname === "/api/management/dashboard/metrics" && request.method === "GET") return managementDashboardMetrics(request, env, origin || "");
     if (url.pathname === "/api/management/supervisor-evaluations" && ["GET","POST"].includes(request.method)) return managementSupervisorEvaluations(request,env,origin || "");
