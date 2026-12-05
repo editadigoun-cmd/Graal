@@ -675,7 +675,7 @@ async function submitVmPlanningWeek(request, env, origin) {
   if (programme.statut !== "BROUILLON") return json({ error: "programme_already_submitted" }, 409, origin);
   const [paramRows, profile, lines] = await Promise.all([
     env.PROVISIT_DB.prepare("SELECT key,value FROM parametres WHERE key IN ('heure_limite_soumission_programme','max_visites_jour','visites_minimum_medical_jour','visites_minimum_pharmacie_jour','poids_visite_moyen_reduit_pourcentage','seuil_faible_jeudi_pourcentage_max')").all(),
-    env.PROVISIT_DB.prepare("SELECT equipe_id FROM profiles WHERE id=?").bind(auth.session.id).first(),
+    env.PROVISIT_DB.prepare("SELECT p.equipe_id,e.nom AS equipe_nom FROM profiles p LEFT JOIN equipes e ON e.id=p.equipe_id WHERE p.id=?").bind(auth.session.id).first(),
     env.PROVISIT_DB.prepare(
       "SELECT pl.id,pl.jour,pl.type_visite,c.specialite,c.potentiel FROM programme_lignes pl JOIN clients c ON c.id=pl.client_id WHERE pl.programme_id=?"
     ).bind(programmeId).all()
@@ -702,6 +702,8 @@ async function submitVmPlanningWeek(request, env, origin) {
   const maxPerDay = numberSetting("max_visites_jour", 22);
   if ([...dayCounts.values()].some(count => count > maxPerDay)) return json({ error: `Limite quotidienne dépassée : maximum ${maxPerDay} visites.` }, 400, origin);
   const fawaz = auth.session.id === "e86efe52-ed01-4d04-8eec-e539fd1e4b30";
+  const equipeKey = String(profile?.equipe_nom || "").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const equipeOdypharm2 = equipeKey === "ODYPHARM2";
   if (!programme.mode_pharmacie_uniquement && !fawaz && auth.session.id !== "bb2519e6-04d8-4740-b878-a0b999ad7606") {
     const minMedical = numberSetting("visites_minimum_medical_jour", 15);
     const minPharmacy = numberSetting("visites_minimum_pharmacie_jour", 3);
@@ -713,8 +715,9 @@ async function submitVmPlanningWeek(request, env, origin) {
       const medium = ["LUNDI","MARDI","MERCREDI"].includes(day) ? medical.filter(row => row.potentiel === "MOYEN").length : 0;
       const weighted = (medical.length - medium) * (minMedical > 0 ? 100 / minMedical : 0) + medium * reducedWeight;
       const pharmacies = dayRows.filter(row => row.type_visite === "PHARMACIE").length;
-      if (weighted < 99.99 || pharmacies < minPharmacy) {
-        return json({ error: `Minimum non atteint le ${day} : ${weighted.toFixed(1)}% de programmation médicale pondérée et ${pharmacies} pharmacie(s) (minimum ${minPharmacy}).` }, 400, origin);
+      if ((!equipeOdypharm2 && weighted < 99.99) || pharmacies < minPharmacy) {
+        const medicalMessage = equipeOdypharm2 ? "" : `${weighted.toFixed(1)}% de programmation médicale pondérée et `;
+        return json({ error: `Minimum non atteint le ${day} : ${medicalMessage}${pharmacies} pharmacie(s) (minimum ${minPharmacy}).` }, 400, origin);
       }
     }
   }
