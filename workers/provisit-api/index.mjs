@@ -385,23 +385,31 @@ async function vmPortfolio(request, env, origin) {
   const monthEndDate = new Date(monthStart + "T00:00:00Z");
   monthEndDate.setUTCMonth(monthEndDate.getUTCMonth() + 1);
   const monthEnd = monthEndDate.toISOString().slice(0,10);
-  const rows = await env.PROVISIT_DB.prepare(
-    `SELECT c.id AS id, c.id AS client_id, c.nom, c.centre, c.specialite, c.potentiel, c.secteur,
-            c.frequence_visite_mensuelle, c.actif,
-            COUNT(v.id) AS visites_mois_courant,
-            CASE WHEN COUNT(v.id) >= c.frequence_visite_mensuelle THEN 1 ELSE 0 END AS frequence_respectee
-     FROM portefeuille pf
-     JOIN clients c ON c.id = pf.client_id
-     LEFT JOIN visites v ON v.client_id = c.id AND v.vm_id = pf.vm_id
-       AND v.statut = 'REALISEE' AND v.jour >= ? AND v.jour < ?
-     WHERE pf.vm_id = ? AND c.actif = 1
-     GROUP BY c.id,c.nom,c.centre,c.specialite,c.potentiel,c.secteur,c.frequence_visite_mensuelle,c.actif
-     ORDER BY c.nom`
-  ).bind(monthStart,monthEnd,auth.session.id).all();
-  return json({ data: (rows.results || []).map(row => ({
-    ...row, visites_mois_courant:Number(row.visites_mois_courant || 0),
-    frequence_respectee:Boolean(row.frequence_respectee)
-  })) }, 200, origin);
+  const [rows, assigned] = await Promise.all([
+    env.PROVISIT_DB.prepare(
+      `SELECT c.id AS id, c.id AS client_id, c.nom, c.centre, c.specialite, c.potentiel, c.secteur,
+              c.frequence_visite_mensuelle, c.actif,
+              COUNT(v.id) AS visites_mois_courant,
+              CASE WHEN COUNT(v.id) >= c.frequence_visite_mensuelle THEN 1 ELSE 0 END AS frequence_respectee
+       FROM portefeuille pf
+       JOIN clients c ON c.id = pf.client_id
+       LEFT JOIN visites v ON v.client_id = c.id AND v.vm_id = pf.vm_id
+         AND v.statut = 'REALISEE' AND v.jour >= ? AND v.jour < ?
+       WHERE pf.vm_id = ? AND c.actif = 1
+       GROUP BY c.id,c.nom,c.centre,c.specialite,c.potentiel,c.secteur,c.frequence_visite_mensuelle,c.actif
+       ORDER BY c.nom`
+    ).bind(monthStart,monthEnd,auth.session.id).all(),
+    env.PROVISIT_DB.prepare(
+      "SELECT client_id FROM portefeuille WHERE vm_id = ?"
+    ).bind(auth.session.id).all()
+  ]);
+  return json({
+    data: (rows.results || []).map(row => ({
+      ...row, visites_mois_courant:Number(row.visites_mois_courant || 0),
+      frequence_respectee:Boolean(row.frequence_respectee)
+    })),
+    portefeuille_ids: (assigned.results || []).map(row => row.client_id)
+  }, 200, origin);
 }
 
 async function createVmProgramme(request, env, origin) {
