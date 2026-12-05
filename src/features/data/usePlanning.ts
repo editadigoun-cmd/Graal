@@ -23,6 +23,8 @@ export function usePlanning() {
   // Fagbede est autorisé à programmer des clients de tous les secteurs.
   const estFagbede = profile?.id === '96388406-e88e-4146-a372-1df07481c8e4'
   const estOdypharm2 = profile?.equipe_id === 'd8e7f5d2-0d77-4c0b-8a01-000000000002'
+  // PROPHADIS et ODYPHARM alternent A/B chaque semaine.
+  const estAlternanceSecteur = ["f2e94e91-40ee-4be5-b72b-0cee7cc1fd9c","929677bc-0a37-4fbd-bb27-074153aad709"].includes(profile?.equipe_id ?? '')
   const estTilNord = profile?.equipe_id === '1674d861-cd10-428e-a430-cfb6790faf62'
   const estTilSud = profile?.equipe_id === '2aed270e-2542-4efc-a069-08644a23a74c'
   const [programme, setProgramme] = useState<Programme | null>(null)
@@ -98,6 +100,9 @@ export function usePlanning() {
     }
     const programmeActuel = programmesData.find((item) => item.semaine_debut === semaineActuelle) ?? null
     const programmeSuivant = programmesData.find((item) => item.semaine_debut === semaineSuivante) ?? null
+    const secteurActuelProgramme = programmeActuel?.secteur ??
+      (programmeActuel as (Programme & { secteur_reference?: string }) | null)?.secteur_reference ?? profile?.secteur ?? null
+    const secteurAlternee = secteurActuelProgramme === 'A' ? 'B' : secteurActuelProgramme === 'B' ? 'A' : null
     const statutTermine = programmeActuel?.statut === 'VALIDE' || programmeActuel?.statut === 'VERROUILLE'
     const delaiActif = !!programmeActuel?.delai_supplementaire_jusqu_a &&
       new Date(programmeActuel.delai_supplementaire_jusqu_a).getTime() > Date.now()
@@ -113,7 +118,9 @@ export function usePlanning() {
           method: 'POST',
           body: {
             semaine_debut: semaineDebut,
-            secteur: estTilNord || estTilSud || estOdypharm2 || estFawaz || estFagbede ? null : profile?.secteur ?? null
+            secteur: estAlternanceSecteur && semaineDebut === semaineSuivante
+              ? secteurAlternee
+              : estTilNord || estTilSud || estOdypharm2 || estFawaz || estFagbede ? null : profile?.secteur ?? null
           }
         })
         prog = result.data
@@ -126,12 +133,15 @@ export function usePlanning() {
     }
     // Les équipes classiques programment sur le secteur actif du VM.
     // TIL Nord utilise la fréquence et les équipes à régime spécial gardent leur configuration.
-    if (prog!.statut === 'BROUILLON' && prog!.secteur === null && !estTilNord && !estOdypharm2 && !estFawaz && !estFagbede && profile?.secteur) {
+    const secteurAttendu = estAlternanceSecteur && semaineDebut === semaineSuivante
+      ? secteurAlternee
+      : (!estTilNord && !estOdypharm2 && !estFawaz && !estFagbede ? profile?.secteur ?? null : null)
+    if (prog!.statut === 'BROUILLON' && secteurAttendu && prog!.secteur !== secteurAttendu) {
       try {
         const token = localStorage.getItem('provisit_access_token')
         if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous pour corriger le secteur.')
         const result = await provisitApi<{ data: Programme }>(`/api/vm/programmes/${encodeURIComponent(prog!.id)}/sector`, {
-          token, method: 'PATCH', body: { secteur: profile.secteur }
+          token, method: 'PATCH', body: { secteur: secteurAttendu }
         })
         prog = result.data
       } catch (cause) {
@@ -261,7 +271,8 @@ export function usePlanning() {
       }
       // TIL Nord et TIL Sud programment par fréquence, sans restriction sectorielle.
       // Les autres équipes restent sur leur secteur actif, sauf dérogation ou exception connue.
-      if (!estTilNord && !estTilSud && !estOdypharm2 && !estFagbede && !estFawaz && !zoneLibre && secteursAutorises.size > 0 && !secteursAutorises.has(client.secteur ?? '')) return false
+      if (estAlternanceSecteur && !zoneLibre && secteurAttendu && client.secteur !== secteurAttendu) return false
+      if (!estAlternanceSecteur && !estTilNord && !estTilSud && !estOdypharm2 && !estFagbede && !estFawaz && !zoneLibre && secteursAutorises.size > 0 && !secteursAutorises.has(client.secteur ?? '')) return false
       // Hors dérogation de zone, les clients restent limités au portefeuille du VM.
       if (!idsPortefeuille.has(client.id) && !zoneLibre) return false
       return true
