@@ -421,8 +421,9 @@ async function createVmProgramme(request, env, origin) {
     return json({ error: "invalid_week_start" }, 400, origin);
   }
   const requestedSector = body?.secteur;
+  const alternatingSectorTeam = ["f2e94e91-40ee-4be5-b72b-0cee7cc1fd9c","929677bc-0a37-4fbd-bb27-074153aad709"].includes(auth.session.equipe_id || "");
   if (requestedSector !== null && requestedSector !== undefined &&
-      requestedSector !== auth.session.secteur) {
+      !(alternatingSectorTeam ? ["A","B"].includes(requestedSector) : requestedSector === auth.session.secteur)) {
     return json({ error: "invalid_sector" }, 400, origin);
   }
   const id = crypto.randomUUID();
@@ -445,13 +446,15 @@ async function updateVmProgrammeSector(request, env, origin, programmeId) {
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
   const body = await requestJson(request);
   const sector = body?.secteur;
-  if (sector !== null && sector !== auth.session.secteur) {
+  const alternatingSectorTeam = ["f2e94e91-40ee-4be5-b72b-0cee7cc1fd9c","929677bc-0a37-4fbd-bb27-074153aad709"].includes(auth.session.equipe_id || "");
+  if (sector !== null && !(alternatingSectorTeam ? ["A","B"].includes(sector) : sector === auth.session.secteur)) {
     return json({ error: "invalid_sector" }, 400, origin);
   }
   const result = await env.PROVISIT_DB.prepare(
     `UPDATE programmes_hebdomadaires
      SET secteur = ?, updated_at = ?
-     WHERE id = ? AND vm_id = ? AND statut = 'BROUILLON' AND secteur IS NULL`
+     WHERE id = ? AND vm_id = ? AND statut = 'BROUILLON'
+       AND NOT EXISTS (SELECT 1 FROM programme_lignes pl WHERE pl.programme_id = programmes_hebdomadaires.id)`
   ).bind(sector, new Date().toISOString(), programmeId, auth.session.id).run();
   const programme = await env.PROVISIT_DB.prepare(
     "SELECT * FROM programmes_hebdomadaires WHERE id = ? AND vm_id = ? LIMIT 1"
@@ -502,9 +505,16 @@ async function vmProgrammes(request, env, origin, weeksParam) {
   }
   const placeholders = weeks.map(() => "?").join(", ");
   const rows = await env.PROVISIT_DB.prepare(
-    `SELECT * FROM programmes_hebdomadaires
-     WHERE vm_id = ? AND semaine_debut IN (${placeholders})
-     ORDER BY semaine_debut`
+    `SELECT pr.*,
+       COALESCE(pr.secteur, (
+         SELECT c.secteur FROM programme_lignes pl
+         JOIN clients c ON c.id = pl.client_id
+         WHERE pl.programme_id = pr.id AND c.secteur IN ('A','B')
+         GROUP BY c.secteur ORDER BY COUNT(*) DESC, c.secteur LIMIT 1
+       )) AS secteur_reference
+     FROM programmes_hebdomadaires pr
+     WHERE pr.vm_id = ? AND pr.semaine_debut IN (${placeholders})
+     ORDER BY pr.semaine_debut`
   ).bind(auth.session.id, ...weeks).all();
   return json({ data: rows.results || [] }, 200, origin);
 }
@@ -578,7 +588,7 @@ async function addVmPlanningLines(request, env, origin) {
     return json({ error: "invalid_planning_lines" }, 400, origin);
   }
   const programme = await env.PROVISIT_DB.prepare(
-    "SELECT id, statut, mode_pharmacie_uniquement FROM programmes_hebdomadaires WHERE id=? AND vm_id=? LIMIT 1"
+    "SELECT id, statut, mode_pharmacie_uniquement, secteur FROM programmes_hebdomadaires WHERE id=? AND vm_id=? LIMIT 1"
   ).bind(programmeId, auth.session.id).first();
   if (!programme) return json({ error: "programme_not_found" }, 404, origin);
   if (programme.statut !== "BROUILLON") return json({ error: "programme_locked" }, 409, origin);
@@ -588,9 +598,14 @@ async function addVmPlanningLines(request, env, origin) {
   if (["SOUMIS","VALIDE"].includes(validation?.statut)) return json({ error: "planning_day_locked" }, 409, origin);
   const placeholders = ids.map(() => "?").join(",");
   const clients = await env.PROVISIT_DB.prepare(
-    `SELECT id, specialite FROM clients WHERE actif=1 AND id IN (${placeholders})`
+    `SELECT id, specialite, secteur FROM clients WHERE actif=1 AND id IN (${placeholders})`
   ).bind(...ids).all();
   if ((clients.results || []).length !== ids.length) return json({ error: "client_unavailable" }, 400, origin);
+  const alternatingSectorTeam = ["f2e94e91-40ee-4be5-b72b-0cee7cc1fd9c","929677bc-0a37-4fbd-bb27-074153aad709"].includes(auth.session.equipe_id || "");
+  if (alternatingSectorTeam && ["A","B"].includes(programme.secteur) &&
+      (clients.results || []).some(client => client.secteur !== programme.secteur)) {
+    return json({ error: "client_wrong_sector", message: "Ce client n’appartient pas au secteur prévu pour cette semaine." }, 400, origin);
+  }
   if ((clients.results || []).some(client => type === "PHARMACIE" ? client.specialite !== "PHARMACIE" : client.specialite === "PHARMACIE")) {
     return json({ error: "visit_type_mismatch" }, 400, origin);
   }
