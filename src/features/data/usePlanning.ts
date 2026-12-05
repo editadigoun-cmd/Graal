@@ -133,10 +133,14 @@ export function usePlanning() {
     }
     // Les équipes classiques programment sur le secteur actif du VM.
     // TIL Nord utilise la fréquence et les équipes à régime spécial gardent leur configuration.
-    const secteurAttendu = estAlternanceSecteur && semaineDebut === semaineSuivante
-      ? secteurAlternee
+    const secteurAttendu = estAlternanceSecteur
+      ? (semaineDebut === semaineSuivante ? secteurAlternee : prog!.secteur ?? secteurActuelProgramme)
       : (!estTilNord && !estOdypharm2 && !estFawaz && !estFagbede ? profile?.secteur ?? null : null)
-    if (prog!.statut === 'BROUILLON' && secteurAttendu && prog!.secteur !== secteurAttendu) {
+    const doitCorrigerAlternance = estAlternanceSecteur && semaineDebut === semaineSuivante &&
+      !!secteurAttendu && prog!.secteur !== secteurAttendu
+    const doitInitialiserSecteur = !estAlternanceSecteur && prog!.secteur === null &&
+      !estTilNord && !estOdypharm2 && !estFawaz && !estFagbede && !!secteurAttendu
+    if (prog!.statut === 'BROUILLON' && (doitCorrigerAlternance || doitInitialiserSecteur)) {
       try {
         const token = localStorage.getItem('provisit_access_token')
         if (!token) throw new Error('Session Provisit introuvable. Reconnectez-vous pour corriger le secteur.')
