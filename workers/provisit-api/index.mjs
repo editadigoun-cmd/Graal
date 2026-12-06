@@ -3797,6 +3797,7 @@ export default {
     if (url.pathname === "/api/management/monthly-goals" && ["GET","POST","DELETE"].includes(request.method)) return managementMonthlyGoals(request,env,origin || "");
     if (url.pathname === "/api/management/sales-dashboard" && ["GET","POST"].includes(request.method)) return managementSalesDashboard(request,env,origin || "");
     if (url.pathname === "/api/management/sales-weekly" && request.method === "GET") return managementSalesWeekly(request, env, origin || "");
+    if (url.pathname === "/api/management/grossiste-sync" && ["GET","POST"].includes(request.method)) return managementGrossisteSync(request,env,origin || "");
     if (url.pathname === "/api/management/anniversaires" && ["GET","POST","PATCH"].includes(request.method)) return managementAnniversaires(request, env, origin || "");
     if (url.pathname === "/api/vm/reporting/pdf" && request.method === "GET") return vmWeeklyReportingPdf(request, env, origin || "", url.searchParams.get("week"));
     if (url.pathname === "/api/vm/reporting" && ["GET","POST"].includes(request.method)) return vmWeeklyReporting(request, env, origin || "");
@@ -4216,6 +4217,118 @@ async function managementWeeklyReporting(request,env,origin){
 
 
 
+
+
+async function managementGrossisteSync(request,env,origin){
+ const session=await authenticatedSession(request,env);
+ if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
+ if(session.role!=="admin")return json({error:"admin_required"},403,origin);
+ const db=env.PROVISIT_DB,url=new URL(request.url),now=new Date().toISOString();
+ if(request.method==="GET"){
+  const runId=url.searchParams.get("run_id")||"";
+  const [runs,grossistes,catalog,validations,captureRows,salesRows,mappings]=await Promise.all([
+   db.prepare("SELECT * FROM grossiste_sync_runs ORDER BY started_at DESC LIMIT 100").all(),
+   db.prepare("SELECT id,nom,actif FROM grossistes ORDER BY nom").all(),
+   db.prepare("SELECT id,nom,equipe_id FROM produits WHERE actif=1 ORDER BY nom").all(),
+   db.prepare("SELECT grossiste_id,date_capture FROM grossiste_capture_validations").all(),
+   db.prepare("SELECT grossiste_id,date_capture,created_at FROM grossiste_ventes_snapshots ORDER BY created_at DESC LIMIT 3000").all(),
+   db.prepare("SELECT * FROM grossiste_ventes_journalieres ORDER BY date_capture DESC,produit_source LIMIT 1500").all(),
+   db.prepare("SELECT grossiste_id,code_externe,produit_id FROM mappings_produits_grossistes").all()
+  ]);
+  let pages={results:[]},stockRows={results:[]};
+  if(runId){
+   [pages,stockRows]=await Promise.all([
+    db.prepare("SELECT * FROM grossiste_sync_preview_pages WHERE sync_run_id=? ORDER BY page_order").bind(runId).all(),
+    db.prepare("SELECT id,code_externe,designation_source,stock_quantity,order_quantity,cumulative_quantity,produit_id,reviewed,created_at FROM grossiste_sales_snapshots WHERE sync_run_id=? ORDER BY designation_source").bind(runId).all()
+   ]);
+  }else{
+   const first=(runs.results||[])[0];
+   if(first){[pages,stockRows]=await Promise.all([
+    db.prepare("SELECT * FROM grossiste_sync_preview_pages WHERE sync_run_id=? ORDER BY page_order").bind(first.id).all(),
+    db.prepare("SELECT id,code_externe,designation_source,stock_quantity,order_quantity,cumulative_quantity,produit_id,reviewed,created_at FROM grossiste_sales_snapshots WHERE sync_run_id=? ORDER BY designation_source").bind(first.id).all()
+   ]);}
+  }
+  return json({runs:runs.results||[],grossistes:grossistes.results||[],catalog:catalog.results||[],validations:validations.results||[],captureRows:captureRows.results||[],salesRows:salesRows.results||[],mappings:mappings.results||[],pages:pages.results||[],stockRows:stockRows.results||[]},200,origin);
+ }
+ if(request.method!=="POST")return json({error:"method_not_allowed"},405,origin);
+ const body=await requestJson(request),action=String(body?.action||"");
+ if(action==="mapping"){
+  const grossisteId=String(body.grossiste_id||""),code=String(body.code_externe||"").trim(),productId=String(body.produit_id||"");
+  if(!grossisteId||!code||!productId)return json({error:"invalid_mapping"},400,origin);
+  if(!await db.prepare("SELECT id FROM grossistes WHERE id=?").bind(grossisteId).first())return json({error:"grossiste_not_found"},404,origin);
+  if(!await db.prepare("SELECT id FROM produits WHERE id=? AND actif=1").bind(productId).first())return json({error:"product_not_found"},404,origin);
+  await db.batch([
+   db.prepare("INSERT INTO mappings_produits_grossistes(id,grossiste_id,code_externe,produit_id,created_at) VALUES(?,?,?,?,?) ON CONFLICT(grossiste_id,code_externe) DO UPDATE SET produit_id=excluded.produit_id").bind(crypto.randomUUID(),grossisteId,code,productId,now),
+   db.prepare("UPDATE grossiste_sales_snapshots SET produit_id=? WHERE grossiste_id=? AND code_externe=?").bind(productId,grossisteId,code)
+  ]);
+  return json({ok:true},200,origin);
+ }
+ if(action==="page_review"){
+  const pageId=String(body.page_id||""),status=String(body.status||"");
+  if(!pageId||!["approved","rejected"].includes(status))return json({error:"invalid_page_review"},400,origin);
+  const page=await db.prepare("SELECT id,sync_run_id FROM grossiste_sync_preview_pages WHERE id=?").bind(pageId).first();
+  if(!page)return json({error:"page_not_found"},404,origin);
+  await db.prepare("UPDATE grossiste_sync_preview_pages SET review_status=?,reviewed_by=?,reviewed_at=? WHERE id=?").bind(status,session.id,now,pageId).run();
+  return json({ok:true,sync_run_id:page.sync_run_id},200,origin);
+ }
+ if(action==="page_payload"){
+  const pageId=String(body.page_id||"");
+  if(!pageId||!body.extracted_payload||typeof body.extracted_payload!=="object")return json({error:"invalid_page_payload"},400,origin);
+  const page=await db.prepare("SELECT id FROM grossiste_sync_preview_pages WHERE id=?").bind(pageId).first();
+  if(!page)return json({error:"page_not_found"},404,origin);
+  await db.prepare("UPDATE grossiste_sync_preview_pages SET extracted_payload=? WHERE id=?").bind(JSON.stringify(body.extracted_payload),pageId).run();
+  return json({ok:true},200,origin);
+ }
+ if(action==="approve_capture"){
+  const grossisteId=String(body.grossiste_id||""),captureDate=String(body.date_capture||"");
+  if(!grossisteId||!/^\d{4}-\d{2}-\d{2}$/.test(captureDate))return json({error:"invalid_capture"},400,origin);
+  const exists=await db.prepare("SELECT COUNT(*) AS n FROM grossiste_ventes_snapshots WHERE grossiste_id=? AND date_capture=?").bind(grossisteId,captureDate).first();
+  if(!Number(exists?.n))return json({error:"capture_not_found"},404,origin);
+  const prior=await db.prepare("SELECT grossiste_id FROM grossiste_capture_validations WHERE grossiste_id=? AND date_capture=?").bind(grossisteId,captureDate).first();
+  if(prior)return json({already_validated:true,capture_date:captureDate,published_rows:0,published_quantity:0},200,origin);
+  await db.prepare("INSERT INTO grossiste_capture_validations(grossiste_id,date_capture,approved_by,approved_at) VALUES(?,?,?,?)").bind(grossisteId,captureDate,session.id,now).run();
+  const postings=await db.prepare("SELECT * FROM grossiste_ventes_journalieres WHERE grossiste_id=? AND date_capture=? AND status='calculated' AND produit_id IS NOT NULL AND COALESCE(ventes_jour_precedent,0)>0").bind(grossisteId,captureDate).all();
+  const rows=postings.results||[];
+  for(const r of rows){
+   await db.prepare("INSERT OR IGNORE INTO grossiste_ventes_integrations(id,grossiste_id,code_externe,produit_id,mois_reference,date_capture,date_vente,quantite,created_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),r.grossiste_id,r.code_externe,r.produit_id,r.mois_reference,r.date_capture,r.date_vente,r.ventes_jour_precedent,now).run();
+   const inserted=await db.prepare("SELECT changes() AS n").first();
+   if(Number(inserted?.n)>0)await db.prepare("INSERT INTO ventes_hebdomadaires(id,produit_id,grossiste_id,semaine_debut,quantite,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(produit_id,grossiste_id,semaine_debut) DO UPDATE SET quantite=ventes_hebdomadaires.quantite+excluded.quantite,updated_at=excluded.updated_at").bind(crypto.randomUUID(),r.produit_id,r.grossiste_id,weekStart(r.date_vente),r.ventes_jour_precedent,session.id,now,now).run();
+  }
+  return json({already_validated:false,capture_date:captureDate,published_rows:rows.length,published_quantity:rows.reduce((n,r)=>n+Number(r.ventes_jour_precedent||0),0)},200,origin);
+ }
+ if(action==="approve_run"){
+  const runId=String(body.run_id||"");
+  const run=await db.prepare("SELECT * FROM grossiste_sync_runs WHERE id=?").bind(runId).first();
+  if(!run)return json({error:"run_not_found"},404,origin);
+  const pending=await db.prepare("SELECT COUNT(*) AS n FROM grossiste_sync_preview_pages WHERE sync_run_id=? AND review_status<>'approved'").bind(runId).first();
+  if(Number(pending?.n)>0)return json({error:"pages_pending",message:"Toutes les pages doivent être validées."},409,origin);
+  await db.prepare("UPDATE grossiste_sales_snapshots SET produit_id=(SELECT m.produit_id FROM mappings_produits_grossistes m WHERE m.grossiste_id=grossiste_sales_snapshots.grossiste_id AND m.code_externe=grossiste_sales_snapshots.code_externe) WHERE sync_run_id=? AND EXISTS(SELECT 1 FROM mappings_produits_grossistes m WHERE m.grossiste_id=grossiste_sales_snapshots.grossiste_id AND m.code_externe=grossiste_sales_snapshots.code_externe)").bind(runId).run();
+  const missing=await db.prepare("SELECT COUNT(*) AS n FROM grossiste_sales_snapshots WHERE sync_run_id=? AND code_externe IS NOT NULL AND cumulative_quantity IS NOT NULL AND produit_id IS NULL").bind(runId).first();
+  if(Number(missing?.n)>0)return json({error:"unmapped_products",unmapped_rows:Number(missing.n),message:"Des références ne sont pas encore associées au catalogue."},409,origin);
+  await db.prepare("UPDATE grossiste_sales_snapshots SET reviewed=1 WHERE sync_run_id=?").bind(runId).run();
+  const captureDate=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Porto-Novo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(run.started_at));
+  const month=run.report_month||captureDate.slice(0,7)+"-01";
+  const snaps=(await db.prepare("SELECT * FROM grossiste_sales_snapshots WHERE sync_run_id=? AND code_externe IS NOT NULL AND cumulative_quantity IS NOT NULL").bind(runId).all()).results||[];
+  for(const s of snaps){
+   await db.prepare("INSERT INTO grossiste_ventes_snapshots(id,grossiste_id,code_externe,produit_source,mois_reference,date_capture,cumul_mois,raw_row,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(grossiste_id,code_externe,mois_reference,date_capture) DO UPDATE SET produit_source=excluded.produit_source,cumul_mois=excluded.cumul_mois,raw_row=excluded.raw_row,created_at=excluded.created_at WHERE excluded.created_at>grossiste_ventes_snapshots.created_at").bind(crypto.randomUUID(),s.grossiste_id,s.code_externe,s.designation_source,month,captureDate,s.cumulative_quantity,JSON.stringify({source:"grossiste_sales_snapshots",sync_run_id:s.sync_run_id,source_snapshot_id:s.id,stock_quantity:s.stock_quantity,order_quantity:s.order_quantity,source_row:s.source_row}),s.created_at||now).run();
+  }
+  const stocks=(await db.prepare("SELECT * FROM grossiste_sales_snapshots WHERE sync_run_id=? AND produit_id IS NOT NULL AND stock_quantity IS NOT NULL").bind(runId).all()).results||[];
+  for(const s of stocks)await db.prepare("INSERT INTO stocks_hebdomadaires(id,produit_id,grossiste_id,semaine_debut,quantite,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(produit_id,grossiste_id,semaine_debut) DO UPDATE SET quantite=excluded.quantite,updated_at=excluded.updated_at").bind(crypto.randomUUID(),s.produit_id,s.grossiste_id,weekStart(captureDate),s.stock_quantity,session.id,now,now).run();
+  const daily=(await db.prepare("SELECT * FROM grossiste_ventes_journalieres WHERE grossiste_id=? AND mois_reference=? AND date_capture=? AND status='calculated' AND produit_id IS NOT NULL AND COALESCE(ventes_jour_precedent,0)>0").bind(run.grossiste_id,month,captureDate).all()).results||[];
+  let posted=0;
+  for(const d of daily){
+   await db.prepare("INSERT OR IGNORE INTO grossiste_ventes_integrations(id,grossiste_id,code_externe,produit_id,mois_reference,date_capture,date_vente,quantite,created_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),d.grossiste_id,d.code_externe,d.produit_id,d.mois_reference,d.date_capture,d.date_vente,d.ventes_jour_precedent,now).run();
+   const inserted=await db.prepare("SELECT changes() AS n").first();
+   if(Number(inserted?.n)>0){posted++;await db.prepare("INSERT INTO ventes_hebdomadaires(id,produit_id,grossiste_id,semaine_debut,quantite,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(produit_id,grossiste_id,semaine_debut) DO UPDATE SET quantite=ventes_hebdomadaires.quantite+excluded.quantite,updated_at=excluded.updated_at").bind(crypto.randomUUID(),d.produit_id,d.grossiste_id,weekStart(d.date_vente),d.ventes_jour_precedent,session.id,now,now).run();}
+  }
+  await db.prepare("UPDATE grossiste_sync_runs SET status='success',finished_at=COALESCE(finished_at,?),summary=COALESCE(summary,'')||' Relevé validé et intégré dans Cloudflare D1.' WHERE id=?").bind(now,runId).run();
+  return json({ok:true,daily_sales_postings_inserted:posted,weekly_stock_rows_upserted:stocks.length},200,origin);
+ }
+ return json({error:"unknown_action"},400,origin);
+}
+function weekStart(isoDate){
+ const d=new Date(isoDate+"T12:00:00Z"),day=(d.getUTCDay()+6)%7;d.setUTCDate(d.getUTCDate()-day);return d.toISOString().slice(0,10);
+}
 
 async function managementSalesWeekly(request,env,origin){
  const session=await authenticatedSession(request,env);
