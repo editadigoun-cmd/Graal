@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Card } from '@/components/ui/Card'
-import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/features/auth/AuthProvider'
 
 type Run={id:string;grossiste_id:string;status:string;source?:string;metadata?:Record<string,any>;started_at:string;finished_at:string|null;report_month?:string|null;rows_found:number;rows_matched:number;rows_unmatched:number;summary:string|null}
@@ -14,7 +13,7 @@ const date=(v:string)=>new Date(v).toLocaleString('fr-FR',{dateStyle:'short',tim
 function GrossisteReportTable({children}:{children:React.ReactNode}){return <div className="mt-4 overflow-x-auto"><table className="min-w-full border-collapse text-xs">{children}</table></div>}
 
 export default function GrossisteSync(){
- const {profile,session}=useAuth(); const [stockRows,setStockRows]=useState<StockSnapshot[]>([]); const [syncBusy,setSyncBusy]=useState(false); const [syncMessage,setSyncMessage]=useState(''); const [syncError,setSyncError]=useState(''); const [runs,setRuns]=useState<Run[]>([]); const [pages,setPages]=useState<Page[]>([]); const [selected,setSelected]=useState(''); const [loading,setLoading]=useState(true); const [busy,setBusy]=useState(''); const [error,setError]=useState(''); const [catalog,setCatalog]=useState<Product[]>([]); const [choices,setChoices]=useState<Record<string,string>>({}); const [salesRows,setSalesRows]=useState<SalesRow[]>([]); const [salesBusy,setSalesBusy]=useState(''); const [historySelection,setHistorySelection]=useState(''); const [grossisteNames,setGrossisteNames]=useState<Record<string,string>>({}); const [captureTimes,setCaptureTimes]=useState<Record<string,string>>({}); const [validatedCaptureKeys,setValidatedCaptureKeys]=useState<string[]>([]); const [promoPreviousSales,setPromoPreviousSales]=useState<Record<string,{date:string;sales:number}[]>>({}); const [promoAiMatches,setPromoAiMatches]=useState<Record<string,{product_id:string;score:number;reason:string}[]>>({}); const [promoSavedMappings,setPromoSavedMappings]=useState<Record<string,string>>({}); const [promoAiBusy,setPromoAiBusy]=useState(false); const [promoAiError,setPromoAiError]=useState('');
+ const {session}=useAuth(); const [stockRows,setStockRows]=useState<StockSnapshot[]>([]); const [syncBusy,setSyncBusy]=useState(false); const [syncMessage,setSyncMessage]=useState(''); const [syncError,setSyncError]=useState(''); const [runs,setRuns]=useState<Run[]>([]); const [pages,setPages]=useState<Page[]>([]); const [selected,setSelected]=useState(''); const [loading,setLoading]=useState(true); const [busy,setBusy]=useState(''); const [error,setError]=useState(''); const [catalog,setCatalog]=useState<Product[]>([]); const [choices,setChoices]=useState<Record<string,string>>({}); const [salesRows,setSalesRows]=useState<SalesRow[]>([]); const [salesBusy,setSalesBusy]=useState(''); const [historySelection,setHistorySelection]=useState(''); const [grossisteNames,setGrossisteNames]=useState<Record<string,string>>({}); const [captureTimes,setCaptureTimes]=useState<Record<string,string>>({}); const [validatedCaptureKeys,setValidatedCaptureKeys]=useState<string[]>([]); const [promoPreviousSales,setPromoPreviousSales]=useState<Record<string,{date:string;sales:number}[]>>({}); const [promoAiMatches,setPromoAiMatches]=useState<Record<string,{product_id:string;score:number;reason:string}[]>>({}); const [promoSavedMappings,setPromoSavedMappings]=useState<Record<string,string>>({}); const [promoAiBusy,setPromoAiBusy]=useState(false); const [promoAiError,setPromoAiError]=useState('');
  const reload=useCallback(async(preferredHistory=historySelection)=>{setLoading(true);setError('');try{if(!session?.access_token)throw new Error('Session administrateur absente.');const runId=preferredHistory.startsWith('run:')?preferredHistory.slice(4):'';const data=await grossisteApi(session.access_token,'GET',undefined,runId?'?run_id='+encodeURIComponent(runId):'');const rs=(data.runs||[]) as Run[];setRuns(rs);setGrossisteNames(Object.fromEntries((data.grossistes||[]).map((g:any)=>[g.id,g.nom])));const catalogRows=(data.catalog||[]) as Product[];setCatalog(catalogRows);const maps=data.mappings||[];const promoMaps=maps.filter((m:any)=>m.grossiste_id==='e3841ec1-ceaa-4745-bd54-339fa3e196be');const savedPromo=Object.fromEntries(promoMaps.map((m:any)=>[String(m.code_externe),String(m.produit_id)]));setPromoSavedMappings(savedPromo);setChoices(v=>({...v,...Object.fromEntries(maps.map((m:any)=>['sales:'+m.grossiste_id+':'+m.code_externe,m.produit_id])),...Object.fromEntries(Object.entries(savedPromo).map(([code,pid])=>['promo:'+code,pid]))}));setValidatedCaptureKeys((data.validations||[]).map((v:any)=>'snapshot:'+v.grossiste_id+':'+v.date_capture));const times:Record<string,string>={};for(const x of data.captureRows||[]){const k='snapshot:'+x.grossiste_id+':'+x.date_capture;if(!times[k])times[k]=x.created_at;}setCaptureTimes(times);const sales=(data.salesRows||[]) as SalesRow[];setSalesRows(sales);const initial=preferredHistory||(sales[0]?'snapshot:'+sales[0].grossiste_id+':'+sales[0].date_capture:(rs[0]?'run:'+rs[0].id:''));setHistorySelection(initial);const activeRunId=initial.startsWith('run:')?initial.slice(4):(runId||rs[0]?.id||'');setSelected(activeRunId);if(runId||(!initial.startsWith('snapshot:')&&rs[0])){setPages((data.pages||[]) as Page[]);setStockRows((data.stockRows||[]) as StockSnapshot[]);}else{setPages([]);setStockRows([]);}setPromoPreviousSales({});}catch(e){setError(e instanceof Error?e.message:'Chargement Cloudflare impossible.');setRuns([]);setPages([]);setStockRows([]);setCatalog([]);setSalesRows([]);}finally{setLoading(false);}},[session?.access_token,historySelection,selected]);
  useEffect(()=>{reload()},[])
 
@@ -31,111 +30,12 @@ export default function GrossisteSync(){
   }catch(error){setSyncError(error instanceof Error?error.message:'Erreur de synchronisation inconnue.');setSyncMessage('');}
   finally{setSyncBusy(false);}
  }
- async function decide(page:Page,index:number,decision:'accepted'|'rejected'){
-  setBusy(page.id+index);setError('');
-  const arr=[...(page.extracted_payload?.matching_review??[])];
-  const m={...arr[index]};
-  if(decision==='accepted'){
-   const productId=choices[page.id+index]||m.candidate_product_id;
-   if(!productId){setError('Choisissez un produit du catalogue.');setBusy('');return;}
-   const run=runs.find(r=>r.id===page.sync_run_id);
-   if(!run?.grossiste_id){setError('Grossiste source du rapport introuvable : mémorisation refusée.');setBusy('');return;}
-   const sourceCode=String(m.source_code||'').trim();
-   if(!sourceCode){setError('Code externe absent : mémorisation refusée.');setBusy('');return;}
-   m.candidate_product_id=productId;
-   m.candidate_product=catalog.find(x=>x.id===productId)?.nom||m.candidate_product;
-   m.decision='accepted';m.status='validated';m.mapping_scope='portal_grossiste';
-   const {error:me}=await (supabase as any).from('mappings_produits_grossistes').upsert({grossiste_id:run.grossiste_id,code_externe:sourceCode,produit_id:productId},{onConflict:'grossiste_id,code_externe'});
-   if(me){setError('Mémoire non sauvegardée: '+me.message);setBusy('');return;}
-  }else{m.decision='rejected';}
-  arr[index]=m;
-  const payload={...page.extracted_payload,matching_review:arr};
-  const {error:e}=await (supabase as any).from('grossiste_sync_preview_pages').update({extracted_payload:payload}).eq('id',page.id);
-  if(e){setError(e.message);setBusy('');return;}
-  await reload();setBusy('');
- }
- async function savePromoMapping(code:string){
-  if(!current?.grossiste_id)return;
-  const productId=choices['promo:'+code]||promoAiMatches[code]?.[0]?.product_id;
-  if(!productId){setError('Choisissez un produit Provisit pour ce code PROMO.');return;}
-  setSalesBusy('promo:'+code);setError('');
-  const {error:mapError}=await (supabase as any).from('mappings_produits_grossistes').upsert({grossiste_id:current.grossiste_id,code_externe:code,produit_id:productId},{onConflict:'grossiste_id,code_externe'});
-  if(mapError){setError('Correspondance PROMO non sauvegardée : '+mapError.message);setSalesBusy('');return;}
-  setPromoSavedMappings(prev=>({...prev,[code]:productId}));
-  setSyncMessage('✓ Correspondance mémorisée pour ce produit PROMO. Elle sera réutilisée automatiquement lors des prochaines captures.');
-  setSalesBusy('');
-  await reload('run:'+current.id);
- }
- async function saveSalesMapping(row:SalesRow){const productId=choices['sales:'+row.grossiste_id+':'+row.code_externe]||row.produit_id;if(!productId){setError('Choisissez un produit du catalogue avant de mémoriser la correspondance.');return;}setSalesBusy(row.code_externe);setError('');const {error}=await (supabase as any).from('mappings_produits_grossistes').upsert({grossiste_id:row.grossiste_id,code_externe:row.code_externe,produit_id:productId},{onConflict:'grossiste_id,code_externe'});if(error){setError('Correspondance non sauvegardée : '+error.message);setSalesBusy('');return;}const {error:snapshotError}=await (supabase as any).from('grossiste_sales_snapshots').update({produit_id:productId}).eq('grossiste_id',row.grossiste_id).eq('code_externe',row.code_externe);if(snapshotError){setError('Correspondance mémorisée, mais les relevés existants ne sont pas encore actualisés : '+snapshotError.message);setSalesBusy('');return;}const {data:approvedRuns}=await (supabase as any).from('grossiste_sync_runs').select('id').eq('grossiste_id',row.grossiste_id).in('status',['success','needs_human']);for(const run of approvedRuns??[]){const {data:runPages}=await (supabase as any).from('grossiste_sync_preview_pages').select('review_status').eq('sync_run_id',run.id);if(!runPages?.length||runPages.some((p:any)=>p.review_status!=='approved'))continue;const {count:unmappedCount}=await (supabase as any).from('grossiste_sales_snapshots').select('id',{count:'exact',head:true}).eq('sync_run_id',run.id).is('produit_id',null);if((unmappedCount??0)>0)continue;const {error:publishError}=await (supabase as any).rpc('approve_grossiste_sync_run',{p_sync_run_id:run.id});if(publishError){setError('Correspondance enregistrée. Réintégration du relevé '+run.id+' à reprendre : '+publishError.message);setSalesBusy('');return;}}await reload();setSalesBusy('');}
- async function approveWholeRun(){
-  if(!current)return;
-  setBusy(current.id);setError('');setSyncMessage('');
-  try{
-   const pending=pages.filter(p=>p.review_status!=='approved');
-   for(const page of pending){
-    const {error:pageError}=await (supabase as any).from('grossiste_sync_preview_pages')
-      .update({review_status:'approved',reviewed_by:profile?.id,reviewed_at:new Date().toISOString()})
-      .eq('id',page.id);
-    if(pageError)throw new Error('Validation des pages interrompue : '+pageError.message);
-   }
-   const {data:publishResult,error:publishError}=await (supabase as any).rpc('approve_grossiste_sync_run',{p_sync_run_id:current.id});
-   if(publishError)throw new Error(publishError.message);
-   const posted=publishResult?.daily_sales_postings_inserted??0;
-   const unmapped=publishResult?.unmapped_rows_skipped??0;
-   const message=unmapped>0
-    ? 'Intégration partielle : '+posted+' lignes de ventes publiées. '+unmapped+' référence(s) restent à associer au catalogue; elles pourront être intégrées après leur rapprochement.'
-    : 'Relevé validé : '+posted+' lignes de ventes publiées, avec mise à jour des stocks et commandes.';
-   await reload('run:'+current.id);
-   setSyncMessage(message);
-  }catch(error){
-   const message=error instanceof Error?error.message:'Erreur inconnue pendant la validation.';
-   await reload('run:'+current.id);
-   setError('Validation impossible : '+message);
-  }finally{
-   setBusy('');
-  }
- }
- async function validateSnapshotCapture(){
-  if(!selectedSnapshotGrossiste||!selectedSnapshotDate)return;
-  const key='snapshot:'+selectedSnapshotGrossiste+':'+selectedSnapshotDate;
-  if(validatedCaptureKeys.includes(key))return;
-  setBusy(key);setError('');setSyncMessage('');
-  try{
-   const {data,result,error:validationError}=await (supabase as any).rpc('approve_grossiste_capture',{
-    p_grossiste_id:selectedSnapshotGrossiste,p_date_capture:selectedSnapshotDate
-   });
-   if(validationError)throw new Error(validationError.message);
-   const payload=data??result??{};
-   const message=payload.already_validated
-    ? 'Ce relevé avait déjà été validé. Aucune nouvelle vente n’a été ajoutée.'
-    : 'Relevé du '+new Date(selectedSnapshotDate+'T12:00:00').toLocaleDateString('fr-FR')+' validé. '+(payload.published_rows??0)+' lignes de ventes intégrées ('+Number(payload.published_quantity??0).toLocaleString('fr-FR')+' unités).';
-   await reload(key);
-   setSyncMessage(message);
-  }catch(error){
-   setError('Validation impossible : '+(error instanceof Error?error.message:'Erreur inconnue.'));
-  }finally{setBusy('');}
- }
- async function review(page:Page,status:'approved'|'rejected'){
-  setBusy(page.id);setError('');
-  const {error:pageError}=await (supabase as any).from('grossiste_sync_preview_pages')
-    .update({review_status:status,reviewed_by:profile?.id,reviewed_at:new Date().toISOString()})
-    .eq('id',page.id);
-  if(pageError){setError(pageError.message);setBusy('');return;}
-  if(status==='approved'){
-   const {data:reviewPages,error:pagesError}=await (supabase as any).from('grossiste_sync_preview_pages')
-    .select('review_status').eq('sync_run_id',page.sync_run_id);
-   if(pagesError){setError('Page validée, mais vérification des autres pages impossible : '+pagesError.message);setBusy('');return;}
-   if((reviewPages??[]).length>0&&(reviewPages??[]).every((p:any)=>p.review_status==='approved')){
-    const {data:publishResult,error:publishError}=await (supabase as any).rpc('approve_grossiste_sync_run',{p_sync_run_id:page.sync_run_id});
-    if(publishError){setError('Pages validées, mais intégration des ventes et stocks échouée : '+publishError.message);setBusy('');return;}
-    const posted=publishResult?.daily_sales_postings_inserted??0;
-    setSyncMessage('Relevé validé et intégré. '+posted+' lignes de ventes journalières ajoutées sans doublon.');
-   }else{
-    setSyncMessage('Page validée. Les ventes et les stocks seront intégrés après validation de toutes les pages du relevé.');
-   }
-  }
-  await reload();setBusy('');
- }
+ async function decide(page:Page,index:number,decision:'accepted'|'rejected'){setBusy(page.id+index);setError('');try{const arr=[...(page.extracted_payload?.matching_review??[])],m={...arr[index]};if(decision==='accepted'){const productId=choices[page.id+index]||m.candidate_product_id;if(!productId)throw new Error('Choisissez un produit du catalogue.');const run=runs.find(r=>r.id===page.sync_run_id);if(!run?.grossiste_id)throw new Error('Grossiste source introuvable.');const sourceCode=String(m.source_code||'').trim();if(!sourceCode)throw new Error('Code externe absent.');m.candidate_product_id=productId;m.candidate_product=catalog.find(x=>x.id===productId)?.nom||m.candidate_product;m.decision='accepted';m.status='validated';m.mapping_scope='portal_grossiste';await grossisteApi(session!.access_token,'POST',{action:'mapping',grossiste_id:run.grossiste_id,code_externe:sourceCode,produit_id:productId});}else m.decision='rejected';arr[index]=m;await grossisteApi(session!.access_token,'POST',{action:'page_payload',page_id:page.id,extracted_payload:{...page.extracted_payload,matching_review:arr}});await reload('run:'+page.sync_run_id);}catch(e){setError(e instanceof Error?e.message:'Erreur de rapprochement.');}finally{setBusy('');}}
+ async function savePromoMapping(code:string){if(!current?.grossiste_id)return;const productId=choices['promo:'+code]||promoAiMatches[code]?.[0]?.product_id;if(!productId){setError('Choisissez un produit Provisit pour ce code PROMO.');return;}setSalesBusy('promo:'+code);setError('');try{await grossisteApi(session!.access_token,'POST',{action:'mapping',grossiste_id:current.grossiste_id,code_externe:code,produit_id:productId});setPromoSavedMappings(v=>({...v,[code]:productId}));setSyncMessage('Correspondance PROMO mémorisée dans Cloudflare D1.');await reload('run:'+current.id);}catch(e){setError(e instanceof Error?e.message:'Erreur de sauvegarde.');}finally{setSalesBusy('');}}
+ async function saveSalesMapping(row:SalesRow){const productId=choices['sales:'+row.grossiste_id+':'+row.code_externe]||row.produit_id;if(!productId){setError('Choisissez un produit du catalogue avant de mémoriser la correspondance.');return;}setSalesBusy(row.code_externe);setError('');try{await grossisteApi(session!.access_token,'POST',{action:'mapping',grossiste_id:row.grossiste_id,code_externe:row.code_externe,produit_id:productId});await reload(historySelection);}catch(e){setError(e instanceof Error?e.message:'Erreur de mémorisation.');}finally{setSalesBusy('');}}
+ async function approveWholeRun(){if(!current)return;setBusy(current.id);setError('');setSyncMessage('');try{for(const page of pages.filter(p=>p.review_status!=='approved'))await grossisteApi(session!.access_token,'POST',{action:'page_review',page_id:page.id,status:'approved'});const result=await grossisteApi(session!.access_token,'POST',{action:'approve_run',run_id:current.id});await reload('run:'+current.id);setSyncMessage('Relevé validé : '+(result.daily_sales_postings_inserted??0)+' lignes de ventes publiées dans Cloudflare D1.');}catch(e){setError('Validation impossible : '+(e instanceof Error?e.message:'Erreur inconnue.'));await reload('run:'+current.id);}finally{setBusy('');}}
+ async function validateSnapshotCapture(){if(!selectedSnapshotGrossiste||!selectedSnapshotDate)return;const key='snapshot:'+selectedSnapshotGrossiste+':'+selectedSnapshotDate;if(validatedCaptureKeys.includes(key))return;setBusy(key);setError('');setSyncMessage('');try{const result=await grossisteApi(session!.access_token,'POST',{action:'approve_capture',grossiste_id:selectedSnapshotGrossiste,date_capture:selectedSnapshotDate});const message=result.already_validated?'Ce relevé avait déjà été validé.':'Relevé validé : '+(result.published_rows??0)+' lignes intégrées ('+Number(result.published_quantity??0).toLocaleString('fr-FR')+' unités).';await reload(key);setSyncMessage(message);}catch(e){setError('Validation impossible : '+(e instanceof Error?e.message:'Erreur inconnue.'));}finally{setBusy('');}}
+ async function review(page:Page,status:'approved'|'rejected'){setBusy(page.id);setError('');try{await grossisteApi(session!.access_token,'POST',{action:'page_review',page_id:page.id,status});const reviewed=pages.map(p=>p.id===page.id?{...p,review_status:status}:p);if(status==='approved'&&reviewed.length>0&&reviewed.every(p=>p.review_status==='approved')){const result=await grossisteApi(session!.access_token,'POST',{action:'approve_run',run_id:page.sync_run_id});setSyncMessage('Relevé validé et intégré. '+(result.daily_sales_postings_inserted??0)+' lignes de ventes journalières ajoutées.');}await reload('run:'+page.sync_run_id);}catch(e){setError(e instanceof Error?e.message:'Erreur de validation.');}finally{setBusy('');}}
  const current=historySelection.startsWith('run:')?runs.find(r=>r.id===historySelection.slice(4)):undefined
  const isPromoRun=String(current?.metadata?.provider||'').toLowerCase()==='promo'; const promoPreviewPages=pages.filter(p=>String(p.extracted_payload?.provider||'').toLowerCase()==='promo'&&typeof p.extracted_payload?.raw_text==='string'); const promoProducts=promoPreviewPages.flatMap(page=>String(page.extracted_payload.raw_text).split(/\r?\n/).map(line=>{
   const match=line.match(/^\s*\d+\s+(\d{13})\s+(.+?)\s+((?:\d+\s*)+)$/);
@@ -175,7 +75,7 @@ export default function GrossisteSync(){
      return {row_id:p.code,source:p.label,candidates:candidates.map(({id,name})=>({id,name}))};
     });
     const localMatches:Record<string,{product_id:string;score:number;reason:string}[]>={};for(const row of rows){localMatches[row.row_id]=row.candidates.map(candidate=>{const original=catalogPayload.find(item=>item.id===candidate.id);const source=normalize(row.source),target=normalize(original?.name||'');const a=new Set(source.split(' ').filter(t=>t.length>1)),b=new Set(target.split(' ').filter(t=>t.length>1));const common=[...a].filter(t=>b.has(t)).length;const union=new Set([...a,...b]).size;return {product_id:candidate.id,score:union?common/union:0,reason:'Suggestion locale à vérifier'};}).sort((a,b)=>b.score-a.score);};setPromoAiMatches(localMatches);
-    const response=await fetch('https://graal-sales-ai.ccds22431.workers.dev/api/match-products',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,apikey:import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,'Content-Type':'application/json'},body:JSON.stringify({rows,catalog:[...candidateCatalog.values()] }),signal:controller.signal});
+    const response=await fetch('https://graal-sales-ai.ccds22431.workers.dev/api/match-products',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({rows,catalog:[...candidateCatalog.values()] }),signal:controller.signal});
     const result=await response.json().catch(()=>({}));
     if(!response.ok)throw new Error(result.error||'Le service IA de rapprochement est indisponible.');
     if(cancelled)return;
