@@ -1165,7 +1165,7 @@ async function syncVmClosure(request, env, origin) {
        WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
        WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days'
        ELSE '+99 days' END) = ?
-       AND (ph.statut IN ('VALIDE','VERROUILLE') OR jv.statut = 'VALIDE')`
+`
   ).bind(auth.session.id, jour).all();
   const lineMap = new Map((validatedLines.results || []).map(row => [row.id, row]));
 
@@ -1246,7 +1246,7 @@ async function syncVmClosure(request, env, origin) {
        WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
        WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days'
        ELSE '+99 days' END) = ?
-       AND (ph.statut IN ('VALIDE','VERROUILLE') OR jv.statut = 'VALIDE')
+
        AND NOT EXISTS (SELECT 1 FROM visites v WHERE v.programme_ligne_id = pl.id)
        AND NOT EXISTS (SELECT 1 FROM visite_manquante_motifs m WHERE m.programme_ligne_id = pl.id)
        AND NOT EXISTS (SELECT 1 FROM visites_reportees vr WHERE vr.programme_ligne_id = pl.id)`
