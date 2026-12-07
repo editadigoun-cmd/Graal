@@ -149,15 +149,22 @@ export default function Cloture() {
         if (!uploaded.path) throw new Error('Le stockage Cloudflare n’a pas retourné le chemin de la photo.')
         paths.push(uploaded.path)
       }
-      await provisitApi('/api/vm/closure/sync', {
-        token, method: 'POST',
-        body: {
-          jour, latitude, longitude, photo_paths: paths,
-          motifsLocaux: Object.values(motifsLocaux),
-          reports: reportsSelectionnes.map(([programme_ligne_id, jour_report]) => ({ programme_ligne_id, jour_report })),
-          rapport: rapportPayload
-        }
-      })
+      const payload = {
+        jour, latitude, longitude, photo_paths: paths,
+        motifsLocaux: Object.values(motifsLocaux),
+        reports: reportsSelectionnes.map(([programme_ligne_id, jour_report]) => ({ programme_ligne_id, jour_report })),
+        rapport: rapportPayload
+      }
+      // A mobile connection can drop after D1 has committed. The API now treats
+      // an already-closed day as a successful retry, so retry only transport errors.
+      try {
+        await provisitApi('/api/vm/closure/sync', { token, method: 'POST', body: payload })
+      } catch (firstError) {
+        const message = firstError instanceof Error ? firstError.message : ''
+        if (!/Impossible de joindre le serveur|met trop de temps|Failed to fetch/i.test(message)) throw firstError
+        await new Promise(resolve => window.setTimeout(resolve, 700))
+        await provisitApi('/api/vm/closure/sync', { token, method: 'POST', body: payload })
+      }
       setCloturing(false)
       setDone(true)
     } catch (err) {
