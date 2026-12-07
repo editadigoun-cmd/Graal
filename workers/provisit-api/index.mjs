@@ -1178,22 +1178,32 @@ async function syncVmClosure(request, env, origin) {
     if ((validMotifs.results || []).length !== motifIds.length) return json({ error: "invalid_absence_reason" }, 400, origin);
   }
 
-  const motifStatements = [];
+  const motifLineIds = [...new Set(motifs.map(m => m?.programmeLigneId).filter(id => typeof id === "string"))];
   for (const m of motifs) {
     if (!m || !lineMap.has(m.programmeLigneId) || typeof m.motifId !== "string") {
       return json({ error: "invalid_absence_reason_line" }, 400, origin);
     }
-    const existing = await env.PROVISIT_DB.prepare(
-      "SELECT id FROM visite_manquante_motifs WHERE programme_ligne_id = ? LIMIT 1"
-    ).bind(m.programmeLigneId).first();
-    if (existing) {
+  }
+  const existingMotifs = new Map();
+  if (motifLineIds.length) {
+    const marks = motifLineIds.map(() => "?").join(",");
+    const rows = await env.PROVISIT_DB.prepare(
+      `SELECT id, programme_ligne_id FROM visite_manquante_motifs WHERE programme_ligne_id IN (${marks})`
+    ).bind(...motifLineIds).all();
+    for (const row of rows.results || []) existingMotifs.set(row.programme_ligne_id, row.id);
+  }
+  const motifStatements = [];
+  const closureNow = new Date().toISOString();
+  for (const m of motifs) {
+    const existingId = existingMotifs.get(m.programmeLigneId);
+    if (existingId) {
       motifStatements.push(env.PROVISIT_DB.prepare(
         "UPDATE visite_manquante_motifs SET motif_id = ?, commentaire = ?, cree_par = ? WHERE id = ?"
-      ).bind(m.motifId, m.commentaire || null, auth.session.id, existing.id));
+      ).bind(m.motifId, m.commentaire || null, auth.session.id, existingId));
     } else {
       motifStatements.push(env.PROVISIT_DB.prepare(
         "INSERT INTO visite_manquante_motifs (id, programme_ligne_id, motif_id, commentaire, cree_par, created_at) VALUES (?, ?, ?, ?, ?, ?)"
-      ).bind(crypto.randomUUID(), m.programmeLigneId, m.motifId, m.commentaire || null, auth.session.id, new Date().toISOString()));
+      ).bind(crypto.randomUUID(), m.programmeLigneId, m.motifId, m.commentaire || null, auth.session.id, closureNow));
     }
   }
 
@@ -1206,24 +1216,34 @@ async function syncVmClosure(request, env, origin) {
         new Date(target + "T12:00:00Z").getUTCDay() === 6) {
       return json({ error: "invalid_report_date" }, 400, origin);
     }
-    const alreadyVisited = await env.PROVISIT_DB.prepare(
-      "SELECT id FROM visites WHERE programme_ligne_id = ? LIMIT 1"
-    ).bind(line.id).first();
-    const alreadyReported = await env.PROVISIT_DB.prepare(
-      "SELECT id FROM visites_reportees WHERE programme_ligne_id = ? LIMIT 1"
-    ).bind(line.id).first();
-    if (alreadyVisited || alreadyReported) return json({ error: "visit_already_completed_or_reported" }, 409, origin);
     normalizedReports.push({ line, target });
+  }
+  const reportLineIds = [...new Set(normalizedReports.map(x => x.line.id))];
+  if (reportLineIds.length) {
+    const marks = reportLineIds.map(() => "?").join(",");
+    const [visitedRows, reportedRows] = await Promise.all([
+      env.PROVISIT_DB.prepare(`SELECT programme_ligne_id FROM visites WHERE programme_ligne_id IN (${marks})`).bind(...reportLineIds).all(),
+      env.PROVISIT_DB.prepare(`SELECT programme_ligne_id FROM visites_reportees WHERE programme_ligne_id IN (${marks})`).bind(...reportLineIds).all()
+    ]);
+    if ((visitedRows.results || []).length || (reportedRows.results || []).length) {
+      return json({ error: "visit_already_completed_or_reported" }, 409, origin);
+    }
   }
   const [weeklyCount, dailyCounts] = await Promise.all([
     env.PROVISIT_DB.prepare(
       "SELECT COUNT(*) AS n FROM visites_reportees WHERE vm_id = ? AND semaine_debut = ?"
     ).bind(auth.session.id, weekStart).first(),
-    Promise.all([...new Set(normalizedReports.map(x => x.target))].map(async target => ({
-      target, row: await env.PROVISIT_DB.prepare(
-        "SELECT COUNT(*) AS n FROM visites_reportees WHERE vm_id = ? AND jour_report = ?"
-      ).bind(auth.session.id, target).first()
-    })))
+    (async () => {
+      const targets = [...new Set(normalizedReports.map(x => x.target))];
+      if (!targets.length) return [];
+      const marks = targets.map(() => "?").join(",");
+      const rows = await env.PROVISIT_DB.prepare(
+        `SELECT jour_report AS target, COUNT(*) AS n FROM visites_reportees
+         WHERE vm_id = ? AND jour_report IN (${marks}) GROUP BY jour_report`
+      ).bind(auth.session.id, ...targets).all();
+      const counts = new Map((rows.results || []).map(row => [row.target, Number(row.n || 0)]));
+      return targets.map(target => ({ target, row: { n: counts.get(target) || 0 } }));
+    })()
   ]);
   if (Number(weeklyCount?.n || 0) + normalizedReports.length > 7) {
     return json({ error: "weekly_reports_limit", limit: 7 }, 400, origin);
