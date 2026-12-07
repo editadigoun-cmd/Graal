@@ -27,6 +27,7 @@ export default function VmDashboard() {
       <div className="grid grid-cols-2 gap-3">
         <StatCard label="Visites prévues" value={d.visitesPrevues} tone="royal" icon={<IconStethoscope className="h-4 w-4" />} sub="Aujourd'hui" />
         <StatCard label="Visites réalisées" value={d.visitesRealisees} tone="emerald" icon={<IconCheckCircle className="h-4 w-4" />} sub="Aujourd'hui" />
+        <StatCard label="Hors programme" value={d.visitesHorsProgramme} tone="ink" icon={<IconStethoscope className="h-4 w-4" />} sub="Aujourd’hui · séparé du planning" />
         <StatCard label="Taux de réalisation" value={d.tauxRealisation} suffix="%" tone="flame" icon={<IconTrendingUp className="h-4 w-4" />} sub="Journalier" />
         <StatCard label="Score de couverture" value={d.scoreCouverture} decimals={1} tone="ink" icon={<IconMapPin className="h-4 w-4" />} sub="Points cumulés" />
       </div>
