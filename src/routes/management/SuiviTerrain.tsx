@@ -60,6 +60,8 @@ export default function SuiviTerrain() {
   const [cloture, setCloture] = useState<ClotureRow | null>(null)
   const [garde, setGarde] = useState<GardeRow | null>(null)
   const [loading, setLoading] = useState(true)
+  const [vmsError, setVmsError] = useState<string | null>(null)
+  const [reloadVms, setReloadVms] = useState(0)
   const [loadingJour, setLoadingJour] = useState(false)
   const [photoBusy, setPhotoBusy] = useState(false)
   const [photosCloture, setPhotosCloture] = useState<string[]>([])
@@ -68,12 +70,14 @@ export default function SuiviTerrain() {
   useEffect(() => {
     if(!session?.access_token)return
     let active=true
+    setLoading(true)
+    setVmsError(null)
     provisitApi<{vms:{id:string;full_name:string;equipe_id:string|null}[]}>('/api/management/field-tracking?date='+date,{token:session!.access_token})
       .then(data=>{if(!active)return;setVms(data.vms??[])})
-      .catch(error=>{if(active)console.error(error)})
+      .catch(error=>{if(!active)return;console.error('Suivi terrain: chargement des VM impossible',error);setVms([]);setVmsError(error instanceof Error ? error.message : 'Erreur inconnue lors du chargement des VM.')})
       .finally(()=>{if(active)setLoading(false)})
     return()=>{active=false}
-  },[profile?.id,profile?.role,session?.access_token])
+  },[profile?.id,profile?.role,session?.access_token,reloadVms])
 
   // L'API Cloudflare applique déjà le périmètre côté serveur. Ne pas refaire
   // ce filtrage avec le profil local, qui peut être momentanément obsolète.
@@ -288,8 +292,14 @@ export default function SuiviTerrain() {
         <p className="text-sm text-ink-400">Détail des visites d'un VM pour une journée donnée, avec localisation de chaque client visité</p>
       </div>
 
-      {vmsVisibles.length === 0 ? (
-        <Card className="text-sm text-ink-400 text-center py-8">Aucun VM dans votre périmètre.</Card>
+      {vmsError ? (
+        <Card className="space-y-3 text-center py-6">
+          <p className="text-sm font-semibold text-red-600">Impossible de charger les visiteurs médicaux.</p>
+          <p className="text-sm text-ink-500">{vmsError}</p>
+          <div><Button size="sm" variant="secondary" onClick={() => setReloadVms(value => value + 1)}>Réessayer</Button></div>
+        </Card>
+      ) : vmsVisibles.length === 0 ? (
+        <Card className="text-sm text-ink-400 text-center py-8">Aucun VM n'est associé à votre périmètre dans Cloudflare D1.</Card>
       ) : (
         <>
           <Card>
