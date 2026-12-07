@@ -3849,7 +3849,7 @@ async function managementFieldFile(request,env,origin){
 }
 
 export default {
-  async scheduled(event, env, ctx) { ctx.waitUntil(notifyUpcomingBirthdays(env)); },
+  async scheduled(event, env, ctx) {\n    if (event.cron === "0 4 * * *") ctx.waitUntil(notifyUpcomingBirthdays(env));\n    ctx.waitUntil(forceDailyClosures(env));\n  },
   async fetch(request, env) {
     const url = new URL(request.url);
     const origin = allowedOrigin(request, env);
@@ -4682,6 +4682,51 @@ async function publicBirthdayPhoto(request,env){
   const object=await env.PROVISIT_FILES.get(key);if(!object)return new Response("Not found",{status:404});
   const headers=new Headers();object.writeHttpMetadata(headers);headers.set("Cache-Control","public, max-age=3600");headers.set("X-Content-Type-Options","nosniff");
   return new Response(object.body,{headers});
+}
+
+async function forceDailyClosures(env) {
+  const { date, time } = beninDateTime();
+  const weekday = new Date(date + "T12:00:00Z").getUTCDay();
+  if (weekday === 0 || weekday === 6) return { skipped: "weekend", date };
+
+  const db = env.PROVISIT_DB;
+  const config = await db.prepare(
+    "SELECT key, value FROM parametres WHERE key IN ('heure_cloture_forcee','heure_cloture_journee')"
+  ).all();
+  const values = new Map((config.results || []).map(row => [row.key, String(row.value || "").slice(0, 5)]));
+  const deadline = values.get("heure_cloture_forcee") || values.get("heure_cloture_journee") || "19:00";
+  if (!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(deadline) || time < deadline) {
+    return { skipped: "before_deadline", date, time, deadline };
+  }
+
+  const rows = await db.prepare(
+    `SELECT p.id, c.statut
+     FROM profiles p
+     LEFT JOIN clotures_journalieres c ON c.vm_id = p.id AND c.jour = ?
+     WHERE p.role = 'vm' AND p.actif = 1
+       AND NOT EXISTS (
+         SELECT 1 FROM absences_vm a
+         WHERE a.vm_id = p.id AND a.statut = 'VALIDEE'
+           AND a.date_debut <= ? AND a.date_fin >= ?
+       )`
+  ).bind(date, date, date).all();
+
+  const now = new Date().toISOString();
+  const statements = [];
+  for (const row of rows.results || []) {
+    if (row.statut === "CLOTUREE" || row.statut === "CLOTUREE_FORCEE") continue;
+    if (row.statut === "EN_ATTENTE") {
+      statements.push(db.prepare(
+        "UPDATE clotures_journalieres SET statut = 'CLOTUREE_FORCEE', heure_cloture = ?, en_retard = 1 WHERE vm_id = ? AND jour = ? AND statut = 'EN_ATTENTE'"
+      ).bind(now, row.id, date));
+    } else if (!row.statut) {
+      statements.push(db.prepare(
+        "INSERT OR IGNORE INTO clotures_journalieres (id, vm_id, jour, statut, heure_cloture, en_retard, created_at, photo_paths) VALUES (?, ?, ?, 'CLOTUREE_FORCEE', ?, 1, ?, '[]')"
+      ).bind(crypto.randomUUID(), row.id, date, now, now));
+    }
+  }
+  if (statements.length) await db.batch(statements);
+  return { date, time, deadline, forced: statements.length };
 }
 
 async function notifyUpcomingBirthdays(env){
