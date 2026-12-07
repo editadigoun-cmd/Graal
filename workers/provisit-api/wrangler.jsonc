@@ -4,7 +4,7 @@
   "main": "index.mjs",
   "compatibility_date": "2026-12-02",
   "workers_dev": true,
-  "triggers": { "crons": ["0 4 * * *"] },
+  "triggers": { "crons": ["0 4 * * *", "* * * * *"] },
   "preview_urls": false,
   "d1_databases": [
     {
