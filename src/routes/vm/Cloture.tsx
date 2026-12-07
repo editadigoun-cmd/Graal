@@ -66,6 +66,28 @@ export default function Cloture() {
   }, [session?.access_token])
 
   useEffect(() => {
+    if (!session?.access_token) return
+    let active = true
+    provisitApi<{motifs:{programme_ligne_id:string;motif_id:string;commentaire:string|null}[];reports:{programme_ligne_id:string;jour_report:string}[]}>('/api/vm/closure/progress',{token:session.access_token})
+      .then(data => {
+        if (!active) return
+        const savedMotifs: Record<string, MotifLocal> = {}
+        const savedComments: Record<string,string> = {}
+        for (const item of data.motifs ?? []) {
+          savedMotifs[item.programme_ligne_id] = { programmeLigneId:item.programme_ligne_id, motifId:item.motif_id, commentaire:item.commentaire }
+          if (item.commentaire) savedComments[item.programme_ligne_id] = item.commentaire
+        }
+        const savedReports: Record<string,string> = {}
+        for (const item of data.reports ?? []) savedReports[item.programme_ligne_id] = item.jour_report
+        setMotifsLocaux(savedMotifs); setCommentaires(v => ({...v,...savedComments})); setReportSelection(savedReports)
+      })
+      .catch(() => { if (active) setError('Les motifs déjà enregistrés n’ont pas pu être rechargés. Vérifie la connexion avant de poursuivre.') })
+    return () => { active = false }
+  }, [session?.access_token])
+
+
+
+  useEffect(() => {
     getPendingCloture().then((p) => setDoneOffline(!!p))
   }, [hasPending])
 
@@ -78,9 +100,12 @@ export default function Cloture() {
 
   async function enregistrerMotif(ligneId: string) {
     if (!motifChoisi[ligneId] || !session) return
-    setSaving(ligneId)
-    setMotifsLocaux((m) => ({ ...m, [ligneId]: { programmeLigneId: ligneId, motifId: motifChoisi[ligneId], commentaire: commentaires[ligneId] || null } }))
-    setSaving(null)
+    setSaving(ligneId); setError(null)
+    try {
+      await provisitApi('/api/vm/closure/progress',{token:session.access_token,method:'POST',body:{type:'motif',programme_ligne_id:ligneId,motif_id:motifChoisi[ligneId],commentaire:commentaires[ligneId]||''}})
+      setMotifsLocaux(m => ({...m,[ligneId]:{programmeLigneId:ligneId,motifId:motifChoisi[ligneId],commentaire:commentaires[ligneId]||null}}))
+    } catch(err) { setError(err instanceof Error ? err.message : 'Impossible d’enregistrer ce motif dans Cloudflare.') }
+    finally { setSaving(null) }
   }
 
   function handlePhoto(e: React.ChangeEvent<HTMLInputElement>) {
@@ -151,8 +176,8 @@ export default function Cloture() {
       }
       const payload = {
         jour, latitude, longitude, photo_paths: paths,
-        motifsLocaux: Object.values(motifsLocaux),
-        reports: reportsSelectionnes.map(([programme_ligne_id, jour_report]) => ({ programme_ligne_id, jour_report })),
+        motifsLocaux: [],
+        reports: [],
         rapport: rapportPayload
       }
       // A mobile connection can drop after D1 has committed. The API now treats
@@ -249,12 +274,13 @@ export default function Cloture() {
                           if (sameDay >= 2) { setError('Maximum 2 visites reportées vers le même jour.'); return }
                         }
                         setError(null)
-                        setReportSelection((s) => {
-                          const next = { ...s }
-                          if (target) next[l.programme_ligne_id!] = target
-                          else delete next[l.programme_ligne_id!]
-                          return next
-                        })
+                        const ligneId = l.programme_ligne_id!
+                        try {
+                          if (target) await provisitApi('/api/vm/closure/progress',{token:session!.access_token,method:'POST',body:{type:'report',programme_ligne_id:ligneId,jour_report:target}})
+                          else await provisitApi('/api/vm/closure/progress',{token:session!.access_token,method:'DELETE',body:{programme_ligne_id:ligneId}})
+                          setReportSelection(s => { const next={...s}; if(target) next[ligneId]=target; else delete next[ligneId]; return next })
+                          setMotifsLocaux(m => { const next={...m}; if(target) delete next[ligneId]; return next })
+                        } catch(err) { setError(err instanceof Error ? err.message : 'Impossible d’enregistrer le report dans Cloudflare.') }
                       }}
                       className="w-full rounded-xl border border-royal-200 bg-white px-3 py-2 text-sm"
                     >
