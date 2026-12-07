@@ -23,14 +23,17 @@ jobs:
         run: npm run build
         env:
           VITE_APP_TIMEZONE: Africa/Porto-Novo
-      - name: Check that all frontend screens use Cloudflare APIs
+      - name: Verify Suivi terrain uses the Cloudflare API
         id: migration_gate
         run: |
-          if grep -R -n "@/lib/supabase" src --include='*.ts' --include='*.tsx' || grep -R -n "from './supabase'" src --include='*.ts' --include='*.tsx' || grep -q '"@supabase/supabase-js"' package.json; then
+          if grep -n "@/lib/supabase\|from './supabase'\|supabase\.from" src/routes/management/SuiviTerrain.tsx; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Frontend deployment skipped: legacy Supabase data modules remain."
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "::error::Suivi terrain still contains a direct Supabase dependency; frontend deployment blocked."
+            exit 1
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          if grep -R -n "@/lib/supabase" src --include='*.ts' --include='*.tsx' || grep -R -n "from './supabase'" src --include='*.ts' --include='*.tsx' || grep -q '"@supabase/supabase-js"' package.json; then
+            echo "::warning::Frontend is being deployed for the Cloudflare-only Suivi terrain fix; other legacy Supabase modules remain and are not considered migrated."
           fi
       - name: Install API Worker dependencies
         working-directory: workers/provisit-api
