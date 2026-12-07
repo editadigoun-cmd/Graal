@@ -17,7 +17,7 @@ export interface VmDashboardData {
 
 const EMPTY_DATA: Omit<VmDashboardData, 'loading'> = {
   visitesPrevues: 0, visitesRealisees: 0, visitesHorsProgramme: 0,
-  scoreCouverture: 0, scoreMensuel: 0, scoreDetail: null, tendance: [], seuilMinimal: 90
+  tauxRealisation: 0, scoreCouverture: 0, scoreMensuel: 0, scoreDetail: null, tendance: [], seuilMinimal: 90
 }
 
 export function useVmDashboard(): VmDashboardData {
