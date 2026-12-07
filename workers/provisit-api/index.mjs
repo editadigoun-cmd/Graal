@@ -1364,6 +1364,65 @@ async function finishVmGarde(request,env,origin){
   return json({ok:true,statut:"TERMINEE",terminee_at:now},200,origin);
 }
 
+async function vmClosureProgress(request, env, origin) {
+  const auth = await requireVm(request, env);
+  if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
+  const { date: today } = beninDateTime();
+  const db = env.PROVISIT_DB;
+  if (request.method === "GET") {
+    const [motifs, reports] = await Promise.all([
+      db.prepare(`SELECT m.programme_ligne_id, m.motif_id, m.commentaire FROM visite_manquante_motifs m
+        JOIN programme_lignes pl ON pl.id=m.programme_ligne_id JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id
+        WHERE ph.vm_id=? AND date(ph.semaine_debut, CASE upper(pl.jour)
+          WHEN 'LUNDI' THEN '+0 days' WHEN 'MONDAY' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'TUESDAY' THEN '+1 days'
+          WHEN 'MERCREDI' THEN '+2 days' WHEN 'WEDNESDAY' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
+          WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days' ELSE '+99 days' END)=?`).bind(auth.session.id,today).all(),
+      db.prepare("SELECT programme_ligne_id, jour_report FROM visites_reportees WHERE vm_id=? AND jour_source=?").bind(auth.session.id,today).all()
+    ]);
+    return json({motifs:motifs.results||[],reports:reports.results||[]},200,origin);
+  }
+  if (request.method !== "POST" && request.method !== "DELETE") return json({error:"method_not_allowed"},405,origin);
+  const body=await requestJson(request), lineId=typeof body?.programme_ligne_id==="string"?body.programme_ligne_id:"";
+  if(!lineId)return json({error:"invalid_programme_line"},400,origin);
+  const line=await db.prepare(`SELECT pl.id,ph.semaine_debut FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id
+    WHERE pl.id=? AND ph.vm_id=? AND date(ph.semaine_debut,CASE upper(pl.jour)
+      WHEN 'LUNDI' THEN '+0 days' WHEN 'MONDAY' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'TUESDAY' THEN '+1 days'
+      WHEN 'MERCREDI' THEN '+2 days' WHEN 'WEDNESDAY' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
+      WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days' ELSE '+99 days' END)=? LIMIT 1`).bind(lineId,auth.session.id,today).first();
+  if(!line)return json({error:"programme_line_not_found"},404,origin);
+  if(request.method==="DELETE"||body?.type==="clear_report"){
+    await db.prepare("DELETE FROM visites_reportees WHERE vm_id=? AND programme_ligne_id=? AND jour_source=?").bind(auth.session.id,lineId,today).run();
+    return json({ok:true},200,origin);
+  }
+  if(body?.type==="motif"){
+    const motifId=typeof body.motif_id==="string"?body.motif_id:"";
+    const comment=typeof body.commentaire==="string"?body.commentaire.trim().slice(0,1000):"";
+    const valid=await db.prepare("SELECT id FROM motifs_non_visite WHERE id=? AND actif=1 LIMIT 1").bind(motifId).first();
+    if(!valid)return json({error:"invalid_absence_reason"},400,origin);
+    const existing=await db.prepare("SELECT id,motif_id,commentaire FROM visite_manquante_motifs WHERE programme_ligne_id=? LIMIT 1").bind(lineId).first();
+    if(existing){
+      if(existing.motif_id!==motifId||(existing.commentaire||"")!==comment)await db.prepare("UPDATE visite_manquante_motifs SET motif_id=?,commentaire=?,cree_par=? WHERE id=?").bind(motifId,comment||null,auth.session.id,existing.id).run();
+    }else await db.prepare("INSERT INTO visite_manquante_motifs (id,programme_ligne_id,motif_id,commentaire,cree_par,created_at) VALUES (?,?,?,?,?,?)").bind(crypto.randomUUID(),lineId,motifId,comment||null,auth.session.id,new Date().toISOString()).run();
+    return json({ok:true},200,origin);
+  }
+  if(body?.type==="report"){
+    const target=body.jour_report, end=new Date(line.semaine_debut+"T12:00:00Z");end.setUTCDate(end.getUTCDate()+4);
+    if(!validIsoDate(target)||target<=today||target<line.semaine_debut||target>end.toISOString().slice(0,10)||[0,6].includes(new Date(target+"T12:00:00Z").getUTCDay()))return json({error:"invalid_report_date"},400,origin);
+    const existing=await db.prepare("SELECT id,jour_report FROM visites_reportees WHERE vm_id=? AND programme_ligne_id=? AND jour_source=? LIMIT 1").bind(auth.session.id,lineId,today).first();
+    if(existing?.jour_report===target)return json({ok:true},200,origin);
+    const weekly=await db.prepare("SELECT COUNT(*) AS n FROM visites_reportees WHERE vm_id=? AND semaine_debut=? AND NOT (programme_ligne_id=? AND jour_source=?)").bind(auth.session.id,line.semaine_debut,lineId,today).first();
+    if(Number(weekly?.n||0)>=7)return json({error:"weekly_reports_limit",limit:7},400,origin);
+    const daily=await db.prepare("SELECT COUNT(*) AS n FROM visites_reportees WHERE vm_id=? AND jour_report=? AND NOT (programme_ligne_id=? AND jour_source=?)").bind(auth.session.id,target,lineId,today).first();
+    if(Number(daily?.n||0)>=2)return json({error:"daily_reports_limit",limit:2,date:target},400,origin);
+    const visited=await db.prepare("SELECT id FROM visites WHERE programme_ligne_id=? LIMIT 1").bind(lineId).first();
+    if(visited)return json({error:"visit_already_completed"},409,origin);
+    if(existing)await db.prepare("UPDATE visites_reportees SET jour_report=? WHERE id=?").bind(target,existing.id).run();
+    else await db.prepare("INSERT INTO visites_reportees (id,vm_id,programme_ligne_id,semaine_debut,jour_source,jour_report,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),auth.session.id,lineId,line.semaine_debut,today,target,new Date().toISOString()).run();
+    return json({ok:true},200,origin);
+  }
+  return json({error:"unknown_progress_type"},400,origin);
+}
+
 async function vmDailyClosure(request, env, origin, date) {
   const auth = await requireVm(request, env);
   if (auth.error) return json({ error: "unauthorized" }, auth.error.status, origin);
@@ -3914,6 +3973,7 @@ export default {
     if (url.pathname === "/api/vm/garde/finish" && request.method === "POST") return finishVmGarde(request, env, origin || "");
     if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
     if (url.pathname === "/api/vm/closure/config" && request.method === "GET") return vmClosureConfig(request, env, origin || "");
+    if (url.pathname === "/api/vm/closure/progress") return vmClosureProgress(request, env, origin || "");
     if (url.pathname === "/api/vm/closure/photos" && request.method === "POST") {
       const reference = request.headers.get("X-Request-ID") || crypto.randomUUID();
       try {
