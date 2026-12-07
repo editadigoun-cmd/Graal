@@ -1689,7 +1689,7 @@ async function vmDashboard(request, env, origin) {
   const weekStart = new Date(today + "T00:00:00Z");
   weekStart.setUTCDate(weekStart.getUTCDate() - 6);
   const weekFrom = weekStart.toISOString().slice(0, 10);
-  const [daily, coverage, frequency, punctuality, closure, monthlyDaily, thresholdRow] = await Promise.all([
+  const [daily, dailyVisits, coverage, frequency, punctuality, closure, monthlyDaily, thresholdRow] = await Promise.all([
     env.PROVISIT_DB.prepare(
       `SELECT date(ph.semaine_debut, CASE pl.jour
          WHEN 'LUNDI' THEN '+0 days' WHEN 'MARDI' THEN '+1 days'
@@ -1711,6 +1711,9 @@ async function vmDashboard(request, env, origin) {
            WHEN 'VENDREDI' THEN '+4 days' WHEN 'SAMEDI' THEN '+5 days'
            ELSE '+0 days' END) BETWEEN ? AND ?
        GROUP BY 1 ORDER BY 1`
+    ).bind(vmId, weekFrom, today).all(),
+    env.PROVISIT_DB.prepare(
+      "SELECT jour,COUNT(*) AS realisees FROM visites WHERE vm_id=? AND statut='REALISEE' AND jour>=? AND jour<=? GROUP BY jour"
     ).bind(vmId, weekFrom, today).all(),
     env.PROVISIT_DB.prepare(
       `WITH visits AS (
@@ -1777,8 +1780,17 @@ async function vmDashboard(request, env, origin) {
     ).bind(vmId, monthStart, monthStart).all(),
     env.PROVISIT_DB.prepare("SELECT value FROM parametres WHERE key = 'score_mensuel_minimal' LIMIT 1").first()
   ]);
-  const dailyRows = daily.results || [];
-  const todayRow = dailyRows.find(row => row.jour === today);
+  const realisedByDay = new Map((dailyVisits.results || []).map(row => [row.jour, Number(row.realisees || 0)]));
+  const plannedByDay = new Map((daily.results || []).map(row => [row.jour, row]));
+  // Unionner les jours planifiés et les jours avec des visites réellement saisies.
+  const dailyDates = new Set([...plannedByDay.keys(), ...realisedByDay.keys()]);
+  const dailyRows = [...dailyDates].sort().map(day => ({
+    ...(plannedByDay.get(day) || { jour: day, visites_prevues: 0 }),
+    visites_realisees: realisedByDay.get(day) || 0
+  }));
+  const todayRow = dailyRows.find(row => row.jour === today) || {
+    jour: today, visites_prevues: 0, visites_realisees: 0
+  };
   const pct = (a, b) => b ? (Number(a || 0) / Number(b)) : 1;
   const tauxCouverture = pct(frequency?.conformes, frequency?.total) * 100;
   const ponctualite = pct(punctuality?.a_temps, punctuality?.total) * 100;
@@ -2901,21 +2913,23 @@ async function managementDashboardProgress(request, env, origin) {
   const dayOffsets = { LUNDI:0, MARDI:1, MERCREDI:2, JEUDI:3, VENDREDI:4, SAMEDI:5 };
   const dayIndex = (new Date(today + "T00:00:00Z").getUTCDay() + 6) % 7;
   const weekday = Object.keys(dayOffsets).find(key => dayOffsets[key] === dayIndex) || "LUNDI";
-  const [profiles, teams, links, rows, threshold] = await Promise.all([
+  const [profiles, teams, links, rows, realisedRows, threshold] = await Promise.all([
     env.PROVISIT_DB.prepare("SELECT id,full_name,equipe_id FROM profiles WHERE role='vm' AND actif=1 ORDER BY full_name").all(),
     env.PROVISIT_DB.prepare("SELECT id,nom FROM equipes ORDER BY nom").all(),
     ["superviseur","superviseur_obs"].includes(session.role)
       ? env.PROVISIT_DB.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all()
       : Promise.resolve({ results: [] }),
     env.PROVISIT_DB.prepare(
-      `SELECT ph.vm_id, pl.id AS line_id, v.statut AS visite_statut
+      `SELECT ph.vm_id, pl.id AS line_id
        FROM programme_lignes pl
        JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id
-       LEFT JOIN visites v ON v.programme_ligne_id=pl.id AND v.vm_id=ph.vm_id
        LEFT JOIN programme_jours_validation pj ON pj.programme_id=ph.id AND pj.jour=pl.jour
        WHERE ph.semaine_debut=? AND pl.jour=?
          AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE')`
     ).bind(weekStart,weekday).all(),
+    env.PROVISIT_DB.prepare(
+      "SELECT vm_id,COUNT(*) AS realisees FROM visites WHERE jour=? AND statut='REALISEE' GROUP BY vm_id"
+    ).bind(today).all(),
     env.PROVISIT_DB.prepare("SELECT value FROM parametres WHERE key='seuil_conformite_journaliere_pourcentage' LIMIT 1").first()
   ]);
   const visibleTeams = new Set((links.results || []).map(row => row.equipe_id));
@@ -2927,13 +2941,16 @@ async function managementDashboardProgress(request, env, origin) {
   for (const row of rows.results || []) {
     const current = counts.get(row.vm_id) || { prevues:0, realisees:0 };
     current.prevues++;
-    if (row.visite_statut === "REALISEE") current.realisees++;
     counts.set(row.vm_id,current);
   }
+  // Les visites réalisées sont comptées depuis la table de vérité visites,
+  // indépendamment du rattachement à une ligne de planning.
+  const realisedByVm = new Map((realisedRows.results || []).map(row => [row.vm_id, Number(row.realisees || 0)]));
   let limit = threshold?.value ?? 80;
   try { limit = JSON.parse(limit); } catch {}
   const progress = visibleProfiles.map(profile => {
     const count = counts.get(profile.id) || { prevues:0, realisees:0 };
+    count.realisees = realisedByVm.get(profile.id) || 0;
     const fawaz = profile.id === "e86efe52-ed01-4d04-8eec-e539fd1e4b30";
     const rate = fawaz ? Math.min(count.realisees,12)/12 : (count.prevues ? count.realisees/count.prevues : null);
     return {
