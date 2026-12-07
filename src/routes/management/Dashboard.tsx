@@ -18,6 +18,7 @@ interface VmProgress {
   equipe_id: string | null
   prevues: number
   realisees: number
+  realisees_hors_programme: number
   conforme: boolean | null
 }
 
@@ -184,6 +185,7 @@ export default function ManagementDashboard() {
 
   const totalPrevues = progressFiltre.reduce((s, p) => s + p.prevues, 0)
   const totalRealisees = progressFiltre.reduce((s, p) => s + p.realisees, 0)
+  const totalHorsProgramme = progressFiltre.reduce((s, p) => s + (p.realisees_hors_programme || 0), 0)
   const enRetard = progressFiltre.filter((p) => p.realisees === 0).length
 
   const parEquipe = Object.entries(
@@ -216,10 +218,11 @@ export default function ManagementDashboard() {
         )}
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         <StatCard label="VM actifs" value={progressFiltre.length} tone="royal" icon={<IconUsers className="h-4 w-4" />} />
         <StatCard label="Visites prévues" value={totalPrevues} tone="ink" icon={<IconStethoscope className="h-4 w-4" />} />
-        <StatCard label="Visites réalisées" value={totalRealisees} tone="emerald" icon={<IconCheckCircle className="h-4 w-4" />} />
+        <StatCard label="Visites réalisées (planning)" value={totalRealisees} tone="emerald" icon={<IconCheckCircle className="h-4 w-4" />} />
+        <StatCard label="Hors programme" value={totalHorsProgramme} tone="ink" icon={<IconStethoscope className="h-4 w-4" />} />
         <StatCard label="Taux de réalisation équipe" value={totalPrevues > 0 ? Math.round((totalRealisees / totalPrevues) * 100) : 0} suffix="%" tone="emerald" icon={<IconCheckCircle className="h-4 w-4" />} />
         <StatCard label="VM en retard" value={enRetard} tone="flame" icon={<IconAlert className="h-4 w-4" />} />
       </div>
