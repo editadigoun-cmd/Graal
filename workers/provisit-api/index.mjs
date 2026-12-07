@@ -3849,7 +3849,10 @@ async function managementFieldFile(request,env,origin){
 }
 
 export default {
-  async scheduled(event, env, ctx) {\n    if (event.cron === "0 4 * * *") ctx.waitUntil(notifyUpcomingBirthdays(env));\n    ctx.waitUntil(forceDailyClosures(env));\n  },
+  async scheduled(event, env, ctx) {
+    if (event.cron === "0 4 * * *") ctx.waitUntil(notifyUpcomingBirthdays(env));
+    ctx.waitUntil(forceDailyClosures(env));
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     const origin = allowedOrigin(request, env);
@@ -4695,7 +4698,7 @@ async function forceDailyClosures(env) {
   ).all();
   const values = new Map((config.results || []).map(row => [row.key, String(row.value || "").slice(0, 5)]));
   const deadline = values.get("heure_cloture_forcee") || values.get("heure_cloture_journee") || "19:00";
-  if (!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(deadline) || time < deadline) {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(deadline) || time < deadline) {
     return { skipped: "before_deadline", date, time, deadline };
   }
 
