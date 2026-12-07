@@ -1713,7 +1713,7 @@ async function vmDashboard(request, env, origin) {
        GROUP BY 1 ORDER BY 1`
     ).bind(vmId, weekFrom, today).all(),
     env.PROVISIT_DB.prepare(
-      "SELECT jour,COUNT(*) AS realisees FROM visites WHERE vm_id=? AND statut='REALISEE' AND jour>=? AND jour<=? GROUP BY jour"
+      "SELECT jour,SUM(CASE WHEN programme_ligne_id IS NOT NULL THEN 1 ELSE 0 END) AS realisees, SUM(CASE WHEN programme_ligne_id IS NULL THEN 1 ELSE 0 END) AS hors_programme FROM visites WHERE vm_id=? AND statut='REALISEE' AND jour>=? AND jour<=? GROUP BY jour"
     ).bind(vmId, weekFrom, today).all(),
     env.PROVISIT_DB.prepare(
       `WITH visits AS (
@@ -1781,6 +1781,7 @@ async function vmDashboard(request, env, origin) {
     env.PROVISIT_DB.prepare("SELECT value FROM parametres WHERE key = 'score_mensuel_minimal' LIMIT 1").first()
   ]);
   const realisedByDay = new Map((dailyVisits.results || []).map(row => [row.jour, Number(row.realisees || 0)]));
+  const extraByDay = new Map((dailyVisits.results || []).map(row => [row.jour, Number(row.hors_programme || 0)]));
   const plannedByDay = new Map((daily.results || []).map(row => [row.jour, row]));
   // Unionner les jours planifiés et les jours avec des visites réellement saisies.
   const dailyDates = new Set([...plannedByDay.keys(), ...realisedByDay.keys()]);
@@ -1822,6 +1823,7 @@ async function vmDashboard(request, env, origin) {
   return json({
     visitesPrevues: Number(todayRow?.visites_prevues || 0),
     visitesRealisees: Number(todayRow?.visites_realisees || 0),
+    visitesHorsProgramme: extraByDay.get(today) || 0,
     tauxRealisation: todayRow ? Math.round(pct(todayRow.visites_realisees, todayRow.visites_prevues) * 100) : 0,
     scoreCouverture,
     scoreMensuel: Math.round(scoreMensuel * 100) / 100,
@@ -2928,7 +2930,7 @@ async function managementDashboardProgress(request, env, origin) {
          AND (ph.statut IN ('VALIDE','VERROUILLE') OR pj.statut='VALIDE')`
     ).bind(weekStart,weekday).all(),
     env.PROVISIT_DB.prepare(
-      "SELECT vm_id,COUNT(*) AS realisees FROM visites WHERE jour=? AND statut='REALISEE' GROUP BY vm_id"
+      "SELECT vm_id,SUM(CASE WHEN programme_ligne_id IS NOT NULL THEN 1 ELSE 0 END) AS realisees, SUM(CASE WHEN programme_ligne_id IS NULL THEN 1 ELSE 0 END) AS hors_programme FROM visites WHERE jour=? AND statut='REALISEE' GROUP BY vm_id"
     ).bind(today).all(),
     env.PROVISIT_DB.prepare("SELECT value FROM parametres WHERE key='seuil_conformite_journaliere_pourcentage' LIMIT 1").first()
   ]);
@@ -2945,19 +2947,21 @@ async function managementDashboardProgress(request, env, origin) {
   }
   // Les visites réalisées sont comptées depuis la table de vérité visites,
   // indépendamment du rattachement à une ligne de planning.
-  const realisedByVm = new Map((realisedRows.results || []).map(row => [row.vm_id, Number(row.realisees || 0)]));
+  const realisedByVm = new Map((realisedRows.results || []).map(row => [row.vm_id, { programme: Number(row.realisees || 0), horsProgramme: Number(row.hors_programme || 0) }]));
   let limit = threshold?.value ?? 80;
   try { limit = JSON.parse(limit); } catch {}
   const progress = visibleProfiles.map(profile => {
     const count = counts.get(profile.id) || { prevues:0, realisees:0 };
-    count.realisees = realisedByVm.get(profile.id) || 0;
+    const realised = realisedByVm.get(profile.id) || { programme: 0, horsProgramme: 0 };
+    count.realisees = realised.programme;
+    count.hors_programme = realised.horsProgramme;
     const fawaz = profile.id === "e86efe52-ed01-4d04-8eec-e539fd1e4b30";
     const rate = fawaz ? Math.min(count.realisees,12)/12 : (count.prevues ? count.realisees/count.prevues : null);
     return {
       vm_id: profile.id, full_name: profile.full_name,
       equipe: profile.equipe_id ? teamNames.get(profile.equipe_id) || null : null,
       equipe_id: profile.equipe_id,
-      prevues: count.prevues, realisees: count.realisees,
+      prevues: count.prevues, realisees: count.realisees, realisees_hors_programme: count.hors_programme,
       conforme: count.prevues ? rate >= Number(limit)/100 : null
     };
   });
