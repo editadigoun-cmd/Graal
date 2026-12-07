@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Card } from '@/components/ui/Card'
 import { Badge, PotentielBadge } from '@/components/ui/Badge'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -48,7 +48,6 @@ const STATUT_LABEL: Record<string, string> = {
 export default function SuiviTerrain() {
   const { profile, session } = useAuth()
   const [vms, setVms] = useState<{ id: string; full_name: string; equipe_id: string | null }[]>([])
-  const [supervisedIds, setSupervisedIds] = useState<string[]>([])
   const [vmId, setVmId] = useState('')
   const [date, setDate] = useState(todayBenin().format('YYYY-MM-DD'))
   const [lignes, setLignes] = useState<Ligne[]>([])
@@ -66,22 +65,19 @@ export default function SuiviTerrain() {
   const [photosCloture, setPhotosCloture] = useState<string[]>([])
   const [activeTab, setActiveTab] = useState<'semaine' | 'LUNDI' | 'MARDI' | 'MERCREDI' | 'JEUDI' | 'VENDREDI' | 'visites'>('semaine')
 
-  const isAdmin = profile?.role === 'admin'
-
   useEffect(() => {
     if(!session?.access_token)return
     let active=true
-    provisitApi<{vms:{id:string;full_name:string;equipe_id:string|null}[];supervisedIds:string[]}>('/api/management/field-tracking?date='+date,{token:session!.access_token})
-      .then(data=>{if(!active)return;setVms(data.vms??[]);setSupervisedIds(data.supervisedIds??[])})
+    provisitApi<{vms:{id:string;full_name:string;equipe_id:string|null}[]}>('/api/management/field-tracking?date='+date,{token:session!.access_token})
+      .then(data=>{if(!active)return;setVms(data.vms??[])})
       .catch(error=>{if(active)console.error(error)})
       .finally(()=>{if(active)setLoading(false)})
     return()=>{active=false}
   },[profile?.id,profile?.role,session?.access_token])
 
-  const vmsVisibles = useMemo(
-    () => isAdmin ? vms : vms.filter((v) => v.equipe_id && supervisedIds.includes(v.equipe_id)),
-    [vms, isAdmin, supervisedIds]
-  )
+  // L'API Cloudflare applique déjà le périmètre côté serveur. Ne pas refaire
+  // ce filtrage avec le profil local, qui peut être momentanément obsolète.
+  const vmsVisibles = vms
 
   useEffect(() => {
     if (!vmId && vmsVisibles.length > 0) setVmId(vmsVisibles[0].id)
