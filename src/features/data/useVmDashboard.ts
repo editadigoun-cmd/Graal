@@ -5,6 +5,7 @@ import { useAuth } from '@/features/auth/AuthProvider'
 export interface VmDashboardData {
   visitesPrevues: number
   visitesRealisees: number
+  visitesHorsProgramme: number
   tauxRealisation: number
   scoreCouverture: number
   scoreMensuel: number
@@ -15,7 +16,7 @@ export interface VmDashboardData {
 }
 
 const EMPTY_DATA: Omit<VmDashboardData, 'loading'> = {
-  visitesPrevues: 0, visitesRealisees: 0, tauxRealisation: 0,
+  visitesPrevues: 0, visitesRealisees: 0, visitesHorsProgramme: 0,
   scoreCouverture: 0, scoreMensuel: 0, scoreDetail: null, tendance: [], seuilMinimal: 90
 }
 
