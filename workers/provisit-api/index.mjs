@@ -3894,8 +3894,34 @@ export default {
     if (url.pathname === "/api/vm/garde/finish" && request.method === "POST") return finishVmGarde(request, env, origin || "");
     if (url.pathname === "/api/vm/closure" && request.method === "GET") return vmDailyClosure(request, env, origin || "", url.searchParams.get("date"));
     if (url.pathname === "/api/vm/closure/config" && request.method === "GET") return vmClosureConfig(request, env, origin || "");
-    if (url.pathname === "/api/vm/closure/photos" && request.method === "POST") return uploadClosurePhoto(request, env, origin || "");
-    if (url.pathname === "/api/vm/closure/sync" && request.method === "POST") return syncVmClosure(request, env, origin || "");
+    if (url.pathname === "/api/vm/closure/photos" && request.method === "POST") {
+      const reference = request.headers.get("X-Request-ID") || crypto.randomUUID();
+      try {
+        return await uploadClosurePhoto(request, env, origin || "");
+      } catch (error) {
+        console.error("VM_CLOSURE_PHOTO_UNHANDLED", JSON.stringify({
+          reference, message: String(error), name: error?.name || "Error"
+        }));
+        return json({
+          error: "closure_photo_upload_failed",
+          message: `Le téléversement de la photo de clôture a échoué. Référence : ${reference}`
+        }, 500, origin || "");
+      }
+    }
+    if (url.pathname === "/api/vm/closure/sync" && request.method === "POST") {
+      const reference = request.headers.get("X-Request-ID") || crypto.randomUUID();
+      try {
+        return await syncVmClosure(request, env, origin || "");
+      } catch (error) {
+        console.error("VM_CLOSURE_SYNC_UNHANDLED", JSON.stringify({
+          reference, message: String(error), name: error?.name || "Error"
+        }));
+        return json({
+          error: "closure_sync_failed",
+          message: `La synchronisation de la clôture a échoué. Référence : ${reference}`
+        }, 500, origin || "");
+      }
+    }
     const vmLineDeleteMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
     if (vmLineDeleteMatch && request.method === "DELETE") return deleteVmPlanningLine(request, env, origin || "", decodeURIComponent(vmLineDeleteMatch[1]));
     const vmLineMatch = url.pathname.match(/^\/api\/vm\/line\/([^/]+)$/);
