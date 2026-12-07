@@ -1144,6 +1144,11 @@ async function syncVmClosure(request, env, origin) {
   const existingClosure = await env.PROVISIT_DB.prepare(
     "SELECT statut FROM clotures_journalieres WHERE vm_id = ? AND jour = ? LIMIT 1"
   ).bind(auth.session.id, jour).first();
+  // Idempotence: if the first response was lost after D1 committed, a retry
+  // must confirm the existing closure instead of reporting a false failure.
+  if (existingClosure && existingClosure.statut === "CLOTUREE") {
+    return json({ ok: true, statut: "CLOTUREE", already_closed: true }, 200, origin);
+  }
   if (existingClosure && existingClosure.statut !== "EN_ATTENTE") {
     return json({ error: "day_already_closed" }, 409, origin);
   }
