@@ -2271,7 +2271,7 @@ async function managementVad(request, env, origin) {
   const url = new URL(request.url);
   const body = request.method === "POST" ? await requestJson(request) : null;
   const month = request.method === "GET" ? url.searchParams.get("month") : body?.mois;
-  if (typeof month !== "string" || !/^\\d{4}-\\d{2}-\\d{2}$/.test(month)) return json({ error: "invalid_month" }, 400, origin);
+  if (typeof month !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(month)) return json({ error: "invalid_month" }, 400, origin);
   const start = month.slice(0, 7) + "-01";
   const endDate = new Date(Date.UTC(Number(start.slice(0,4)), Number(start.slice(5,7)), 1));
   const end = endDate.toISOString().slice(0,10);
@@ -2356,7 +2356,7 @@ async function managementMonthlyDeadlines(request,env,origin){
   if(body?.action==="grant"){
     const supervisorId=typeof body.superviseur_id==="string"?body.superviseur_id:"";
     const type=body.type_plan,month=typeof body.mois==="string"?body.mois:"",until=typeof body.nouvelle_limite==="string"?new Date(body.nouvelle_limite):null,reason=typeof body.motif==="string"?body.motif.trim().slice(0,2000):"";
-    if(!supervisorId||!["VAD","ACTIVITE"].includes(type)||!/^\\d{4}-\\d{2}-01$/.test(month)||!until||!Number.isFinite(until.getTime())||until.getTime()<=Date.now()||!reason)return json({error:"invalid_deadline",message:"Complétez les informations et choisissez une échéance future."},400,origin);
+    if(!supervisorId||!["VAD","ACTIVITE"].includes(type)||!/^\d{4}-\d{2}-01$/.test(month)||!until||!Number.isFinite(until.getTime())||until.getTime()<=Date.now()||!reason)return json({error:"invalid_deadline",message:"Complétez les informations et choisissez une échéance future."},400,origin);
     const supervisor=await db.prepare("SELECT id FROM profiles WHERE id=? AND role='superviseur' AND actif=1").bind(supervisorId).first();
     if(!supervisor)return json({error:"supervisor_not_found"},404,origin);
     const existing=await db.prepare("SELECT id FROM delais_supplementaires_mensuels WHERE type_plan=? AND superviseur_id=? AND mois=? ORDER BY created_at DESC LIMIT 1").bind(type,supervisorId,month).first();
@@ -2384,7 +2384,7 @@ async function managementActivityPlans(request, env, origin) {
   const url=new URL(request.url);
   if(request.method==="GET"){
     const month=url.searchParams.get("month");
-    if(month&&!/^\\d{4}-\\d{2}-01$/.test(month))return json({error:"invalid_month"},400,origin);
+    if(month&&!/^\d{4}-\d{2}-01$/.test(month))return json({error:"invalid_month"},400,origin);
     if(!isAdmin&&!teamIds.length)return json({equipes:[],supervisedIds:[],plans:[],deadline:null},200,origin);
     const marks=teamIds.map(()=>"?").join(",");
     const [equipes,plans,deadline]=await Promise.all([
@@ -2403,7 +2403,7 @@ async function managementActivityPlans(request, env, origin) {
     const content=body.contenu&&typeof body.contenu==="object"?body.contenu:{};
     const textValue=typeof content.texte==="string"?content.texte.trim().slice(0,20000):"";
     const files=Array.isArray(content.fichiers)?content.fichiers.filter(f=>f&&typeof f.path==="string"&&typeof f.name==="string").slice(0,5):[];
-    if(!teamId||!teamIds.includes(teamId)||!/^\\d{4}-\\d{2}-01$/.test(month)||!textValue||files.length>5)return json({error:"invalid_plan",message:"Vérifiez l’équipe, le mois et le contenu du plan."},400,origin);
+    if(!teamId||!teamIds.includes(teamId)||!/^\d{4}-\d{2}-01$/.test(month)||!textValue||files.length>5)return json({error:"invalid_plan",message:"Vérifiez l’équipe, le mois et le contenu du plan."},400,origin);
     const ext=await db.prepare("SELECT nouvelle_limite FROM delais_supplementaires_mensuels WHERE type_plan='ACTIVITE' AND superviseur_id=? AND mois=? LIMIT 1").bind(session.id,month).first();
     const deadline=ext?.nouvelle_limite?new Date(ext.nouvelle_limite):new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7))-2,25,22,59,59));
     if(Date.now()>deadline.getTime())return json({error:"deadline_passed",message:"Le délai de soumission est dépassé."},403,origin);
@@ -2437,7 +2437,7 @@ async function uploadActivityPlanFile(request,env,origin){
   if(!env.PROVISIT_FILES)return json({error:"file_storage_unavailable"},503,origin);
   const form=await request.formData(),file=form.get("file"),teamId=String(form.get("equipe_id")||""),month=String(form.get("mois")||"");
   const assigned=await env.PROVISIT_DB.prepare("SELECT 1 AS ok FROM superviseur_equipes WHERE superviseur_id=? AND equipe_id=?").bind(session.id,teamId).first();
-  if(!assigned||!/^\\d{4}-\\d{2}-01$/.test(month)||!file||typeof file.arrayBuffer!=="function"||file.size<1||file.size>20*1024*1024)return json({error:"invalid_activity_attachment"},400,origin);
+  if(!assigned||!/^\d{4}-\d{2}-01$/.test(month)||!file||typeof file.arrayBuffer!=="function"||file.size<1||file.size>20*1024*1024)return json({error:"invalid_activity_attachment"},400,origin);
   const allowed=new Set(["application/pdf","application/msword","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.ms-excel","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.ms-powerpoint","application/vnd.openxmlformats-officedocument.presentationml.presentation","image/jpeg","image/png","image/webp"]);
   if(!allowed.has(file.type))return json({error:"invalid_activity_attachment_type"},400,origin);
   const ext=(String(file.name||"fichier").split(".").pop()||"bin").toLowerCase().replace(/[^a-z0-9]/g,"").slice(0,8);
@@ -4357,7 +4357,7 @@ async function managementSalesWeekly(request,env,origin){
  if(!["admin","superviseur","superviseur_obs"].includes(session.role))return json({error:"role_not_allowed"},403,origin);
  const url=new URL(request.url),lab=url.searchParams.get("lab")||"",month=url.searchParams.get("month")||"";
  const fromMonth=url.searchParams.get("from")||month,toMonth=url.searchParams.get("to")||month;
- if((fromMonth&&!/^\\d{4}-\\d{2}$/.test(fromMonth))||(toMonth&&!/^\\d{4}-\\d{2}$/.test(toMonth))||(fromMonth&&toMonth&&fromMonth>toMonth))return json({error:"invalid_month_range"},400,origin);
+ if((fromMonth&&!/^\d{4}-\d{2}$/.test(fromMonth))||(toMonth&&!/^\d{4}-\d{2}$/.test(toMonth))||(fromMonth&&toMonth&&fromMonth>toMonth))return json({error:"invalid_month_range"},400,origin);
  const db=env.PROVISIT_DB;
  const [labs,grossistes]=await Promise.all([
   db.prepare("SELECT id,nom FROM laboratoires ORDER BY nom").all(),
