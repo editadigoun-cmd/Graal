@@ -265,7 +265,7 @@ export default function Cloture() {
                     <label className="mb-1 block text-xs font-semibold text-royal-800">Reporter cette visite vers un autre jour</label>
                     <select
                       value={reportSelection[l.programme_ligne_id!] ?? ''}
-                      onChange={(e) => {
+                      onChange={async (e) => {
                         const target = e.target.value
                         if (target) {
                           const total = Object.values(reportSelection).filter(Boolean).length
