@@ -1377,7 +1377,7 @@ async function vmClosureProgress(request, env, origin) {
           WHEN 'LUNDI' THEN '+0 days' WHEN 'MONDAY' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'TUESDAY' THEN '+1 days'
           WHEN 'MERCREDI' THEN '+2 days' WHEN 'WEDNESDAY' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
           WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days' ELSE '+99 days' END)=? OR EXISTS (SELECT 1 FROM visites_reportees vr WHERE vr.vm_id=ph.vm_id AND vr.programme_ligne_id=pl.id AND vr.jour_report=?))`).bind(auth.session.id,today,today).all(),
-      db.prepare("SELECT programme_ligne_id, jour_report FROM visites_reportees WHERE vm_id=? AND (jour_source=? OR jour_report=?)").bind(auth.session.id,today,today).all()
+      db.prepare("SELECT programme_ligne_id, jour_report FROM visites_reportees WHERE vm_id=? AND jour_source=?").bind(auth.session.id,today).all()
     ]);
     return json({motifs:motifs.results||[],reports:reports.results||[]},200,origin);
   }
