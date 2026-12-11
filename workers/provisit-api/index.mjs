@@ -1373,25 +1373,29 @@ async function vmClosureProgress(request, env, origin) {
     const [motifs, reports] = await Promise.all([
       db.prepare(`SELECT m.programme_ligne_id, m.motif_id, m.commentaire FROM visite_manquante_motifs m
         JOIN programme_lignes pl ON pl.id=m.programme_ligne_id JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id
-        WHERE ph.vm_id=? AND date(ph.semaine_debut, CASE upper(pl.jour)
+        WHERE ph.vm_id=? AND (date(ph.semaine_debut, CASE upper(pl.jour)
           WHEN 'LUNDI' THEN '+0 days' WHEN 'MONDAY' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'TUESDAY' THEN '+1 days'
           WHEN 'MERCREDI' THEN '+2 days' WHEN 'WEDNESDAY' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
-          WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days' ELSE '+99 days' END)=?`).bind(auth.session.id,today).all(),
-      db.prepare("SELECT programme_ligne_id, jour_report FROM visites_reportees WHERE vm_id=? AND jour_source=?").bind(auth.session.id,today).all()
+          WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days' ELSE '+99 days' END)=? OR EXISTS (SELECT 1 FROM visites_reportees vr WHERE vr.vm_id=ph.vm_id AND vr.programme_ligne_id=pl.id AND vr.jour_report=?))`).bind(auth.session.id,today,today).all(),
+      db.prepare("SELECT programme_ligne_id, jour_report FROM visites_reportees WHERE vm_id=? AND (jour_source=? OR jour_report=?)").bind(auth.session.id,today,today).all()
     ]);
     return json({motifs:motifs.results||[],reports:reports.results||[]},200,origin);
   }
   if (request.method !== "POST" && request.method !== "DELETE") return json({error:"method_not_allowed"},405,origin);
   const body=await requestJson(request), lineId=typeof body?.programme_ligne_id==="string"?body.programme_ligne_id:"";
   if(!lineId)return json({error:"invalid_programme_line"},400,origin);
-  const line=await db.prepare(`SELECT pl.id,ph.semaine_debut FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id
-    WHERE pl.id=? AND ph.vm_id=? AND date(ph.semaine_debut,CASE upper(pl.jour)
-      WHEN 'LUNDI' THEN '+0 days' WHEN 'MONDAY' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'TUESDAY' THEN '+1 days'
-      WHEN 'MERCREDI' THEN '+2 days' WHEN 'WEDNESDAY' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
-      WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days' ELSE '+99 days' END)=? LIMIT 1`).bind(lineId,auth.session.id,today).first();
+  const line=await db.prepare("SELECT pl.id,ph.semaine_debut,pl.jour FROM programme_lignes pl JOIN programmes_hebdomadaires ph ON ph.id=pl.programme_id WHERE pl.id=? AND ph.vm_id=? LIMIT 1").bind(lineId,auth.session.id).first();
   if(!line)return json({error:"programme_line_not_found"},404,origin);
+  const offsets={LUNDI:0,MONDAY:0,MARDI:1,TUESDAY:1,MERCREDI:2,WEDNESDAY:2,JEUDI:3,THURSDAY:3,VENDREDI:4,FRIDAY:4};
+  const sourceDate=new Date(line.semaine_debut+"T12:00:00Z");
+  const sourceOffset=offsets[String(line.jour||"").trim().toUpperCase()];
+  if(sourceOffset===undefined)return json({error:"programme_line_not_found"},404,origin);
+  sourceDate.setUTCDate(sourceDate.getUTCDate()+sourceOffset);
+  const sourceDay=sourceDate.toISOString().slice(0,10);
+  const reportDue=await db.prepare("SELECT id FROM visites_reportees WHERE vm_id=? AND programme_ligne_id=? AND jour_report=? LIMIT 1").bind(auth.session.id,lineId,today).first();
+  if(sourceDay!==today&&!reportDue)return json({error:"programme_line_not_found"},404,origin);
   if(request.method==="DELETE"||body?.type==="clear_report"){
-    await db.prepare("DELETE FROM visites_reportees WHERE vm_id=? AND programme_ligne_id=? AND jour_source=?").bind(auth.session.id,lineId,today).run();
+    await db.prepare("DELETE FROM visites_reportees WHERE vm_id=? AND programme_ligne_id=? AND (jour_source=? OR jour_report=?)").bind(auth.session.id,lineId,today,today).run();
     return json({ok:true},200,origin);
   }
   if(body?.type==="motif"){
@@ -1408,7 +1412,7 @@ async function vmClosureProgress(request, env, origin) {
   if(body?.type==="report"){
     const target=body.jour_report, end=new Date(line.semaine_debut+"T12:00:00Z");end.setUTCDate(end.getUTCDate()+4);
     if(!validIsoDate(target)||target<=today||target<line.semaine_debut||target>end.toISOString().slice(0,10)||[0,6].includes(new Date(target+"T12:00:00Z").getUTCDay()))return json({error:"invalid_report_date"},400,origin);
-    const existing=await db.prepare("SELECT id,jour_report FROM visites_reportees WHERE vm_id=? AND programme_ligne_id=? AND jour_source=? LIMIT 1").bind(auth.session.id,lineId,today).first();
+    const existing=await db.prepare("SELECT id,jour_report FROM visites_reportees WHERE vm_id=? AND programme_ligne_id=? ORDER BY created_at DESC LIMIT 1").bind(auth.session.id,lineId).first();
     if(existing?.jour_report===target)return json({ok:true},200,origin);
     const weekly=await db.prepare("SELECT COUNT(*) AS n FROM visites_reportees WHERE vm_id=? AND semaine_debut=? AND NOT (programme_ligne_id=? AND jour_source=?)").bind(auth.session.id,line.semaine_debut,lineId,today).first();
     if(Number(weekly?.n||0)>=7)return json({error:"weekly_reports_limit",limit:7},400,origin);
