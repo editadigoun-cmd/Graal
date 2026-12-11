@@ -1158,15 +1158,20 @@ async function syncVmClosure(request, env, origin) {
      FROM programme_lignes pl
      JOIN programmes_hebdomadaires ph ON ph.id = pl.programme_id
      LEFT JOIN programme_jours_validation jv ON jv.programme_id = ph.id AND jv.jour = pl.jour
-     WHERE ph.vm_id = ? AND date(ph.semaine_debut, CASE upper(pl.jour)
-       WHEN 'LUNDI' THEN '+0 days' WHEN 'MONDAY' THEN '+0 days'
-       WHEN 'MARDI' THEN '+1 days' WHEN 'TUESDAY' THEN '+1 days'
-       WHEN 'MERCREDI' THEN '+2 days' WHEN 'WEDNESDAY' THEN '+2 days'
-       WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
-       WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days'
-       ELSE '+99 days' END) = ?
-`
-  ).bind(auth.session.id, jour).all();
+     WHERE ph.vm_id = ? AND (
+       date(ph.semaine_debut, CASE upper(pl.jour)
+         WHEN 'LUNDI' THEN '+0 days' WHEN 'MONDAY' THEN '+0 days'
+         WHEN 'MARDI' THEN '+1 days' WHEN 'TUESDAY' THEN '+1 days'
+         WHEN 'MERCREDI' THEN '+2 days' WHEN 'WEDNESDAY' THEN '+2 days'
+         WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
+         WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days'
+         ELSE '+99 days' END) = ?
+       OR EXISTS (
+         SELECT 1 FROM visites_reportees vr
+         WHERE vr.vm_id = ph.vm_id AND vr.programme_ligne_id = pl.id AND vr.jour_report = ?
+       )
+     )`
+  ).bind(auth.session.id, jour, jour).all();
   const lineMap = new Map((validatedLines.results || []).map(row => [row.id, row]));
 
   const motifIds = [...new Set(motifs.map(m => m?.motifId).filter(x => typeof x === "string"))];
@@ -1259,18 +1264,23 @@ async function syncVmClosure(request, env, origin) {
     `SELECT pl.id FROM programme_lignes pl
      JOIN programmes_hebdomadaires ph ON ph.id = pl.programme_id
      LEFT JOIN programme_jours_validation jv ON jv.programme_id = ph.id AND jv.jour = pl.jour
-     WHERE ph.vm_id = ? AND date(ph.semaine_debut, CASE upper(pl.jour)
-       WHEN 'LUNDI' THEN '+0 days' WHEN 'MONDAY' THEN '+0 days'
-       WHEN 'MARDI' THEN '+1 days' WHEN 'TUESDAY' THEN '+1 days'
-       WHEN 'MERCREDI' THEN '+2 days' WHEN 'WEDNESDAY' THEN '+2 days'
-       WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
-       WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days'
-       ELSE '+99 days' END) = ?
-
+     WHERE ph.vm_id = ? AND (
+       date(ph.semaine_debut, CASE upper(pl.jour)
+         WHEN 'LUNDI' THEN '+0 days' WHEN 'MONDAY' THEN '+0 days' WHEN 'MARDI' THEN '+1 days' WHEN 'TUESDAY' THEN '+1 days'
+         WHEN 'MERCREDI' THEN '+2 days' WHEN 'WEDNESDAY' THEN '+2 days' WHEN 'JEUDI' THEN '+3 days' WHEN 'THURSDAY' THEN '+3 days'
+         WHEN 'VENDREDI' THEN '+4 days' WHEN 'FRIDAY' THEN '+4 days' ELSE '+99 days' END) = ?
+       OR EXISTS (
+         SELECT 1 FROM visites_reportees vr
+         WHERE vr.vm_id = ph.vm_id AND vr.programme_ligne_id = pl.id AND vr.jour_report = ?
+       )
+     )
        AND NOT EXISTS (SELECT 1 FROM visites v WHERE v.programme_ligne_id = pl.id)
        AND NOT EXISTS (SELECT 1 FROM visite_manquante_motifs m WHERE m.programme_ligne_id = pl.id)
-       AND NOT EXISTS (SELECT 1 FROM visites_reportees vr WHERE vr.programme_ligne_id = pl.id)`
-  ).bind(auth.session.id, jour).all();
+       AND NOT EXISTS (
+         SELECT 1 FROM visites_reportees vr
+         WHERE vr.vm_id = ph.vm_id AND vr.programme_ligne_id = pl.id AND vr.jour_report != ?
+       )`
+  ).bind(auth.session.id, jour, jour, jour).all();
   const missingIds = (missing.results || []).map(x => x.id).filter(id => !existingMotifIds.has(id) && !reportedIds.has(id));
   if (missingIds.length) return json({ error: "missing_visit_reason_required", count: missingIds.length }, 400, origin);
 
