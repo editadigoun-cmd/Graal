@@ -1,7 +1,7 @@
 import test from "node:test";
 // Regression coverage for PROMO numeric parsing and supplier listings.
 import assert from "node:assert/strict";
-import worker, { parseUbipharmRows, parseUbipharmStockRows, buildUbipharmSnapshotRows, normalizePromoHeader, parsePromoNumber, parsePromoProductRows, getPromoLoginFailure } from "./index.mjs";
+import worker, { parseUbipharmRows, parseUbipharmStockRows, buildUbipharmSnapshotRows, normalizePromoHeader, parsePromoNumber, parsePromoProductRows, parsePromoSupplierRows, getPromoLoginFailure } from "./index.mjs";
 const env = { SYNC_TOKEN: "test-token" };
 const req = (path, method="GET", token=null) => new Request("https://sync.example"+path, { method, headers: token ? {authorization:"Bearer "+token} : {} });
 test("health endpoint reports UBIPHARM read-only extraction mode", async () => { const res=await worker.fetch(req("/health"),env); const data=await res.json(); assert.equal(res.status,200); assert.equal(data.mode,"read-only-portal-extraction"); assert.equal(data.provider,"ubipharm"); });
@@ -60,6 +60,27 @@ test("PROMO numeric parser preserves zeroes and whitespace thousands",()=>{
 test("PROMO header normalization handles accents",()=>{
  assert.equal(normalizePromoHeader("Quantité commandée"),"quantite commandee");
  assert.equal(normalizePromoHeader("Vente du mois en cours"),"vente du mois en cours");
+});
+test("PROMO supplier listing parser reads all supplier rows from inline terminal format",()=>{
+ const text=[
+  "Choix N° de ligne : ENTREE",
+  "1 STOCKPHARMA P — 996 — 000 — N",
+  "2 STOCKPHARMA P — 996 — 059 — N",
+  "3 OZONE/HEALTH AFRICA LTD SARL — 4753 — 000 — N",
+  "4 PIEX — 6743 — 059 — N",
+  "5 TEDIS — 8948 — 000 — N",
+  "6 TEDIS — 8948 — 059 — N"
+ ].join("\n");
+ const rows=parsePromoSupplierRows(text);
+ assert.equal(rows.length,6);
+ assert.deepEqual(rows.map(r=>[r.line,r.name,r.code,r.suffix]),[
+  [1,"STOCKPHARMA","996","000"],
+  [2,"STOCKPHARMA","996","059"],
+  [3,"OZONE/HEALTH AFRICA LTD SARL","4753","000"],
+  [4,"PIEX","6743","059"],
+  [5,"TEDIS","8948","000"],
+  [6,"TEDIS","8948","059"]
+ ]);
 });
 test("PROMO listing parser keeps zero-valued numeric columns and GTIN",()=>{
  const text=[
