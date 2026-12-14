@@ -90,47 +90,58 @@ function attachPromoNetworkCapture(page){
  });
  return async()=>{await Promise.allSettled(pending);return captured.slice(0,30)};
 }
-async function promoLogin(page,env,readNetworkResponses){
+async function promoLogin(page,env){
  const inspect=()=>timed(diagnostics(page),LIMIT.diagnostics,"promo_login_diagnostics");
- if(!env.PROMO_USERNAME||!env.PROMO_PASSWORD)
+ const visiblePasswords=page.locator('input[type="password"]:visible');
+ const submit=async(stage)=>{
+  const buttons=page.locator('input[type="button"]:visible,button:visible,input[type="submit"]:visible');
+  const count=await timed(buttons.count(),8000,stage+"_buttons");
+  for(let i=0;i<count;i++){
+   const button=buttons.nth(i);
+   const meta=await button.evaluate(e=>({value:e.value||"",text:(e.innerText||e.textContent||"").trim(),onclick:e.getAttribute("onclick")||""}));
+   const label=(meta.value+" "+meta.text).toLowerCase();
+   if(meta.onclick.toLowerCase().includes("valid(")||["entrée","entree","enter","ok"].some(x=>label.includes(x))){
+    await timed(button.click({timeout:10000}),12000,stage+"_click");
+    return true;
+   }
+  }
+  return false;
+ };
+ if(!env.PROMO_USERNAME||!env.PROMO_PASSWORD||!env.PROMO_SECOND_PASSWORD)
   return{ok:false,reason:"promo_credentials_incomplete",diagnostics:await inspect()};
  const user=page.locator('input[name="name1"]:visible').first();
- const password=page.locator('input[name="name2"]:visible').first();
- if(!(await timed(user.count(),8000,"promo_user_field"))||!(await timed(password.count(),8000,"promo_first_password_field")))
+ const firstPassword=page.locator('input[name="name2"]:visible').first();
+ if(!(await timed(user.count(),8000,"promo_user_field"))||!(await timed(firstPassword.count(),8000,"promo_first_password_field")))
   return{ok:false,reason:"promo_first_login_fields_not_found",diagnostics:await inspect()};
  await timed(user.fill(env.PROMO_USERNAME),10000,"promo_username_fill");
- await timed(password.fill(env.PROMO_PASSWORD),10000,"promo_password_fill");
- const buttons=page.locator('input[type="button"]:visible,button:visible,input[type="submit"]:visible');
- const count=await timed(buttons.count(),8000,"promo_first_login_buttons");
- let submitted=false;
- for(let i=0;i<count;i++){
-  const button=buttons.nth(i);
-  const meta=await button.evaluate(e=>({value:e.value||"",text:(e.innerText||e.textContent||"").trim(),onclick:e.getAttribute("onclick")||""}));
-  const label=(meta.value+" "+meta.text).toLowerCase();
-  if(meta.onclick.toLowerCase().includes("valid(")||["entrée","entree","enter","ok"].some(x=>label.includes(x))){
-   await timed(button.click({timeout:10000}),12000,"promo_first_login_click");
-   submitted=true;
-   break;
-  }
- }
- if(!submitted)return{ok:false,reason:"promo_first_login_button_not_found",diagnostics:await inspect()};
+ await timed(firstPassword.fill(env.PROMO_PASSWORD),10000,"promo_password_fill");
+ if(!(await submit("promo_first_login")))
+  return{ok:false,reason:"promo_first_login_button_not_found",diagnostics:await inspect()};
  try{await timed(page.waitForLoadState("domcontentloaded",{timeout:18000}),19000,"promo_first_login_navigation")}catch{}
  await timed(page.waitForTimeout(1500),3000,"promo_first_login_wait");
  const afterFirst=await inspect();
- const responses=typeof readNetworkResponses==="function"?await readNetworkResponses():[];
- const portalError=getPromoLoginFailure(responses);
- if(portalError)return{ok:false,reason:"promo_portal_login_rejected",portalError,diagnostics:afterFirst};
- if(afterFirst.loginVisible){
-  const passwordChangeRequired=(afterFirst.forms||[]).some(form=>{
-   const names=(form.fields||[]).map(field=>field.name);
-   return names.includes("name3")&&names.includes("name4")&&names.includes("name5");
-  });
-  return{ok:false,reason:passwordChangeRequired?"promo_password_change_required":"promo_login_not_confirmed",diagnostics:afterFirst};
- }
- if(!(afterFirst.pageTextSignals||[]).length)
-  return{ok:false,reason:"promo_login_not_confirmed",diagnostics:afterFirst};
- return{ok:true,diagnostics:afterFirst};
+ if(afterFirst.verificationRequired)
+  return{ok:false,reason:"verification_required_after_first_login",diagnostics:afterFirst};
+ const secondCount=await timed(visiblePasswords.count(),8000,"promo_second_password_count");
+ if(!secondCount)
+  return{ok:false,reason:"promo_second_password_screen_not_found",diagnostics:afterFirst};
+ await timed(visiblePasswords.first().fill(env.PROMO_SECOND_PASSWORD),10000,"promo_second_password_fill");
+ if(!(await submit("promo_second_login")))
+  return{ok:false,reason:"promo_second_login_button_not_found",diagnostics:await inspect()};
+ try{await timed(page.waitForLoadState("domcontentloaded",{timeout:18000}),19000,"promo_second_login_navigation")}catch{}
+ await timed(page.waitForTimeout(1800),3500,"promo_second_login_wait");
+ const finalDiagnostics=await inspect();
+ if(finalDiagnostics.verificationRequired)
+  return{ok:false,reason:"verification_required_after_second_login",diagnostics:finalDiagnostics};
+ const passwordStillVisible=await timed(visiblePasswords.count(),8000,"promo_final_password_count");
+ const finalText=(finalDiagnostics.bodyTextExcerpt||"").toLowerCase();
+ const loginText=finalText.includes("user")&&finalText.includes("password");
+ const protectedSignals=(finalDiagnostics.pageTextSignals||[]).length>0||(finalDiagnostics.links||[]).length>0||(finalDiagnostics.tables||[]).some(table=>table.rowCount>0);
+ if(passwordStillVisible&&loginText&&!protectedSignals)
+  return{ok:false,reason:"promo_second_password_rejected_or_not_submitted",diagnostics:finalDiagnostics};
+ return{ok:true,diagnostics:finalDiagnostics};
 }
+
 async function login(page,env){const login=page.locator('input[name="Login"], input[placeholder="Login"], input[name="login"], input[type="text"]').first(),pass=page.locator('input[name="Password"], input[type="password"]').first();
 if(!(await timed(login.count(),8000,"login_form"))||!(await timed(pass.count(),8000,"login_form")))return{ok:false,reason:"login_form_not_found"};
 await timed(login.fill(env.UBIPHARM_USERNAME),10000,"login_fill");await timed(pass.fill(env.UBIPHARM_PASSWORD),10000,"login_fill");
@@ -148,7 +159,7 @@ let browser,stage="browser_launch",started=Date.now(),promoCheckpointRunId=null,
 if(route==="/inspect/promo"){const d=await timed(diagnostics(page),LIMIT.diagnostics,"promo_initial_diagnostics");return json({provider:"promo",status:"portal_inspected",mode:"read-only",source:PROMO_PORTAL,diagnostics:d,elapsedMs:Date.now()-started});}
 if(route==="/inspect/promo/authenticated"){
  stage="promo_login";
- const auth=await promoLogin(page,env,getPromoNetworkResponses);
+ const auth=await promoLogin(page,env);
  if(!auth.ok)return json({provider:"promo",status:auth.reason,mode:"read-only",source:PROMO_PORTAL,portalError:auth.portalError||null,diagnostics:auth.diagnostics,elapsedMs:Date.now()-started},auth.reason==="verification_required"?409:502);
  if(!env.PROVISIT_DB)return json({provider:"promo",status:"checkpoint_storage_not_configured",error:"D1 binding missing."},503);
  const checkpointRun=await insertRun(env,{grossiste_id:"e3841ec1-ceaa-4745-bd54-339fa3e196be",source:"browser",status:"running",started_at:new Date().toISOString(),rows_found:0,rows_matched:0,rows_unmatched:0,summary:"PROMO : collecte progressive en cours. Chaque écran est sauvegardé."});
