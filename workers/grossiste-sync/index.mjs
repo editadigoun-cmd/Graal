@@ -414,7 +414,7 @@ export function parsePromoNumber(value){
  const number=Number(raw);
  return Number.isFinite(number)&&number>=0?number:null;
 }
-export export function parsePromoSupplierRows(text){
+export function parsePromoSupplierRows(text){
  const rows=[];
  for(const raw of String(text||"").replace(/\u00a0/g," ").split(/\r?\n/)){
   const line=raw.trim();
