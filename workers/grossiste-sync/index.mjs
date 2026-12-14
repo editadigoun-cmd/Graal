@@ -210,14 +210,14 @@ if(route==="/inspect/promo/authenticated"){
  const supplierList=await snapshot("promo_supplier_list");
  pages.push(supplierList.page);
  const supplierText=supplierList.page.text||"";
- const supplierRows=supplierText.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
- const supplierNumbers=[];
- for(let i=0;i<supplierRows.length-2;i++){if(/^\d{1,2}$/.test(supplierRows[i])&&supplierRows[i+1]&&!/^\d+$/.test(supplierRows[i+1])&&/^\d{3,5}$/.test(supplierRows[i+2]))supplierNumbers.push(Number(supplierRows[i]));}
+ const supplierRows=parsePromoSupplierRows(supplierText);
+ const supplierNumbers=supplierRows.map(row=>row.line);
+ const supplierByLine=new Map(supplierRows.map(row=>[row.line,row]));
  const requestUrl=new URL(request.url);
  const requestedSupplier=Number(requestUrl.searchParams.get("supplier")||0);
  const uniqueSupplierLines=[...new Set(supplierNumbers)].sort((a,b)=>a-b).filter(n=>!requestedSupplier||n===requestedSupplier);
  if(requestUrl.searchParams.get("discover")==="1"){
-  return json({provider:"promo",status:"supplier_discovery",mode:"read-only",authenticated:true,source:PROMO_PORTAL,pages,supplierResults:[],summary:{supplierLinesDetected:[...new Set(supplierNumbers)].sort((a,b)=>a-b),supplierCount:new Set(supplierNumbers).size},reviewRequired:true,imported:false,elapsedMs:Date.now()-started});
+  return json({provider:"promo",status:"supplier_discovery",mode:"read-only",authenticated:true,source:PROMO_PORTAL,pages,supplierResults:[],summary:{supplierLinesDetected:supplierRows,supplierCount:supplierRows.length},reviewRequired:true,imported:false,elapsedMs:Date.now()-started});
  }
  const supplierResults=[];
  for(const line of uniqueSupplierLines){
@@ -240,12 +240,13 @@ if(route==="/inspect/promo/authenticated"){
   const supplierScreen=await snapshot("promo_supplier_"+line);
   const supplierTextLines=(supplierScreen.page.text||"").replace(/\u00a0/g," ").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
   const supplierCodeIndex=supplierTextLines.findIndex(x=>/^\d{3,5}$/.test(x));
-  const supplierName=(supplierCodeIndex>=0?supplierTextLines[supplierCodeIndex+1]:supplierTextLines.slice(0,8).join(" ")).slice(0,180);
+  const supplierRecord=supplierByLine.get(line)||null;
+  const supplierName=(supplierRecord?.name||(supplierCodeIndex>=0?supplierTextLines[supplierCodeIndex+1]:supplierTextLines.slice(0,8).join(" "))).slice(0,180);
   const suffixIndex=supplierTextLines.findIndex(x=>/^Suffixe$/i.test(x));
-  const supplierSuffix=suffixIndex>=0?(supplierTextLines[suffixIndex+1]||null):null;
+  const supplierSuffix=supplierRecord?.suffix||(suffixIndex>=0?(supplierTextLines[suffixIndex+1]||null):null);
   const direct=supplierScreen.diagnostics.buttons.find(b=>/visualisation/i.test(b.text||""));
   if(!direct?.id){
-   supplierResults.push({line,supplierName,supplierSuffix,supplierPage:supplierScreen.page,error:"direct_product_view_button_missing"});
+   supplierResults.push({line,supplierName,supplierSuffix,supplierCode:supplierRecord?.code||null,supplierStatus:supplierRecord?.status||null,supplierPage:supplierScreen.page,error:"direct_product_view_button_missing"});
    await button(/exit/i,"promo_supplier_exit_"+line);
    continue;
   }
@@ -257,7 +258,7 @@ if(route==="/inspect/promo/authenticated"){
   const expectedProductCount=expectedRaw!==undefined&&expectedRaw!==""?Number(expectedRaw):null;
   const listingComplete=Number.isFinite(expectedProductCount)&&expectedProductCount===parsedProducts.length&&parsedProducts.length>0;
   supplierResults.push({
-   line,supplierName,supplierSuffix,supplierPage:supplierScreen.page,
+   line,supplierName,supplierSuffix,supplierCode:supplierRecord?.code||null,supplierStatus:supplierRecord?.status||null,supplierPage:supplierScreen.page,
    productPages:[{page:1,content:listing.page,diagnostics:listing.diagnostics,gtins:parsedProducts.map(p=>p.code)}],
    productDetails:[],productCount:parsedProducts.length,expectedProductCount,
    listingComplete,
@@ -273,10 +274,10 @@ if(route==="/inspect/promo/authenticated"){
   }
  }
  const networkResponses=await getPromoNetworkResponses();
- const summary={supplierCount:supplierResults.length,completeSupplierCount:supplierResults.filter(s=>s.listingComplete).length,incompleteSupplierLines:supplierResults.filter(s=>!s.listingComplete).map(s=>({line:s.line,error:s.error||s.navigationError||null,expected:s.expectedProductCount,found:s.productCount||0})),productListPages:supplierResults.reduce((n,s)=>n+(s.productPages?.length||0),0),productCount:supplierResults.reduce((n,s)=>n+(s.productCount||0),0),productDetails:0,supplierLinesDetected:uniqueSupplierLines};
+ const summary={supplierCount:supplierResults.length,completeSupplierCount:supplierResults.filter(s=>s.listingComplete).length,incompleteSupplierLines:supplierResults.filter(s=>!s.listingComplete).map(s=>({line:s.line,error:s.error||s.navigationError||null,expected:s.expectedProductCount,found:s.productCount||0})),productListPages:supplierResults.reduce((n,s)=>n+(s.productPages?.length||0),0),productCount:supplierResults.reduce((n,s)=>n+(s.productCount||0),0),productDetails:0,supplierLinesDetected:supplierRows};
  const listingComplete=summary.supplierCount===uniqueSupplierLines.length&&summary.completeSupplierCount===uniqueSupplierLines.length&&summary.productCount>0;
  if(!listingComplete){
-  await patchRun(env,checkpointRun.id,{status:"needs_human",finished_at:new Date().toISOString(),rows_found:summary.productCount,rows_matched:0,rows_unmatched:summary.productCount,summary:"PROMO : collecte partielle conservée en diagnostic. "+summary.completeSupplierCount+"/"+uniqueSupplierLines.length+" lignes fournisseurs complètes; "+summary.productCount+" produits lus. Aucun aperçu complet ni import effectué.",metadata:{provider:"promo",imported:false,review_required:true,listing_complete:false,supplier_lines_detected:uniqueSupplierLines,supplier_results:supplierResults.map(x=>({line:x.line,name:x.supplierName,expected:x.expectedProductCount,found:x.productCount,error:x.error||x.navigationError||null}))}});
+  await patchRun(env,checkpointRun.id,{status:"needs_human",finished_at:new Date().toISOString(),rows_found:summary.productCount,rows_matched:0,rows_unmatched:summary.productCount,summary:"PROMO : collecte partielle conservée en diagnostic. "+summary.completeSupplierCount+"/"+uniqueSupplierLines.length+" lignes fournisseurs complètes; "+summary.productCount+" produits lus. Aucun aperçu complet ni import effectué.",metadata:{provider:"promo",imported:false,review_required:true,listing_complete:false,supplier_lines_detected:supplierRows,supplier_results:supplierResults.map(x=>({line:x.line,name:x.supplierName,expected:x.expectedProductCount,found:x.productCount,error:x.error||x.navigationError||null}))}});
  }
  return json({provider:"promo",status:listingComplete?"authenticated_full_listing_preview":"authenticated_partial_listing_preview",mode:"read-only",source:PROMO_PORTAL,authenticated:true,listingComplete,pages,supplierResults,summary,networkResponses,networkResponseCount:networkResponses.length,checkpoint_run_id:checkpointRun.id,checkpoint_count:promoCheckpointCount,captured_screens_in_memory:captureBuffer.length,secondPasswordConfigured:Boolean(env.PROMO_SECOND_PASSWORD),reviewRequired:true,imported:false,elapsedMs:Date.now()-started},listingComplete?200:409);
  }
@@ -413,7 +414,18 @@ export function parsePromoNumber(value){
  const number=Number(raw);
  return Number.isFinite(number)&&number>=0?number:null;
 }
-export function parsePromoProductRows(text){
+export export function parsePromoSupplierRows(text){
+ const rows=[];
+ for(const raw of String(text||"").replace(/\u00a0/g," ").split(/\r?\n/)){
+  const line=raw.trim();
+  const match=line.match(/^(\d{1,2})\s+(.+?)\s+[—–-]\s+(\d{3,5})\s+[—–-]\s+(\d{3})\s+[—–-]\s+([A-Z])$/);
+  if(!match)continue;
+  const [,lineNumber,rawName,code,suffix,status]=match;
+  rows.push({line:Number(lineNumber),name:rawName.replace(/\s+P$/i,"").trim(),code,suffix,status,raw:line});
+ }
+ return [...new Map(rows.map(row=>[row.line,row])).values()].sort((a,b)=>a.line-b.line);
+}
+function parsePromoProductRows(text){
  const lines=String(text||"").split(/\r?\n/).map(x=>x.replace(/\u00a0/g," ").trim());
  const rows=[];
  for(let i=0;i<lines.length-3;i++){
