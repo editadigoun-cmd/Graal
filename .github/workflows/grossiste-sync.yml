@@ -1,5 +1,5 @@
 name: Deploy Provisit UBIPHARM Sync Worker
-# PROMO-RETRY: one authenticated read-only full-listing verification; UBIPHARM portal calls remain skipped.
+# PROMO-RETRY: sync current PROMO secrets, then run one authenticated read-only full-listing verification.
 on:
   push:
     branches: [main]
