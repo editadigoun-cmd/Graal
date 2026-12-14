@@ -44,11 +44,12 @@ async function inspectPromoScripts(){
 }
 export function getPromoLoginFailure(responses){
  for(const response of responses||[]){
-  if(!/\\/pw_login\\.pgm(?:\\?|$)/i.test(String(response.path||"")))continue;
+  if(!String(response.path||"").toLowerCase().endsWith("/pw_login.pgm"))continue;
   const body=String(response.body||"");
-  if(!/\\bval\\s*=\\s*1\\b/i.test(body)&&!/\\berror\\s*=/i.test(body))continue;
-  const code=(body.match(/\\bCPF\\d{4}\\b/i)||[])[0]||null;
-  const message=(body.match(/\\btexterror\\s*=\\s*"([^"]*)"/i)||[])[1]||(body.match(/\\berror\\s*=\\s*"([^"]*)"/i)||[])[1]||"PROMO rejected the sign-in.";
+  const lower=body.toLowerCase();
+  if(!lower.includes("val=1")&&!lower.includes("error="))continue;
+  const code=(body.match(/CPF[0-9]{4}/i)||[])[0]||null;
+  const message=(body.match(/texterror="([^"]*)"/i)||[])[1]||(body.match(/error="([^"]*)"/i)||[])[1]||"PROMO rejected the sign-in.";
   return{code,message:message.slice(0,240)};
  }
  return null;
