@@ -1,5 +1,5 @@
 name: Deploy Provisit UBIPHARM Sync Worker
-# Manual recovery: rerun authenticated PROMO extraction and AI column analysis on each main update.
+# PROMO-RETRY: one authenticated read-only full-listing verification; UBIPHARM portal calls remain skipped.
 on:
   push:
     branches: [main]
