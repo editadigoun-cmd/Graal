@@ -11,7 +11,7 @@
     "binding": "BROWSER"
   },
   "vars": {
-    "PROMO_SYNC_ENABLED": "false"
+    "PROMO_SYNC_ENABLED": "true"
   },
   "ai": {
     "binding": "AI"
