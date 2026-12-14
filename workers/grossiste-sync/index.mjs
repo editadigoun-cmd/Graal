@@ -208,46 +208,60 @@ if(route==="/inspect/promo/authenticated"){
  const supplierResults=[];
  for(const line of uniqueSupplierLines){
   stage="promo_supplier_"+line;
-  if(!(await ensureSupplierList("promo_supplier_list_before_"+line))){const failure=await snapshot("promo_supplier_list_unavailable_"+line);supplierResults.push({line,error:"supplier_list_unavailable",diagnostics:failure.diagnostics,screenText:(failure.page.text||"").slice(0,1200)});break;}
-  if(!(await setField("#f3_46_phl",line,"promo_supplier_select_"+line))){const failure=await snapshot("promo_supplier_select_failed_"+line);supplierResults.push({line,error:"supplier_selector_missing",diagnostics:failure.diagnostics,screenText:(failure.page.text||"").slice(0,1200)});break;}
-  if(!(await pressEnter("promo_supplier_enter_"+line))){const failure=await snapshot("promo_supplier_enter_failed_"+line);supplierResults.push({line,error:"supplier_enter_button_missing",diagnostics:failure.diagnostics,screenText:(failure.page.text||"").slice(0,1200)});break;}
+  if(!(await ensureSupplierList("promo_supplier_list_before_"+line))){
+   const failure=await snapshot("promo_supplier_list_unavailable_"+line);
+   supplierResults.push({line,error:"supplier_list_unavailable",diagnostics:failure.diagnostics,screenText:(failure.page.text||"").slice(0,1200)});
+   break;
+  }
+  if(!(await setField("#f3_46_phl",line,"promo_supplier_select_"+line))){
+   const failure=await snapshot("promo_supplier_select_failed_"+line);
+   supplierResults.push({line,error:"supplier_selector_missing",diagnostics:failure.diagnostics,screenText:(failure.page.text||"").slice(0,1200)});
+   break;
+  }
+  if(!(await pressEnter("promo_supplier_enter_"+line))){
+   const failure=await snapshot("promo_supplier_enter_failed_"+line);
+   supplierResults.push({line,error:"supplier_enter_button_missing",diagnostics:failure.diagnostics,screenText:(failure.page.text||"").slice(0,1200)});
+   break;
+  }
   const supplierScreen=await snapshot("promo_supplier_"+line);
-  const supplierTextLines=(supplierScreen.page.text||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);const supplierCodeIndex=supplierTextLines.findIndex(x=>/^\d{3,5}$/.test(x));const supplierName=(supplierCodeIndex>=0?supplierTextLines[supplierCodeIndex+1]:supplierTextLines.slice(0,8).join(" ")).slice(0,180);
+  const supplierTextLines=(supplierScreen.page.text||"").replace(/\u00a0/g," ").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  const supplierCodeIndex=supplierTextLines.findIndex(x=>/^\d{3,5}$/.test(x));
+  const supplierName=(supplierCodeIndex>=0?supplierTextLines[supplierCodeIndex+1]:supplierTextLines.slice(0,8).join(" ")).slice(0,180);
+  const suffixIndex=supplierTextLines.findIndex(x=>/^Suffixe$/i.test(x));
+  const supplierSuffix=suffixIndex>=0?(supplierTextLines[suffixIndex+1]||null):null;
   const direct=supplierScreen.diagnostics.buttons.find(b=>/visualisation/i.test(b.text||""));
-  if(!direct?.id){supplierResults.push({line,supplierName,supplierPage:supplierScreen.page,error:"direct_product_view_button_missing"});await button(/exit/i,"promo_supplier_exit_"+line);continue;}
+  if(!direct?.id){
+   supplierResults.push({line,supplierName,supplierSuffix,supplierPage:supplierScreen.page,error:"direct_product_view_button_missing"});
+   await button(/exit/i,"promo_supplier_exit_"+line);
+   continue;
+  }
   await timed(page.locator('[id="'+direct.id+'"]').first().evaluate(e=>e.click()),12000,"promo_supplier_view_"+line);
   await waitScreen("promo_product_list_"+line);
-  const productPages=[];
-  const productDetails=[];
-  const seenPages=new Set();
-  for(let pageNo=1;pageNo<=100;pageNo++){
-   stage="promo_supplier_"+line+"_product_page_"+pageNo;
-   if(pageNo>1){if(!(await setField("#page5",pageNo,"promo_page_number_"+line+"_"+pageNo)))break;if(!(await pressEnter("promo_page_enter_"+line+"_"+pageNo)))break;}
-   const listing=await snapshot("promo_supplier_"+line+"_products_"+pageNo);
-   const listingText=listing.page.text||"";
-   const gtins=[...listingText.matchAll(/(?:^|\n)\s*(\d{13})\s*(?:\n|$)/g)].map(m=>m[1]);
-   const pageKey=gtins.join(",");
-   if(!gtins.length||seenPages.has(pageKey))break;
-   seenPages.add(pageKey);
-   productPages.push({page:pageNo,content:listing.page,diagnostics:listing.diagnostics,gtins});
-   const rowCount=Math.min(25,gtins.length);
-   for(let row=1;row<=rowCount;row++){
-    stage="promo_supplier_"+line+"_product_"+pageNo+"_"+row;
-    if(!(await setField("#f5_223_phl",row,"promo_product_select_"+line+"_"+pageNo+"_"+row)))break;
-    if(!(await pressEnter("promo_product_enter_"+line+"_"+pageNo+"_"+row)))break;
-    const detail=await snapshot("promo_product_detail_"+line+"_"+pageNo+"_"+row);
-    productDetails.push({page:pageNo,row,gtin:gtins[row-1],detail:detail.page,diagnostics:detail.diagnostics});
-    if(!(await button(/retour/i,"promo_product_return_"+line+"_"+pageNo+"_"+row)))break;
-   }
-   if(productDetails.length>=500)break;
-   if(pageNo===100)break;
+  const listing=await snapshot("promo_supplier_"+line+"_products_1",line);
+  const parsedProducts=[...new Map(parsePromoProductRows(listing.page.text||"").map(p=>[p.code,p])).values()];
+  const expectedRaw=listing.page.formFields?.find(field=>field.id==="f5_220")?.value;
+  const expectedProductCount=expectedRaw!==undefined&&expectedRaw!==""?Number(expectedRaw):null;
+  const listingComplete=Number.isFinite(expectedProductCount)&&expectedProductCount===parsedProducts.length&&parsedProducts.length>0;
+  supplierResults.push({
+   line,supplierName,supplierSuffix,supplierPage:supplierScreen.page,
+   productPages:[{page:1,content:listing.page,diagnostics:listing.diagnostics,gtins:parsedProducts.map(p=>p.code)}],
+   productDetails:[],productCount:parsedProducts.length,expectedProductCount,
+   listingComplete,
+   error:listingComplete?null:(parsedProducts.length===0?"empty_product_listing":"product_count_mismatch")
+  });
+  if(!(await button(/retour/i,"promo_product_list_back_to_supplier_"+line))){
+   supplierResults[supplierResults.length-1].navigationError="return_to_supplier_failed";
+   break;
   }
-  supplierResults.push({line,supplierName,supplierPage:supplierScreen.page,productPages,productDetails,productCount:productDetails.length});
-  await button(/retour/i,"promo_product_list_back_to_supplier_"+line);await button(/exit/i,"promo_supplier_back_to_list_"+line);
+  if(!(await button(/exit/i,"promo_supplier_back_to_list_"+line))){
+   supplierResults[supplierResults.length-1].navigationError="return_to_supplier_list_failed";
+   break;
+  }
  }
  const networkResponses=await getPromoNetworkResponses();
- const summary={supplierCount:supplierResults.length,productListPages:supplierResults.reduce((n,s)=>n+(s.productPages?.length||0),0),productDetails:supplierResults.reduce((n,s)=>n+(s.productDetails?.length||0),0),supplierLinesDetected:uniqueSupplierLines};
- return json({provider:"promo",status:"authenticated_full_navigation_preview",mode:"read-only",source:PROMO_PORTAL,authenticated:true,pages,supplierResults,summary,networkResponses,networkResponseCount:networkResponses.length,checkpoint_run_id:checkpointRun.id,checkpoint_count:promoCheckpointCount,captured_screens_in_memory:captureBuffer.length,secondPasswordConfigured:Boolean(env.PROMO_SECOND_PASSWORD),reviewRequired:true,imported:false,elapsedMs:Date.now()-started});
+ const summary={supplierCount:supplierResults.length,completeSupplierCount:supplierResults.filter(s=>s.listingComplete).length,incompleteSupplierLines:supplierResults.filter(s=>!s.listingComplete).map(s=>({line:s.line,error:s.error||s.navigationError||null,expected:s.expectedProductCount,found:s.productCount||0})),productListPages:supplierResults.reduce((n,s)=>n+(s.productPages?.length||0),0),productCount:supplierResults.reduce((n,s)=>n+(s.productCount||0),0),productDetails:0,supplierLinesDetected:uniqueSupplierLines};
+ const listingComplete=summary.supplierCount===uniqueSupplierLines.length&&summary.completeSupplierCount===uniqueSupplierLines.length&&summary.productCount>0;
+ return json({provider:"promo",status:listingComplete?"authenticated_full_listing_preview":"authenticated_partial_listing_preview",mode:"read-only",source:PROMO_PORTAL,authenticated:true,listingComplete,pages,supplierResults,summary,networkResponses,networkResponseCount:networkResponses.length,checkpoint_run_id:checkpointRun.id,checkpoint_count:promoCheckpointCount,captured_screens_in_memory:captureBuffer.length,secondPasswordConfigured:Boolean(env.PROMO_SECOND_PASSWORD),reviewRequired:true,imported:false,elapsedMs:Date.now()-started});
  }
 if(route!=="/inspect/ubipharm"){stage="login";const auth=await login(page,env);if(!auth.ok)return json({provider:"ubipharm",status:auth.reason,diagnostics:auth.diagnostics||await timed(diagnostics(page),LIMIT.diagnostics,"diagnostics"),elapsedMs:Date.now()-started},auth.reason==="verification_required"?409:502);
 if(route==="/inspect/ubipharm/authenticated")return json({provider:"ubipharm",status:"authenticated_page_inspected",diagnostics:auth.diagnostics,elapsedMs:Date.now()-started});
