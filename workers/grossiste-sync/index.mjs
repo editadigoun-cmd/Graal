@@ -21,7 +21,7 @@ async function diagnostics(page){return page.evaluate(()=>{const v=e=>!!(e.offse
 const headings=[...document.querySelectorAll("h1,h2,h3,h4")].filter(v).map(e=>(e.innerText||"").trim()).filter(Boolean).slice(0,30);
 const links=[...document.querySelectorAll("a")].filter(v).slice(0,100).map(a=>({text:(a.innerText||a.textContent||"").trim().slice(0,100),path:path(a.href),href:a.href})).filter(a=>a.text&&a.path);
 const tables=[...document.querySelectorAll("table")].filter(v).map((t,i)=>({index:i+1,headers:[...t.querySelectorAll("thead th,thead td,tr:first-child th,tr:first-child td")].map(e=>(e.innerText||e.textContent||"").trim()).filter(Boolean).slice(0,30),rowCount:Math.max(0,t.querySelectorAll("tbody tr").length||t.querySelectorAll("tr").length-1)})).slice(0,20);
-const inputs=[...document.querySelectorAll("input,select,textarea")].filter(v).map(e=>({type:e.type||e.tagName.toLowerCase(),name:e.name||"",id:e.id||"",placeholder:e.placeholder||"",label:e.labels?.[0]?.innerText?.trim()||""})).slice(0,30);
+const inputs=[...document.querySelectorAll("input,select,textarea")].filter(v).map(e=>({type:e.type||e.tagName.toLowerCase(),name:e.name||"",id:e.id||"",placeholder:e.placeholder||"",label:e.labels?.[0]?.innerText?.trim()||"",readOnly:!!e.readOnly})).slice(0,30);
 const forms=[...document.querySelectorAll("form")].filter(v).map(f=>({actionPath:path(f.action),method:(f.method||"get").toUpperCase(),onsubmit:f.getAttribute("onsubmit")||"",fields:[...f.querySelectorAll("input,select,textarea")].map(e=>({name:e.name||"",id:e.id||"",type:e.type||e.tagName.toLowerCase(),valueLength:(e.value||"").length}))})).slice(0,10);
 const buttons=[...document.querySelectorAll("form button,form input[type=button],form input[type=submit]")].filter(v).map((b,i)=>({index:i,type:b.type||"",text:(b.innerText||b.textContent||"").trim().slice(0,100),value:b.value||"",name:b.name||"",id:b.id||"",onclick:b.getAttribute("onclick")||"",disabled:!!b.disabled})).slice(0,15);
 const bodyText=(document.body?.innerText||"").trim();const txt=bodyText.toLowerCase();return{title:document.title,url:location.href,headings,links,tables,inputs,forms,buttons,bodyTextExcerpt:bodyText.slice(0,2200),loginVisible:[...document.querySelectorAll('input[type="password"]')].some(v),verificationRequired:/captcha|code de vérification|verification code|otp|authentification à deux facteurs|two.factor/.test(txt),pageTextSignals:["vente","statistique","laboratoire","produit","commande","facture","export","rapport","historique","dashboard"].filter(w=>txt.includes(w))}})}
@@ -90,7 +90,7 @@ function attachPromoNetworkCapture(page){
  });
  return async()=>{await Promise.allSettled(pending);return captured.slice(0,30)};
 }
-async function promoLogin(page,env){
+async function promoLogin(page,env,getNetworkResponses=async()=>[]){
  const inspect=()=>timed(diagnostics(page),LIMIT.diagnostics,"promo_login_diagnostics");
  const visiblePasswords=page.locator('input[type="password"]:visible');
  const submit=async(stage)=>{
@@ -122,10 +122,22 @@ async function promoLogin(page,env){
  const afterFirst=await inspect();
  if(afterFirst.verificationRequired)
   return{ok:false,reason:"verification_required_after_first_login",diagnostics:afterFirst};
- const secondCount=await timed(visiblePasswords.count(),8000,"promo_second_password_count");
- if(!secondCount)
+ const firstFailure=getPromoLoginFailure(await getNetworkResponses());
+ if(firstFailure)
+  return{ok:false,reason:"promo_first_login_rejected",portalError:firstFailure,diagnostics:afterFirst};
+ const visiblePasswordFields=(afterFirst.inputs||[]).filter(field=>field.type==="password");
+ const secondPasswordField=visiblePasswordFields.find(field=>field.name==="name2");
+ if(!secondPasswordField){
+  if(visiblePasswordFields.some(field=>["name3","name4","name5"].includes(field.name)))
+   return{ok:false,reason:"promo_password_change_screen_not_supported",diagnostics:afterFirst};
+  const protectedSignals=(afterFirst.pageTextSignals||[]).length>0||(afterFirst.links||[]).length>0||(afterFirst.tables||[]).some(table=>table.rowCount>0);
+  if(!visiblePasswordFields.length&&protectedSignals)return{ok:true,diagnostics:afterFirst};
+  return{ok:false,reason:"promo_second_password_field_not_verified",diagnostics:afterFirst};
+ }
+ const secondPassword=page.locator('input[name="name2"]:visible').first();
+ if(!(await timed(secondPassword.count(),8000,"promo_second_password_count")))
   return{ok:false,reason:"promo_second_password_screen_not_found",diagnostics:afterFirst};
- await timed(visiblePasswords.first().fill(env.PROMO_SECOND_PASSWORD),10000,"promo_second_password_fill");
+ await timed(secondPassword.fill(env.PROMO_SECOND_PASSWORD),10000,"promo_second_password_fill");
  if(!(await submit("promo_second_login")))
   return{ok:false,reason:"promo_second_login_button_not_found",diagnostics:await inspect()};
  try{await timed(page.waitForLoadState("domcontentloaded",{timeout:18000}),19000,"promo_second_login_navigation")}catch{}
@@ -133,6 +145,9 @@ async function promoLogin(page,env){
  const finalDiagnostics=await inspect();
  if(finalDiagnostics.verificationRequired)
   return{ok:false,reason:"verification_required_after_second_login",diagnostics:finalDiagnostics};
+ const secondFailure=getPromoLoginFailure(await getNetworkResponses());
+ if(secondFailure)
+  return{ok:false,reason:"promo_second_login_rejected",portalError:secondFailure,diagnostics:finalDiagnostics};
  const passwordStillVisible=await timed(visiblePasswords.count(),8000,"promo_final_password_count");
  const finalText=(finalDiagnostics.bodyTextExcerpt||"").toLowerCase();
  const loginText=finalText.includes("user")&&finalText.includes("password");
@@ -141,7 +156,6 @@ async function promoLogin(page,env){
   return{ok:false,reason:"promo_second_password_rejected_or_not_submitted",diagnostics:finalDiagnostics};
  return{ok:true,diagnostics:finalDiagnostics};
 }
-
 async function login(page,env){const login=page.locator('input[name="Login"], input[placeholder="Login"], input[name="login"], input[type="text"]').first(),pass=page.locator('input[name="Password"], input[type="password"]').first();
 if(!(await timed(login.count(),8000,"login_form"))||!(await timed(pass.count(),8000,"login_form")))return{ok:false,reason:"login_form_not_found"};
 await timed(login.fill(env.UBIPHARM_USERNAME),10000,"login_fill");await timed(pass.fill(env.UBIPHARM_PASSWORD),10000,"login_fill");
@@ -159,7 +173,7 @@ let browser,stage="browser_launch",started=Date.now(),promoCheckpointRunId=null,
 if(route==="/inspect/promo"){const d=await timed(diagnostics(page),LIMIT.diagnostics,"promo_initial_diagnostics");return json({provider:"promo",status:"portal_inspected",mode:"read-only",source:PROMO_PORTAL,diagnostics:d,elapsedMs:Date.now()-started});}
 if(route==="/inspect/promo/authenticated"){
  stage="promo_login";
- const auth=await promoLogin(page,env);
+ const auth=await promoLogin(page,env,getPromoNetworkResponses);
  if(!auth.ok)return json({provider:"promo",status:auth.reason,mode:"read-only",source:PROMO_PORTAL,portalError:auth.portalError||null,diagnostics:auth.diagnostics,elapsedMs:Date.now()-started},auth.reason==="verification_required"?409:502);
  if(!env.PROVISIT_DB)return json({provider:"promo",status:"checkpoint_storage_not_configured",error:"D1 binding missing."},503);
  const checkpointRun=await insertRun(env,{grossiste_id:"e3841ec1-ceaa-4745-bd54-339fa3e196be",source:"browser",status:"running",started_at:new Date().toISOString(),rows_found:0,rows_matched:0,rows_unmatched:0,summary:"PROMO : collecte progressive en cours. Chaque écran est sauvegardé."});
