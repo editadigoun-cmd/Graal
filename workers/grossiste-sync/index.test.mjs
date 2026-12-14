@@ -1,7 +1,7 @@
 import test from "node:test";
 // Regression coverage for PROMO numeric parsing and supplier listings.
 import assert from "node:assert/strict";
-import worker, { parseUbipharmRows, parseUbipharmStockRows, buildUbipharmSnapshotRows, normalizePromoHeader, parsePromoNumber, parsePromoProductRows } from "./index.mjs";
+import worker, { parseUbipharmRows, parseUbipharmStockRows, buildUbipharmSnapshotRows, normalizePromoHeader, parsePromoNumber, parsePromoProductRows, getPromoLoginFailure } from "./index.mjs";
 const env = { SYNC_TOKEN: "test-token" };
 const req = (path, method="GET", token=null) => new Request("https://sync.example"+path, { method, headers: token ? {authorization:"Bearer "+token} : {} });
 test("health endpoint reports UBIPHARM read-only extraction mode", async () => { const res=await worker.fetch(req("/health"),env); const data=await res.json(); assert.equal(res.status,200); assert.equal(data.mode,"read-only-portal-extraction"); assert.equal(data.provider,"ubipharm"); });
@@ -71,6 +71,14 @@ test("PROMO listing parser keeps zero-valued numeric columns and GTIN",()=>{
  assert.equal(rows.length,1);
  assert.equal(rows[0].code,"9100001254651");
  assert.deepEqual(rows[0].values,["944","3","0","842","1157","1254651","811","265","663","1061","698","675"]);
+});
+
+test("PROMO login rejection is detected from the portal response",()=>{
+ const failure=getPromoLoginFailure([{path:"/cgiphl/pw_login.pgm",body:'val=1;error="CPF1394";texterror="CPF1394 User profile cannot sign on."'}]);
+ assert.deepEqual(failure,{code:"CPF1394",message:"CPF1394 User profile cannot sign on."});
+});
+test("PROMO successful login response is not treated as a rejection",()=>{
+ assert.equal(getPromoLoginFailure([{path:"/cgiphl/pw_login.pgm",body:"val=0;day=99;limit=30;"}]),null);
 });
 test("manual sync route rejects unauthenticated requests", async () => {
  const res=await worker.fetch(req("/sync/ubipharm","POST"),env);

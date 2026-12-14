@@ -51,7 +51,7 @@ jobs:
         env:
           SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
       - name: Inspect authenticated PROMO portal (read-only)
-        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[PROMO-RETRY]'))
         run: |
           rm -f promo-all.json promo-auth-response.json promo-store-result.json
           echo "PROMO extraction: one authenticated browser session for all six supplier lines"
@@ -127,15 +127,6 @@ jobs:
           grep -Ein 'name1|name2|password|login|valid|submit|form|fetch\(|XMLHttpRequest|\.pgm|PGMA|parm\.' promo-scripts.txt | head -n 160 || true
         env:
           SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
-      - name: Probe PROMO login through direct HTTP (read-only)
-        if: github.event_name == 'push'
-        run: |
-          curl --fail-with-body --silent --show-error --max-time 60 \
-            -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/inspect/promo/direct-auth" \
-            -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" -o promo-direct-auth.json
-          jq . promo-direct-auth.json
-        env:
-          SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
       - name: Upload supplier portal previews for review
         if: always() && github.event_name == 'push'
         uses: actions/upload-artifact@v4
@@ -150,6 +141,5 @@ jobs:
             workers/grossiste-sync/promo-response.json
             workers/grossiste-sync/promo-scripts.json
             workers/grossiste-sync/promo-scripts.txt
-            workers/grossiste-sync/promo-direct-auth.json
           if-no-files-found: ignore
           retention-days: 3

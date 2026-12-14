@@ -42,108 +42,16 @@ async function inspectPromoScripts(){
  }
  return{provider:"promo",status:"script_probe",assets};
 }
-function promoEncode(value){
- const from="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$";
- const to="QbA0HPGsaBmZtM1YuhC2W6Lw8j9dOc_SFrfIngT3JvlDyiUkxK7XVRe4qEzNo5p";
- let translated="";
- for(const char of String(value)){
-  const index=from.indexOf(char);
-  translated+=index<0?char:to[index];
+export function getPromoLoginFailure(responses){
+ for(const response of responses||[]){
+  if(!/\\/pw_login\\.pgm(?:\\?|$)/i.test(String(response.path||"")))continue;
+  const body=String(response.body||"");
+  if(!/\\bval\\s*=\\s*1\\b/i.test(body)&&!/\\berror\\s*=/i.test(body))continue;
+  const code=(body.match(/\\bCPF\\d{4}\\b/i)||[])[0]||null;
+  const message=(body.match(/\\btexterror\\s*=\\s*"([^"]*)"/i)||[])[1]||(body.match(/\\berror\\s*=\\s*"([^"]*)"/i)||[])[1]||"PROMO rejected the sign-in.";
+  return{code,message:message.slice(0,240)};
  }
- return encodeURIComponent(translated);
-}
-async function inspectPromoDirectLogin(env){
- if(!env.PROMO_USERNAME||!env.PROMO_PASSWORD)return{provider:"promo",status:"credentials_missing"};
- const userAgent="Mozilla/5.0 ProvisitDataCollector/1.0";
- const initial=await fetch(PROMO_PORTAL,{headers:{"accept":"text/html,*/*;q=0.8","user-agent":userAgent}});
- const html=await initial.text();
- const cookieHeaders=initial.headers.getSetCookie?.()||[];
- const cookies=cookieHeaders.map(v=>v.split(";")[0]).filter(Boolean);
- const readParm=(name)=>{
-  const patterns=[
-   new RegExp("\\bparm\\s*\\.\\s*"+name+"\\s*=\\s*(?:'([^']*)'|\"([^\"]*)\"|([^;\\s]+))","i"),
-   new RegExp("\\b"+name+"\\s*:\\s*(?:'([^']*)'|\"([^\"]*)\"|([^,}\\s]+))","i")
-  ];
-  for(const pattern of patterns){const m=html.match(pattern);if(m)return m[1]??m[2]??m[3]??"";}
-  return "";
- };
- const phlcgi=readParm("phlcgi")||"pw_login";
- const apkode=readParm("apkode");
- const endpoint=new URL("/cgiphl/"+phlcgi+".pgm",PROMO_PORTAL);
- const body=[
-  "function=1",
-  "name1="+promoEncode(env.PROMO_USERNAME),
-  "name2="+promoEncode(env.PROMO_PASSWORD),
-  "apkode="+encodeURIComponent(apkode)
- ].join("&");
- const response=await fetch(endpoint,{method:"POST",headers:{
-  "accept":"*/*",
-  "content-type":"application/x-www-form-urlencoded;charset=utf-8",
-  "origin":new URL(PROMO_PORTAL).origin,
-  "referer":PROMO_PORTAL,
-  "user-agent":userAgent,
-  ...(cookies.length?{cookie:cookies.join("; ")}:{})
- },body});
- const reply=await response.text();
- const readAssignment=(name)=>{
-  const pattern=new RegExp("(?:^|[;\\r\\n])\\s*"+name+"\\s*=\\s*(?:'([^']*)'|\"([^\"]*)\"|([^;\\r\\n]+))","i");
-  const m=reply.match(pattern);return m?(m[1]??m[2]??m[3]??"").trim():null;
- };
- const assigned=[...reply.matchAll(/\\b(val|day|limit|pw_id|pw_apkode|texterror)\\s*=/gi)].map(m=>m[1].toLowerCase());
- const val=readAssignment("val"),day=readAssignment("day"),limit=readAssignment("limit");
- const numericDay=day===null?null:Number(day),numericLimit=limit===null?null:Number(limit);
- const credentialsAccepted=val==="0";
- const passwordChangeRequired=credentialsAccepted&&numericDay!==null&&numericLimit!==null&&numericDay<=numericLimit;
- const pwId=readAssignment("pw_id"),pwApkode=readAssignment("pw_apkode");
- const responseCookies=response.headers.getSetCookie?.()||[];
- const cookieJar=[...cookies,...responseCookies.map(v=>v.split(";")[0]).filter(Boolean)];
- const cookieMap=new Map(cookieJar.map(v=>{const p=v.indexOf("=");return p<0?[v,""]:[v.slice(0,p),v.slice(p+1)]}));
- const sessionCookie=[...cookieMap].map(([k,v])=>k+"="+v).join("; ");
- let landing=null;
- if(response.ok&&credentialsAccepted&&!passwordChangeRequired&&pwId){
-  let parmweb=readParm("parmweb").replace(/[&]id[=]\\S+[&]/g,"&").replace(/[&]id[=]\\S+$/g,"");
-  if(parmweb==="&&")parmweb="";
-  const form=new URLSearchParams();
-  for(const item of parmweb.split("&").filter(Boolean)){
-   const p=item.indexOf("="),key=p<0?item:item.slice(0,p),raw=p<0?"":item.slice(p+1);
-   let value=raw;try{value=decodeURIComponent(raw)}catch{try{value=unescape(raw)}catch{}}
-   form.append(key,value);
-  }
-  if(![...form.keys()].includes("id"))form.append("id",pwId);
-  if(![...form.keys()].includes("appli"))form.append("appli",pwApkode||"");
-  const landingResponse=await fetch(PROMO_PORTAL,{method:"POST",redirect:"follow",headers:{
-   "accept":"text/html,application/xhtml+xml,*/*;q=0.8",
-   "content-type":"application/x-www-form-urlencoded;charset=utf-8",
-   "origin":new URL(PROMO_PORTAL).origin,
-   "referer":PROMO_PORTAL,
-   "user-agent":userAgent,
-   ...(sessionCookie?{cookie:sessionCookie}:{})
-  },body:form.toString()});
-  const landingHtml=await landingResponse.text();
-  const title=(landingHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i)||[])[1]?.replace(/<[^>]+>/g," ").trim()||"";
-  const visibleText=landingHtml.replace(/<script\b[\s\S]*?<\/script>/gi," ").replace(/<style\b[\s\S]*?<\/style>/gi," ").replace(/<[^>]+>/g," ").replace(/&nbsp;|&#160;/gi," ").replace(/&amp;/gi,"&").replace(/&lt;/gi,"<").replace(/&gt;/gi,">").replace(/\s+/g," ").trim();
-  const tableCount=(landingHtml.match(/<table\b/gi)||[]).length;
-  const formCount=(landingHtml.match(/<form\b/gi)||[]).length;
-  const linkCount=(landingHtml.match(/<a\b/gi)||[]).length;
-  landing={httpStatus:landingResponse.status,finalUrl:landingResponse.url||PROMO_PORTAL,title,tableCount,formCount,linkCount,textLength:visibleText.length,textExcerpt:visibleText.slice(0,1800),looksLikeLogin:/name1|name2|password|mot de passe/i.test(visibleText.slice(0,900))};
- }
- return{
-  provider:"promo",status:"direct_http_authentication",
-  initialHttpStatus:initial.status,loginHttpStatus:response.status,
-  contentType:response.headers.get("content-type"),
-  responseLength:reply.length,
-  requestMethod:"POST",loginEndpoint:endpoint.pathname,
-  requestEncoding:"application/x-www-form-urlencoded;charset=utf-8",
-  portalParametersDetected:{phlcgi:Boolean(phlcgi),apkode:Boolean(apkode),parmweb:Boolean(readParm("parmweb"))},
-  responseAssignments:[...new Set(assigned)],
-  authenticationResult:!response.ok?"http_error":val==="1"?"rejected":credentialsAccepted?(passwordChangeRequired?"password_change_required":"accepted"):"undetermined",
-  dayValue:day,expiryLimit:limit,
-  sessionIdReturned:Boolean(pwId),applicationCodeReturned:Boolean(pwApkode),
-  sessionCookieNames:[...cookieMap.keys()],
-  landing,
-  responseLooksLikeHtml:/<html|<!doctype/i.test(reply),
-  responseLooksLikeError:/invalid|incorrect|error|erreur|password|mot de passe/i.test(reply.slice(0,1200))
- };
+ return null;
 }
 async function inspectPromoHttp(){
  const started=Date.now();
@@ -181,50 +89,46 @@ function attachPromoNetworkCapture(page){
  });
  return async()=>{await Promise.allSettled(pending);return captured.slice(0,30)};
 }
-async function promoLogin(page,env){
+async function promoLogin(page,env,readNetworkResponses){
  const inspect=()=>timed(diagnostics(page),LIMIT.diagnostics,"promo_login_diagnostics");
- const visiblePasswords=page.locator('input[type="password"]:visible');
- const submit=async(stage)=>{
-  const buttons=page.locator('input[type="button"]:visible,button:visible,input[type="submit"]:visible');
-  const count=await timed(buttons.count(),8000,stage+"_buttons");
-  for(let i=0;i<count;i++){
-   const b=buttons.nth(i);
-   const meta=await b.evaluate(e=>({value:e.value||"",text:(e.innerText||e.textContent||"").trim(),onclick:e.getAttribute("onclick")||""}));
-   const label=(meta.value+" "+meta.text).toLowerCase();
-   if(meta.onclick.toLowerCase().includes("valid(")||["entrée","entree","enter","ok"].some(x=>label.includes(x))){
-    await timed(b.click({timeout:10000}),12000,stage+"_click");return true;
-   }
-  }
-  return false;
- };
- if(!env.PROMO_USERNAME||!env.PROMO_PASSWORD||!env.PROMO_SECOND_PASSWORD)
+ if(!env.PROMO_USERNAME||!env.PROMO_PASSWORD)
   return{ok:false,reason:"promo_credentials_incomplete",diagnostics:await inspect()};
  const user=page.locator('input[name="name1"]:visible').first();
- const firstPassword=page.locator('input[name="name2"]:visible').first();
- if(!(await timed(user.count(),8000,"promo_user_field"))||!(await timed(firstPassword.count(),8000,"promo_first_password_field")))
+ const password=page.locator('input[name="name2"]:visible').first();
+ if(!(await timed(user.count(),8000,"promo_user_field"))||!(await timed(password.count(),8000,"promo_first_password_field")))
   return{ok:false,reason:"promo_first_login_fields_not_found",diagnostics:await inspect()};
  await timed(user.fill(env.PROMO_USERNAME),10000,"promo_username_fill");
- await timed(firstPassword.fill(env.PROMO_PASSWORD),10000,"promo_password_fill");
- if(!(await submit("promo_first_login")))return{ok:false,reason:"promo_first_login_button_not_found",diagnostics:await inspect()};
+ await timed(password.fill(env.PROMO_PASSWORD),10000,"promo_password_fill");
+ const buttons=page.locator('input[type="button"]:visible,button:visible,input[type="submit"]:visible');
+ const count=await timed(buttons.count(),8000,"promo_first_login_buttons");
+ let submitted=false;
+ for(let i=0;i<count;i++){
+  const button=buttons.nth(i);
+  const meta=await button.evaluate(e=>({value:e.value||"",text:(e.innerText||e.textContent||"").trim(),onclick:e.getAttribute("onclick")||""}));
+  const label=(meta.value+" "+meta.text).toLowerCase();
+  if(meta.onclick.toLowerCase().includes("valid(")||["entrée","entree","enter","ok"].some(x=>label.includes(x))){
+   await timed(button.click({timeout:10000}),12000,"promo_first_login_click");
+   submitted=true;
+   break;
+  }
+ }
+ if(!submitted)return{ok:false,reason:"promo_first_login_button_not_found",diagnostics:await inspect()};
  try{await timed(page.waitForLoadState("domcontentloaded",{timeout:18000}),19000,"promo_first_login_navigation")}catch{}
  await timed(page.waitForTimeout(1500),3000,"promo_first_login_wait");
  const afterFirst=await inspect();
- if(afterFirst.verificationRequired)return{ok:false,reason:"verification_required_after_first_login",diagnostics:afterFirst};
- const secondCount=await timed(visiblePasswords.count(),8000,"promo_second_password_count");
- if(!secondCount)return{ok:false,reason:"promo_second_password_screen_not_found",diagnostics:afterFirst};
- await timed(visiblePasswords.first().fill(env.PROMO_SECOND_PASSWORD),10000,"promo_second_password_fill");
- if(!(await submit("promo_second_login")))return{ok:false,reason:"promo_second_login_button_not_found",diagnostics:await inspect()};
- try{await timed(page.waitForLoadState("domcontentloaded",{timeout:18000}),19000,"promo_second_login_navigation")}catch{}
- await timed(page.waitForTimeout(1800),3500,"promo_second_login_wait");
- const finalDiagnostics=await inspect();
- if(finalDiagnostics.verificationRequired)return{ok:false,reason:"verification_required_after_second_login",diagnostics:finalDiagnostics};
- const passwordStillVisible=await timed(visiblePasswords.count(),8000,"promo_final_password_count");
- const finalText=(finalDiagnostics.bodyTextExcerpt||"").toLowerCase();
- const loginText=finalText.includes("user")&&finalText.includes("password");
- const protectedSignals=(finalDiagnostics.pageTextSignals||[]).length>0||finalDiagnostics.links.length>0||finalDiagnostics.tables.some(t=>t.rowCount>0);
- if(passwordStillVisible&&loginText&&!protectedSignals)
-  return{ok:false,reason:"promo_second_password_rejected_or_not_submitted",diagnostics:finalDiagnostics};
- return{ok:true,diagnostics:finalDiagnostics};
+ const responses=typeof readNetworkResponses==="function"?await readNetworkResponses():[];
+ const portalError=getPromoLoginFailure(responses);
+ if(portalError)return{ok:false,reason:"promo_portal_login_rejected",portalError,diagnostics:afterFirst};
+ if(afterFirst.loginVisible){
+  const passwordChangeRequired=(afterFirst.forms||[]).some(form=>{
+   const names=(form.fields||[]).map(field=>field.name);
+   return names.includes("name3")&&names.includes("name4")&&names.includes("name5");
+  });
+  return{ok:false,reason:passwordChangeRequired?"promo_password_change_required":"promo_login_not_confirmed",diagnostics:afterFirst};
+ }
+ if(!(afterFirst.pageTextSignals||[]).length)
+  return{ok:false,reason:"promo_login_not_confirmed",diagnostics:afterFirst};
+ return{ok:true,diagnostics:afterFirst};
 }
 async function login(page,env){const login=page.locator('input[name="Login"], input[placeholder="Login"], input[name="login"], input[type="text"]').first(),pass=page.locator('input[name="Password"], input[type="password"]').first();
 if(!(await timed(login.count(),8000,"login_form"))||!(await timed(pass.count(),8000,"login_form")))return{ok:false,reason:"login_form_not_found"};
@@ -237,14 +141,14 @@ if(d.verificationRequired)return{ok:false,reason:"verification_required",diagnos
 if(d.loginVisible)return{ok:false,reason:"login_failed_or_rejected",diagnostics:d};
 return{ok:true,diagnostics:d}}
 export default{async scheduled(controller,env,ctx){ctx.waitUntil(dailyCollection(env).catch(e=>console.error(JSON.stringify({event:"grossiste_daily_sync_failed",message:String(e)}))))},async fetch(request,env){const url=new URL(request.url);if(request.method==="OPTIONS")return new Response(null,{status:204,headers:CORS});if(request.method==="GET"&&url.pathname==="/health")return json({service:"provisit-grossiste-sync",status:"ok",mode:"read-only-portal-extraction",provider:"ubipharm"});
-const route=url.pathname.replace(/\/+$/,"")||"/";if(route==="/inspect/promo/http"){if(request.method!=="GET"||!authorized(request,env))return json({error:"Unauthorized"},401);try{return json(await inspectPromoHttp())}catch(error){return json({provider:"promo",status:"http_probe_failed",error:String(error).slice(0,300)},502)}}if(route==="/inspect/promo/scripts"){if(request.method!=="GET"||!authorized(request,env))return json({error:"Unauthorized"},401);try{return json(await inspectPromoScripts())}catch(error){return json({provider:"promo",status:"script_probe_failed",error:String(error).slice(0,300)},502)}}if(route==="/inspect/promo/direct-auth"){if(request.method!=="POST"||!authorized(request,env))return json({error:"Unauthorized"},401);try{return json(await inspectPromoDirectLogin(env))}catch(error){return json({provider:"promo",status:"direct_login_probe_failed",error:String(error).slice(0,240)},502)}}if(route==="/store/promo/preview"){if(request.method!=="POST"||!authorized(request,env))return json({error:"Unauthorized"},401);return storePromoPreview(request,env)}if(route==="/sync/ubipharm")return manualUbipharmSync(request,env);if(request.method!=="POST"||!["/inspect/ubipharm","/inspect/ubipharm/authenticated","/extract/ubipharm","/inspect/promo","/inspect/promo/authenticated"].includes(route))return json({error:"Not found"},404);
-if(!authorized(request,env))return json({error:"Unauthorized"},401);if(route==="/inspect/promo/authenticated"&&(!env.PROMO_USERNAME||!env.PROMO_PASSWORD))return json({provider:"promo",status:"credentials_missing"},503);if(route!=="/inspect/promo"&&route!=="/inspect/promo/authenticated"&&route!=="/inspect/ubipharm"&&(!env.UBIPHARM_USERNAME||!env.UBIPHARM_PASSWORD))return json({status:"credentials_missing"},503);if(!env.BROWSER)return json({status:"browser_binding_missing"},503);
+const route=url.pathname.replace(/\/+$/,"")||"/";if(route==="/inspect/promo/http"){if(request.method!=="GET"||!authorized(request,env))return json({error:"Unauthorized"},401);try{return json(await inspectPromoHttp())}catch(error){return json({provider:"promo",status:"http_probe_failed",error:String(error).slice(0,300)},502)}}if(route==="/inspect/promo/scripts"){if(request.method!=="GET"||!authorized(request,env))return json({error:"Unauthorized"},401);try{return json(await inspectPromoScripts())}catch(error){return json({provider:"promo",status:"script_probe_failed",error:String(error).slice(0,300)},502)}}if(route==="/store/promo/preview"){if(request.method!=="POST"||!authorized(request,env))return json({error:"Unauthorized"},401);return storePromoPreview(request,env)}if(route==="/sync/ubipharm")return manualUbipharmSync(request,env);if(request.method!=="POST"||!["/inspect/ubipharm","/inspect/ubipharm/authenticated","/extract/ubipharm","/inspect/promo","/inspect/promo/authenticated"].includes(route))return json({error:"Not found"},404);
+if(!authorized(request,env))return json({error:"Unauthorized"},401);if(route==="/inspect/promo/authenticated"&&env.PROMO_SYNC_ENABLED!=="true")return json({provider:"promo",status:"promo_sync_paused",mode:"read-only",reason:"PROMO profile must be re-enabled by the supplier administrator before sign-in attempts resume."},423);if(route==="/inspect/promo/authenticated"&&(!env.PROMO_USERNAME||!env.PROMO_PASSWORD))return json({provider:"promo",status:"credentials_missing"},503);if(route!=="/inspect/promo"&&route!=="/inspect/promo/authenticated"&&route!=="/inspect/ubipharm"&&(!env.UBIPHARM_USERNAME||!env.UBIPHARM_PASSWORD))return json({status:"credentials_missing"},503);if(!env.BROWSER)return json({status:"browser_binding_missing"},503);
 let browser,stage="browser_launch",started=Date.now(),promoCheckpointRunId=null,promoCheckpointCount=0;try{const{launch}=await import("@cloudflare/playwright");browser=await launchBrowserWithRetry(launch,env.BROWSER,stage);stage="new_page";const page=await timed(browser.newPage(),10000,stage);page.setDefaultNavigationTimeout(LIMIT.navigation);const getPromoNetworkResponses=route.includes("/promo")?attachPromoNetworkCapture(page):null;stage="navigation";await timed(page.goto(route.includes("/promo")?PROMO_PORTAL:PORTAL,{waitUntil:"domcontentloaded",timeout:LIMIT.navigation}),LIMIT.navigation+3000,stage);stage="initial_wait";await timed(page.waitForTimeout(1200),3000,stage);
 if(route==="/inspect/promo"){const d=await timed(diagnostics(page),LIMIT.diagnostics,"promo_initial_diagnostics");return json({provider:"promo",status:"portal_inspected",mode:"read-only",source:PROMO_PORTAL,diagnostics:d,elapsedMs:Date.now()-started});}
 if(route==="/inspect/promo/authenticated"){
  stage="promo_login";
- const auth=await promoLogin(page,env);
- if(!auth.ok)return json({provider:"promo",status:auth.reason,mode:"read-only",source:PROMO_PORTAL,diagnostics:auth.diagnostics,secondPasswordConfigured:Boolean(env.PROMO_SECOND_PASSWORD),elapsedMs:Date.now()-started},auth.reason==="verification_required"?409:502);
+ const auth=await promoLogin(page,env,getPromoNetworkResponses);
+ if(!auth.ok)return json({provider:"promo",status:auth.reason,mode:"read-only",source:PROMO_PORTAL,portalError:auth.portalError||null,diagnostics:auth.diagnostics,elapsedMs:Date.now()-started},auth.reason==="verification_required"?409:502);
  if(!env.PROVISIT_DB)return json({provider:"promo",status:"checkpoint_storage_not_configured",error:"D1 binding missing."},503);
  const checkpointRun=await insertRun(env,{grossiste_id:"e3841ec1-ceaa-4745-bd54-339fa3e196be",source:"browser",status:"running",started_at:new Date().toISOString(),rows_found:0,rows_matched:0,rows_unmatched:0,summary:"PROMO : collecte progressive en cours. Chaque écran est sauvegardé."});
  promoCheckpointRunId=checkpointRun.id;
@@ -388,6 +292,10 @@ export function buildUbipharmSnapshotRows(rows,capturedDate,month){
 }
 async function persistSnapshots(env,rows,capturedDate,month){if(!env.PROVISIT_DB)throw Error("d1_binding_missing");if(!rows.length)throw Error("no_sales_rows_parsed");const body=buildUbipharmSnapshotRows(rows,capturedDate,month),now=new Date().toISOString(),q=[];for(const r of body){const old=await env.PROVISIT_DB.prepare("SELECT id FROM grossiste_ventes_snapshots WHERE grossiste_id=? AND code_externe=? AND mois_reference=? AND date_capture=? LIMIT 1").bind(r.grossiste_id,r.code_externe,r.mois_reference,r.date_capture).first();if(old)q.push(env.PROVISIT_DB.prepare("UPDATE grossiste_ventes_snapshots SET produit_source=?,cumul_mois=?,raw_row=? WHERE id=?").bind(r.produit_source,r.cumul_mois,JSON.stringify(r.raw_row),old.id));else q.push(env.PROVISIT_DB.prepare("INSERT INTO grossiste_ventes_snapshots (id,grossiste_id,code_externe,produit_source,mois_reference,date_capture,cumul_mois,raw_row,created_at) VALUES (?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),r.grossiste_id,r.code_externe,r.produit_source,r.mois_reference,r.date_capture,r.cumul_mois,JSON.stringify(r.raw_row),now));}if(q.length)await env.PROVISIT_DB.batch(q);return body.length;}
 async function dailyPromoCollection(env,capturedDate){
+ if(env.PROMO_SYNC_ENABLED!=="true"){
+  console.log(JSON.stringify({event:"grossiste_daily_sync_skipped",provider:"promo",reason:"promo_account_reactivation_required"}));
+  return{provider:"promo",status:"paused"};
+ }
  const base=env.WORKER_URL||"https://provisit-grossiste-sync.ccds22431.workers.dev";
  const headers={authorization:"Bearer "+env.SYNC_TOKEN,"content-type":"application/json"};
  const extraction=await fetch(base+"/inspect/promo/authenticated?daily=1",{method:"POST",headers,body:"{}"});

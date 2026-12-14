@@ -10,6 +10,9 @@
   "browser": {
     "binding": "BROWSER"
   },
+  "vars": {
+    "PROMO_SYNC_ENABLED": "false"
+  },
   "ai": {
     "binding": "AI"
   },
