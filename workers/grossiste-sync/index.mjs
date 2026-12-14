@@ -425,7 +425,7 @@ export function parsePromoSupplierRows(text){
  }
  return [...new Map(rows.map(row=>[row.line,row])).values()].sort((a,b)=>a.line-b.line);
 }
-function parsePromoProductRows(text){
+export function parsePromoProductRows(text){
  const lines=String(text||"").split(/\r?\n/).map(x=>x.replace(/\u00a0/g," ").trim());
  const rows=[];
  for(let i=0;i<lines.length-3;i++){
