@@ -1,4 +1,5 @@
 import test from "node:test";
+// Regression coverage for PROMO numeric parsing and supplier listings.
 import assert from "node:assert/strict";
 import worker, { parseUbipharmRows, parseUbipharmStockRows, buildUbipharmSnapshotRows, normalizePromoHeader, parsePromoNumber, parsePromoProductRows } from "./index.mjs";
 const env = { SYNC_TOKEN: "test-token" };
