@@ -66,11 +66,11 @@ export default function GrossisteSync(){
    setPromoAiBusy(true);setPromoAiError('');
    const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),30000);
    try{
-    const normalize=(s:string)=>s.normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+    const normalize=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
     const catalogPayload=catalog.map(p=>({id:p.id,name:p.nom}));const candidateCatalog=new Map<string,{id:string;name:string}>();
     const rows=promoProducts.slice(0,80).map(p=>{
      const source=normalize(p.label);const tokens=new Set(source.split(' ').filter(t=>t.length>1));
-     const candidates=catalogPayload.map(item=>{const target=normalize(item.name);const targetTokens=new Set(target.split(' ').filter(t=>t.length>1));const overlap=[...tokens].filter(t=>targetTokens.has(t)).length;const union=new Set([...tokens,...targetTokens]).size;const numericA=source.match(/\\d+(?:[.,]\\d+)?/g)||[];const numericB=target.match(/\\d+(?:[.,]\\d+)?/g)||[];let score=union?overlap/union:0;if(numericA.length&&numericB.length&&(numericA.length!==numericB.length||numericA.some((n,i)=>n!==numericB[i])))score*=0.5;return {...item,score};}).sort((a,b)=>b.score-a.score).slice(0,6);
+     const candidates=catalogPayload.map(item=>{const target=normalize(item.name);const targetTokens=new Set(target.split(' ').filter(t=>t.length>1));const overlap=[...tokens].filter(t=>targetTokens.has(t)).length;const union=new Set([...tokens,...targetTokens]).size;const numericA=source.match(/\d+(?:[.,]\d+)?/g)||[];const numericB=target.match(/\d+(?:[.,]\d+)?/g)||[];let score=union?overlap/union:0;if(numericA.length&&numericB.length&&(numericA.length!==numericB.length||numericA.some((n,i)=>n!==numericB[i])))score*=0.5;return {...item,score};}).sort((a,b)=>b.score-a.score).slice(0,6);
      for(const item of candidates)candidateCatalog.set(item.id,{id:item.id,name:item.name});
      return {row_id:p.code,source:p.label,candidates:candidates.map(({id,name})=>({id,name}))};
     });

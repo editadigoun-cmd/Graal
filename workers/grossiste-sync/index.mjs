@@ -314,8 +314,7 @@ if(route==="/inspect/promo/authenticated"){
    if(!gtins.length||seenPages.has(pageKey))break;
    seenPages.add(pageKey);
    productPages.push({page:pageNo,content:listing.page,diagnostics:listing.diagnostics,gtins});
-   const dailyCapture=requestUrl.searchParams.get("daily")==="1";
-   const rowCount=dailyCapture?0:Math.min(25,gtins.length);
+   const rowCount=Math.min(25,gtins.length);
    for(let row=1;row<=rowCount;row++){
     stage="promo_supplier_"+line+"_product_"+pageNo+"_"+row;
     if(!(await setField("#f5_223_phl",row,"promo_product_select_"+line+"_"+pageNo+"_"+row)))break;
@@ -447,14 +446,23 @@ Sources: ${JSON.stringify(input)}`;
   const parsed=JSON.parse(raw),out=new Map();
   for(const p of parsed.products||[]){
    const source=details.find(d=>String(d.gtin||"")===String(p.gtin));if(!source)continue;
-   const sourceText=String(source.detail?.text||"");const sourceMaterial=sourceText+" "+JSON.stringify(source.detail?.tables||[]);const normalizeEvidence=s=>String(s||"").replace(/\\s+/g," ").trim().toLowerCase();
-   const validField=field=>{const x=p[field];if(!x||!Number.isFinite(Number(x.value))||Number(x.confidence)<0.85||!x.header||!x.evidence)return null;const valueDigits=String(Number(x.value)).replace(/\\D/g,"");const evidenceDigits=String(x.evidence).replace(/\\D/g,"");if(!normalizeEvidence(sourceMaterial).includes(normalizeEvidence(x.evidence))||!evidenceDigits.includes(valueDigits))return null;return {value:Number(x.value),confidence:Number(x.confidence),header:String(x.header).slice(0,100),evidence:String(x.evidence).slice(0,180)};};
+   const sourceText=String(source.detail?.text||"");const sourceMaterial=sourceText+" "+JSON.stringify(source.detail?.tables||[]);const normalizeEvidence=s=>String(s||"").replace(/\s+/g," ").trim().toLowerCase();
+   const validField=field=>{const x=p[field];if(!x||!Number.isFinite(Number(x.value))||Number(x.confidence)<0.85||!x.header||!x.evidence)return null;const valueDigits=String(Number(x.value)).replace(/\D/g,"");const evidenceDigits=String(x.evidence).replace(/\D/g,"");if(!normalizeEvidence(sourceMaterial).includes(normalizeEvidence(x.evidence))||!evidenceDigits.includes(valueDigits))return null;return {value:Number(x.value),confidence:Number(x.confidence),header:String(x.header).slice(0,100),evidence:String(x.evidence).slice(0,180)};};
    out.set(String(p.gtin),{stock_total:validField("stock_total"),current_month_sales:validField("current_month_sales"),open_orders_quantity:validField("open_orders_quantity")});
   }
   return out;
  }catch(error){console.error("promo_ai_column_mapping_failed",String(error));return new Map();}
 }
-function parsePromoProductRows(text){
+export function normalizePromoHeader(value){
+ return String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+}
+export function parsePromoNumber(value){
+ const raw=String(value??"").replace(/[\s\u00a0]/g,"").replace(",",".");
+ if(!raw)return null;
+ const number=Number(raw);
+ return Number.isFinite(number)&&number>=0?number:null;
+}
+export function parsePromoProductRows(text){
  const lines=String(text||"").split(/\r?\n/).map(x=>x.replace(/\u00a0/g," ").trim());
  const rows=[];
  for(let i=0;i<lines.length-3;i++){
@@ -474,8 +482,6 @@ async function storePromoPreview(request,env){
  for(const supplier of suppliers){
   const listing=supplier.productPages?.map(p=>p.content?.text||"").join("\n")||"";
   const listingTables=supplier.productPages?.flatMap(p=>p.content?.tables||[])||[];
-  const normalizePromoHeader=value=>String(value||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
-  const parsePromoNumber=value=>{const raw=String(value??"").replace(/[\\s\\u00a0]/g,"").replace(",",".");if(!raw)return null;const n=Number(raw);return Number.isFinite(n)?n:null;};
   const products=[...new Map(parsePromoProductRows(listing).map(p=>[p.code,p])).values()].map(p=>{
    let stock=parsePromoNumber(p.values?.[0]),currentSales=null,currentSalesStatus="missing_listing_column",monthly={};
    for(const table of listingTables){
