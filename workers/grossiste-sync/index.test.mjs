@@ -51,7 +51,7 @@ test("ignores rows without product code or numeric cumulative value",()=>{
 test("PROMO numeric parser preserves zeroes and whitespace thousands",()=>{
  assert.equal(parsePromoNumber("0"),0);
  assert.equal(parsePromoNumber("1 304"),1304);
- assert.equal(parsePromoNumber("1\\u00a0304"),1304);
+ assert.equal(parsePromoNumber("1\u00a0304"),1304);
  assert.equal(parsePromoNumber("12,5"),12.5);
  assert.equal(parsePromoNumber(""),null);
 });
@@ -65,7 +65,7 @@ test("PROMO listing parser keeps zero-valued numeric columns and GTIN",()=>{
   "1","9100001254651","BIO-RITMO AMP 10ML B/20",
   "944","3","0","842","1157","1254651","811","265","663","1061","698","675",
   "Lg. CIP/ACL CIP13/ACL/GTIN Libellé du produit Total m-7 m-6 m-5 m-4 m-3 m-2 m-1"
- ].join("\\n");
+ ].join("\n");
  const rows=parsePromoProductRows(text);
  assert.equal(rows.length,1);
  assert.equal(rows[0].code,"9100001254651");
