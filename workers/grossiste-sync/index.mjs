@@ -92,7 +92,6 @@ function attachPromoNetworkCapture(page){
 }
 async function promoLogin(page,env,getNetworkResponses=async()=>[]){
  const inspect=()=>timed(diagnostics(page),LIMIT.diagnostics,"promo_login_diagnostics");
- const visiblePasswords=page.locator('input[type="password"]:visible');
  const submit=async(stage)=>{
   const buttons=page.locator('input[type="button"]:visible,button:visible,input[type="submit"]:visible');
   const count=await timed(buttons.count(),8000,stage+"_buttons");
@@ -100,12 +99,17 @@ async function promoLogin(page,env,getNetworkResponses=async()=>[]){
    const button=buttons.nth(i);
    const meta=await button.evaluate(e=>({value:e.value||"",text:(e.innerText||e.textContent||"").trim(),onclick:e.getAttribute("onclick")||""}));
    const label=(meta.value+" "+meta.text).toLowerCase();
-   if(meta.onclick.toLowerCase().includes("valid(")||["entrée","entree","enter","ok"].some(x=>label.includes(x))){
+   if(meta.onclick.toLowerCase().includes("valid(")||/entrée|entree|enter|ok|valider|continuer|submit|connexion/.test(label)){
     await timed(button.click({timeout:10000}),12000,stage+"_click");
     return true;
    }
   }
   return false;
+ };
+ const findField=field=>{
+  if(field.id)return page.locator('[id="'+field.id.replace(/"/g,'\\"')+'"]:visible').first();
+  if(field.name)return page.locator('input[name="'+field.name.replace(/"/g,'\\"')+'"]:visible').first();
+  return page.locator('input[type="'+field.type+'"]:visible').first();
  };
  if(!env.PROMO_USERNAME||!env.PROMO_PASSWORD||!env.PROMO_SECOND_PASSWORD)
   return{ok:false,reason:"promo_credentials_incomplete",diagnostics:await inspect()};
@@ -125,36 +129,43 @@ async function promoLogin(page,env,getNetworkResponses=async()=>[]){
  const firstFailure=getPromoLoginFailure(await getNetworkResponses());
  if(firstFailure)
   return{ok:false,reason:"promo_first_login_rejected",portalError:firstFailure,diagnostics:afterFirst};
- const visiblePasswordFields=(afterFirst.inputs||[]).filter(field=>field.type==="password");
- const secondPasswordField=visiblePasswordFields.find(field=>field.name==="name2");
- if(!secondPasswordField){
-  if(visiblePasswordFields.some(field=>["name3","name4","name5"].includes(field.name)))
-   return{ok:false,reason:"promo_password_change_screen_not_supported",diagnostics:afterFirst};
-  const protectedSignals=(afterFirst.pageTextSignals||[]).length>0||(afterFirst.links||[]).length>0||(afterFirst.tables||[]).some(table=>table.rowCount>0);
-  if(!visiblePasswordFields.length&&protectedSignals)return{ok:true,diagnostics:afterFirst};
-  return{ok:false,reason:"promo_second_password_field_not_verified",diagnostics:afterFirst};
+ const visibleInputs=afterFirst.inputs||[];
+ const usernameStillVisible=visibleInputs.some(field=>field.name==="name1"&&field.type==="text");
+ const secondGate=visibleInputs.find(field=>{
+  const hint=[field.name,field.id,field.placeholder,field.label].join(" ").toLowerCase();
+  return field.type==="password"||/code|password|mot de passe|passe/.test(hint);
+ });
+ const protectedSignals=(d)=>(d.pageTextSignals||[]).length>0||(d.links||[]).length>0||(d.tables||[]).some(table=>table.rowCount>0);
+ if(usernameStillVisible)
+  return{ok:false,reason:"promo_first_login_not_completed",diagnostics:afterFirst};
+ if(secondGate){
+  const secondField=findField(secondGate);
+  if(!(await timed(secondField.count(),8000,"promo_second_password_count")))
+   return{ok:false,reason:"promo_second_password_field_not_found",diagnostics:afterFirst};
+  await timed(secondField.fill(env.PROMO_SECOND_PASSWORD),10000,"promo_second_password_fill");
+  if(!(await submit("promo_second_login")))
+   return{ok:false,reason:"promo_second_login_button_not_found",diagnostics:await inspect()};
+  try{await timed(page.waitForLoadState("domcontentloaded",{timeout:18000}),19000,"promo_second_login_navigation")}catch{}
+  await timed(page.waitForTimeout(1800),3500,"promo_second_login_wait");
+  const finalDiagnostics=await inspect();
+  if(finalDiagnostics.verificationRequired)
+   return{ok:false,reason:"verification_required_after_second_login",diagnostics:finalDiagnostics};
+  const secondFailure=getPromoLoginFailure(await getNetworkResponses());
+  if(secondFailure)
+   return{ok:false,reason:"promo_second_login_rejected",portalError:secondFailure,diagnostics:finalDiagnostics};
+  const finalInputs=finalDiagnostics.inputs||[];
+  const gateStillVisible=finalInputs.some(field=>{
+   const hint=[field.name,field.id,field.placeholder,field.label].join(" ").toLowerCase();
+   return field.type==="password"||/code|password|mot de passe|passe/.test(hint);
+  });
+  if(gateStillVisible&&!protectedSignals(finalDiagnostics))
+   return{ok:false,reason:"promo_second_password_rejected_or_not_submitted",diagnostics:finalDiagnostics};
+  if(!protectedSignals(finalDiagnostics)&&gateStillVisible===false&&finalDiagnostics.url===afterFirst.url)
+   return{ok:false,reason:"promo_second_login_not_confirmed",diagnostics:finalDiagnostics};
+  return{ok:true,diagnostics:finalDiagnostics};
  }
- const secondPassword=page.locator('input[name="name2"]:visible').first();
- if(!(await timed(secondPassword.count(),8000,"promo_second_password_count")))
-  return{ok:false,reason:"promo_second_password_screen_not_found",diagnostics:afterFirst};
- await timed(secondPassword.fill(env.PROMO_SECOND_PASSWORD),10000,"promo_second_password_fill");
- if(!(await submit("promo_second_login")))
-  return{ok:false,reason:"promo_second_login_button_not_found",diagnostics:await inspect()};
- try{await timed(page.waitForLoadState("domcontentloaded",{timeout:18000}),19000,"promo_second_login_navigation")}catch{}
- await timed(page.waitForTimeout(1800),3500,"promo_second_login_wait");
- const finalDiagnostics=await inspect();
- if(finalDiagnostics.verificationRequired)
-  return{ok:false,reason:"verification_required_after_second_login",diagnostics:finalDiagnostics};
- const secondFailure=getPromoLoginFailure(await getNetworkResponses());
- if(secondFailure)
-  return{ok:false,reason:"promo_second_login_rejected",portalError:secondFailure,diagnostics:finalDiagnostics};
- const passwordStillVisible=await timed(visiblePasswords.count(),8000,"promo_final_password_count");
- const finalText=(finalDiagnostics.bodyTextExcerpt||"").toLowerCase();
- const loginText=finalText.includes("user")&&finalText.includes("password");
- const protectedSignals=(finalDiagnostics.pageTextSignals||[]).length>0||(finalDiagnostics.links||[]).length>0||(finalDiagnostics.tables||[]).some(table=>table.rowCount>0);
- if(passwordStillVisible&&loginText&&!protectedSignals)
-  return{ok:false,reason:"promo_second_password_rejected_or_not_submitted",diagnostics:finalDiagnostics};
- return{ok:true,diagnostics:finalDiagnostics};
+ if(protectedSignals(afterFirst))return{ok:true,diagnostics:afterFirst};
+ return{ok:false,reason:"promo_second_password_screen_not_detected",diagnostics:afterFirst};
 }
 async function login(page,env){const login=page.locator('input[name="Login"], input[placeholder="Login"], input[name="login"], input[type="text"]').first(),pass=page.locator('input[name="Password"], input[type="password"]').first();
 if(!(await timed(login.count(),8000,"login_form"))||!(await timed(pass.count(),8000,"login_form")))return{ok:false,reason:"login_form_not_found"};
