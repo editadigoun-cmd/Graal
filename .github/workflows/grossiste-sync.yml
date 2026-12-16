@@ -1,5 +1,5 @@
 name: Deploy Provisit UBIPHARM Sync Worker
-# PROMO-RETRY: one authenticated read-only collection run after vertical supplier-row parser correction.
+# PROMO-STAGING-FIX: replay saved PROMO capture after deterministic staging and order parser corrections.
 on:
   push:
     branches: [main]
