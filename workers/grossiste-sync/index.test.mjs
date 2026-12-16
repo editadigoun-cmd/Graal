@@ -1,7 +1,7 @@
 import test from "node:test";
 // Regression coverage for PROMO numeric parsing and supplier listings.
 import assert from "node:assert/strict";
-import worker, { parseUbipharmRows, parseUbipharmStockRows, buildUbipharmSnapshotRows, normalizePromoHeader, parsePromoNumber, parsePromoProductRows, parsePromoSupplierRows, getPromoLoginFailure } from "./index.mjs";
+import worker, { parseUbipharmRows, parseUbipharmStockRows, buildUbipharmSnapshotRows, normalizePromoHeader, parsePromoNumber, parsePromoProductRows, parsePromoSupplierRows, isPromoSupplierComplete, getPromoLoginFailure } from "./index.mjs";
 const env = { SYNC_TOKEN: "test-token" };
 const req = (path, method="GET", token=null) => new Request("https://sync.example"+path, { method, headers: token ? {authorization:"Bearer "+token} : {} });
 test("health endpoint reports UBIPHARM read-only extraction mode", async () => { const res=await worker.fetch(req("/health"),env); const data=await res.json(); assert.equal(res.status,200); assert.equal(data.mode,"read-only-portal-extraction"); assert.equal(data.provider,"ubipharm"); });
@@ -81,6 +81,14 @@ test("PROMO supplier listing parser reads all supplier rows from inline terminal
   [5,"TEDIS","8948","000"],
   [6,"TEDIS","8948","059"]
  ]);
+});
+test("PROMO completeness requires one verified detail for every listed GTIN",()=>{
+ const listing={content:{text:["1","9100001254651","BIO-RITMO AMP 10ML B/20","944","3"].join("\n")}};
+ const base={listingComplete:true,detailsComplete:true,productCount:1,expectedProductCount:1,productPages:[listing],productDetails:[{gtin:"9100001254651",detail_verified:true}]};
+ assert.equal(isPromoSupplierComplete(base),true);
+ assert.equal(isPromoSupplierComplete({...base,productDetails:[]}),false);
+ assert.equal(isPromoSupplierComplete({...base,productDetails:[{gtin:"0000000000000",detail_verified:true}]}),false);
+ assert.equal(isPromoSupplierComplete({...base,productDetails:[{gtin:"9100001254651",detail_verified:false}]}),false);
 });
 test("PROMO listing parser keeps zero-valued numeric columns and GTIN",()=>{
  const text=[
