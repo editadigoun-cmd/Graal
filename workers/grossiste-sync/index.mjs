@@ -450,6 +450,19 @@ Sources: ${JSON.stringify(input)}`;
   return out;
  }catch(error){console.error("promo_ai_column_mapping_failed",String(error));return new Map();}
 }
+export function parsePromoOpenOrderLines(text){
+ const segments=String(text||"").split("!").map(x=>x.trim());
+ const rows=[];
+ for(let i=0;i<segments.length-2;i++){
+  if(!/\bM\s*$/i.test(segments[i]))continue;
+  if(!/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(segments[i+1]))continue;
+  const raw=segments[i+2].replace(/[\s,]/g,"");
+  if(!/^\d+(?:\.\d{3})*$|^\d+$/.test(raw))continue;
+  const quantity=Number(raw.replace(/\./g,""));
+  if(Number.isFinite(quantity))rows.push({date:segments[i+1],quantity,order_reference:segments[i].replace(/\s*M\s*$/i,"").trim()});
+ }
+ return rows;
+}
 export function normalizePromoHeader(value){
  return String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
 }
@@ -511,16 +524,9 @@ async function storePromoPreview(request,env){
   const parsedProducts=[...new Map(parsePromoProductRows(listing).map(p=>[p.code,p])).values()];
   const details=(supplier.productDetails||[]).map(d=>{
    const detailText=String(d.detail?.text||"").replace(/\u00a0/g," ");
-   const segments=detailText.split("!").map(x=>x.trim());
-   let orderedQuantity=0,orderQuantityRows=0;
-   for(let i=0;i<segments.length-2;i++){
-    if(!/^M$/i.test(segments[i]))continue;
-    if(!/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(segments[i+1]))continue;
-    const raw=segments[i+2].replace(/[\s,]/g,"");
-    if(!/^\d+(?:\.\d{3})*$|^\d+$/.test(raw))continue;
-    const value=Number(raw.replace(/\./g,""));
-    if(Number.isFinite(value)){orderedQuantity+=value;orderQuantityRows++;}
-   }
+   const orderLines=parsePromoOpenOrderLines(detailText);
+   const orderedQuantity=orderLines.reduce((sum,row)=>sum+row.quantity,0);
+   const orderQuantityRows=orderLines.length;
    const lines=detailText.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
    const retour=lines.findIndex(x=>/^Retour$/i.test(x));
    const stockCandidate=retour>=0?lines[retour+1]||"": "";
@@ -541,6 +547,7 @@ async function storePromoPreview(request,env){
   return json({status:"preview_count_mismatch",supplier_count:suppliers.length,product_count:productCount,detail_count:detailCount,expected_product_count:Number(payload.summary?.productCount||0),imported:false},409);
  }
  const run=payload.checkpoint_run_id?{id:payload.checkpoint_run_id}:await insertRun(env,{grossiste_id:"e3841ec1-ceaa-4745-bd54-339fa3e196be",source:"browser",status:"needs_human",started_at:new Date().toISOString(),finished_at:new Date().toISOString(),rows_found:productCount,rows_matched:0,rows_unmatched:productCount,summary:"PROMO : aperçu brut préparé pour "+productCount+" produits. Ventes mensuelles laissées en attente de validation des en-têtes; aucun stock ni vente publié.",metadata:{provider:"promo",imported:false,review_required:true,supplier_count:suppliers.length,product_count:productCount,product_detail_count:detailCount,listing_complete:true,numeric_mapping_validated:false,extraction_method:"deterministic_raw_preview_no_ai_blocking"}});
+ await env.PROVISIT_DB.prepare("DELETE FROM grossiste_sync_preview_pages WHERE sync_run_id=? AND page_kind='promo_supplier_products'").bind(run.id).run();
  await savePreviewPages(env,run.id,pages,Number(payload.checkpoint_count||0));
  await patchRun(env,run.id,{status:"needs_human",finished_at:new Date().toISOString(),rows_found:productCount,rows_matched:0,rows_unmatched:productCount,summary:"PROMO : "+suppliers.length+" fournisseurs, "+productCount+" produits et "+detailCount+" fiches détaillées préparés pour validation. "+Number(payload.checkpoint_count||0)+" écrans bruts conservés; "+orderRowCount+" lignes de commandes M détectées. Ventes mensuelles non renseignées tant que leurs colonnes ne sont pas validées. Aucun import ni publication effectué.",metadata:{provider:"promo",imported:false,review_required:true,supplier_count:suppliers.length,product_count:productCount,product_detail_count:detailCount,checkpoint_count:Number(payload.checkpoint_count||0),order_rows_parsed:orderRowCount,numeric_mapping_validated:false,current_month_sales_mapping:"pending_header_validation",extraction_method:"deterministic_raw_preview_no_ai_blocking"}});
  return json({status:"preview_staged",run_id:run.id,supplier_count:suppliers.length,product_count:productCount,product_detail_count:detailCount,pages_saved:pages.length,order_rows_parsed:orderRowCount,imported:false,review_required:true,numeric_mapping_validated:false});
