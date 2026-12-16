@@ -481,13 +481,21 @@ export function parsePromoProductRows(text){
  }
  return rows;
 }
+export function isPromoSupplierComplete(supplier){
+ const listingText=(supplier?.productPages||[]).map(p=>p.content?.text||"").join("\n");
+ const products=[...new Map(parsePromoProductRows(listingText).map(p=>[p.code,p])).values()];
+ const details=Array.isArray(supplier?.productDetails)?supplier.productDetails:[];
+ const detailCodes=new Set(details.filter(d=>d?.detail_verified===true).map(d=>String(d.gtin||"")));
+ const expected=Number(supplier?.expectedProductCount);
+ return supplier?.listingComplete===true&&supplier?.detailsComplete===true&&Number.isFinite(expected)&&expected>0&&products.length===expected&&Number(supplier?.productCount)===expected&&details.length===expected&&detailCodes.size===expected&&products.every(p=>detailCodes.has(p.code));
+}
 async function storePromoPreview(request,env){
  if(!env.PROVISIT_DB)return json({status:"storage_not_configured",error:"D1 binding missing."},503);
  let payload;try{payload=await request.json()}catch{return json({status:"invalid_json"},400)}
  const suppliers=Array.isArray(payload?.supplierResults)?payload.supplierResults:[];
  if(!suppliers.length)return json({status:"empty_preview",error:"No supplier results supplied."},400);
  const expectedSupplierCount=Number(payload.summary?.supplierCount||0);
- if(payload.listingComplete!==true||payload.detailsComplete!==true||expectedSupplierCount!==suppliers.length||!suppliers.every(s=>s.listingComplete===true&&s.detailsComplete===true&&Number(s.productCount)>0&&Number(s.expectedProductCount)===Number(s.productCount)&&Array.isArray(s.productDetails)&&s.productDetails.length===s.productCount&&new Set(s.productDetails.map(d=>String(d.gtin||""))).size===s.productCount)){
+ if(payload.listingComplete!==true||payload.detailsComplete!==true||expectedSupplierCount!==suppliers.length||!suppliers.every(isPromoSupplierComplete)){
   return json({status:"incomplete_preview_not_staged",error:"Import staging requires every supplier listing and one verified detail capture for every product GTIN.",supplier_count:suppliers.length,expected_supplier_count:expectedSupplierCount,incomplete_suppliers:suppliers.filter(s=>!s.listingComplete||!s.detailsComplete||!Array.isArray(s.productDetails)||s.productDetails.length!==Number(s.productCount)).map(s=>({line:s.line,name:s.supplierName,expected:s.expectedProductCount,found:s.productCount,details:s.productDetails?.length||0,error:s.error||s.navigationError||null,detail_errors:s.detailErrors||[]}))},409);
  }
  const pages=[];let productCount=0,detailCount=0;const captureDate=String(payload.captureDate||payload.capturedAt||new Date().toISOString()).slice(0,10);
