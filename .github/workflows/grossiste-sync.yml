@@ -50,6 +50,40 @@ jobs:
       - name: Wait for temporary PROMO test deployment propagation
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[PROMO-RETRY]')
         run: sleep 15
+      - name: Wait for PROMO preview staging deployment propagation
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[PROMO-STAGING-FIX]')
+        run: sleep 15
+      - name: Re-stage saved PROMO capture without repeating portal collection
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[PROMO-STAGING-FIX]')
+        run: |
+          set -euo pipefail
+          mkdir -p promo-recovery
+          artifacts=$(curl --fail-with-body --silent --show-error --location --max-time 30 \
+            -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/editadigoun-cmd/Graal/actions/runs/49736891412/artifacts")
+          artifact_id=$(echo "$artifacts" | jq -r '.artifacts[] | select(.name == "grossiste-previews-49736891412") | .id' | head -n 1)
+          if [ -z "$artifact_id" ] || [ "$artifact_id" = "null" ]; then
+            echo "Saved PROMO capture artifact not found."
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error --location --max-time 60 \
+            -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/editadigoun-cmd/Graal/actions/artifacts/$artifact_id/zip" -o promo-recovery.zip
+          unzip -o promo-recovery.zip 'workers/grossiste-sync/promo-all-staged.json' -d promo-recovery >/dev/null
+          test -s promo-recovery/workers/grossiste-sync/promo-all-staged.json
+          echo "Recovered existing capture; no supplier portal login or new collection will run."
+          jq '{supplier_count:(.supplierResults|length),product_count:.summary.productCount,details:.summary.productDetails,checkpoint_count}' promo-recovery/workers/grossiste-sync/promo-all-staged.json
+          code=$(curl --silent --show-error --output promo-store-result.json --write-out "%{http_code}" --max-time 180 --connect-timeout 15 \
+            -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/store/promo/preview" \
+            -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" \
+            --data-binary @promo-recovery/workers/grossiste-sync/promo-all-staged.json)
+          echo "PROMO preview staging HTTP status: $code"
+          cat promo-store-result.json
+          test "$code" = "200"
+          jq -e '.status == "preview_staged" and .product_count == 26 and .imported == false' promo-store-result.json
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SYNC_TOKEN: ${{ secrets.PROVISIT_SYNC_TOKEN }}
       - name: Inspect UBIPHARM portal (read-only)
         if: github.event_name == 'workflow_dispatch'
         run: |
