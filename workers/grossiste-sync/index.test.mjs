@@ -1,7 +1,7 @@
 import test from "node:test";
 // Regression coverage for PROMO numeric parsing and supplier listings.
 import assert from "node:assert/strict";
-import worker, { parseUbipharmRows, parseUbipharmStockRows, buildUbipharmSnapshotRows, normalizePromoHeader, parsePromoNumber, parsePromoProductRows, parsePromoSupplierRows, parsePromoOpenOrderLines, isPromoSupplierComplete, getPromoLoginFailure } from "./index.mjs";
+import worker, { parseUbipharmRows, parseUbipharmStockRows, buildUbipharmSnapshotRows, normalizePromoHeader, parsePromoNumber, parsePromoListingMetrics, parsePromoProductRows, parsePromoSupplierRows, parsePromoOpenOrderLines, isPromoSupplierComplete, getPromoLoginFailure } from "./index.mjs";
 const env = { SYNC_TOKEN: "test-token" };
 const req = (path, method="GET", token=null) => new Request("https://sync.example"+path, { method, headers: token ? {authorization:"Bearer "+token} : {} });
 test("health endpoint reports UBIPHARM read-only extraction mode", async () => { const res=await worker.fetch(req("/health"),env); const data=await res.json(); assert.equal(res.status,200); assert.equal(data.mode,"read-only-portal-extraction"); assert.equal(data.provider,"ubipharm"); });
@@ -56,6 +56,15 @@ test("PROMO numeric parser preserves zeroes and whitespace thousands",()=>{
  assert.equal(parsePromoNumber("1\u00a0304"),1304);
  assert.equal(parsePromoNumber("12,5"),12.5);
  assert.equal(parsePromoNumber(""),null);
+});
+test("PROMO listing metrics skips CIP/ACL and reads current month sales",()=>{
+ const metrics=parsePromoListingMetrics(["836","3","0","842","1157","1254651","811","373","663","1061","698","675"]);
+ assert.equal(metrics.stock_total,836);
+ assert.equal(metrics.cip_acl_code,"1254651");
+ assert.equal(metrics.current_month_sales,1061);
+ assert.equal(metrics.average_sales_3_months,698);
+ assert.equal(metrics.average_sales_12_months,675);
+ assert.deepEqual(metrics.monthly_sales,{m_minus_7:3,m_minus_6:0,m_minus_5:842,m_minus_4:1157,m_minus_3:811,m_minus_2:373,m_minus_1:663});
 });
 test("PROMO parser detects M orders when mode shares a segment with order reference",()=>{
  const text="16.0.5376\nM ! 3/09/26 ! 1.344 ! 16.0.1.798 ! CO ! 25/10/26 ! ! 16.0.5434\nM ! 13/10/26 ! 992 !";
