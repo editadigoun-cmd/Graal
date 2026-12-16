@@ -25,7 +25,7 @@ const inputs=[...document.querySelectorAll("input,select,textarea")].filter(v).m
 const forms=[...document.querySelectorAll("form")].filter(v).map(f=>({actionPath:path(f.action),method:(f.method||"get").toUpperCase(),onsubmit:f.getAttribute("onsubmit")||"",fields:[...f.querySelectorAll("input,select,textarea")].map(e=>({name:e.name||"",id:e.id||"",type:e.type||e.tagName.toLowerCase(),valueLength:(e.value||"").length}))})).slice(0,10);
 const buttons=[...document.querySelectorAll("form button,form input[type=button],form input[type=submit]")].filter(v).map((b,i)=>({index:i,type:b.type||"",text:(b.innerText||b.textContent||"").trim().slice(0,100),value:b.value||"",name:b.name||"",id:b.id||"",onclick:b.getAttribute("onclick")||"",disabled:!!b.disabled})).slice(0,15);
 const bodyText=(document.body?.innerText||"").trim();const txt=bodyText.toLowerCase();return{title:document.title,url:location.href,headings,links,tables,inputs,forms,buttons,bodyTextExcerpt:bodyText.slice(0,2200),loginVisible:[...document.querySelectorAll('input[type="password"]')].some(v),verificationRequired:/captcha|code de vérification|verification code|otp|authentification à deux facteurs|two.factor/.test(txt),pageTextSignals:["vente","statistique","laboratoire","produit","commande","facture","export","rapport","historique","dashboard"].filter(w=>txt.includes(w))}})}
-async function extractPage(page){return page.evaluate(()=>{const visible=e=>!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);const tables=[...document.querySelectorAll("table")].filter(visible).map((t,index)=>{const rows=[...t.querySelectorAll("tr")].filter(visible).map(tr=>[...tr.querySelectorAll("th,td")].map(td=>(td.innerText||td.textContent||"").trim().replace(/\\s+/g," ").slice(0,500))).filter(r=>r.length);return{index:index+1,headers:rows[0]||[],rows:rows.slice(1,501),truncated:rows.length>501}}).filter(t=>t.rows.length);
+async function extractPage(page){return page.evaluate(()=>{const visible=e=>!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);const tables=[...document.querySelectorAll("table")].filter(visible).map((t,index)=>{const rows=[...t.querySelectorAll("tr")].filter(visible).map(tr=>[...tr.querySelectorAll("th,td")].map(td=>(td.innerText||td.textContent||"").trim().replace(/\s+/g," ").slice(0,500))).filter(r=>r.length);return{index:index+1,headers:rows[0]||[],rows:rows.slice(1,501),truncated:rows.length>501}}).filter(t=>t.rows.length);
 const text=(document.body?.innerText||"").trim().slice(0,12000);
 const links=[...document.querySelectorAll("a")].filter(visible).map(a=>({text:(a.innerText||a.textContent||"").trim().slice(0,120),url:a.href})).filter(a=>a.text&&/^https?:/.test(a.url)).slice(0,100);
 const downloads=[...document.querySelectorAll("a[href],button")].filter(visible).map(e=>({label:(e.innerText||e.textContent||"").trim().slice(0,120),url:e.href||"",download:e.getAttribute("download")||"",type:e.getAttribute("type")||""})).filter(x=>/pdf|csv|excel|export|télécharg|download|rapport/i.test(x.label+" "+x.url+" "+x.download)).slice(0,50);
@@ -277,9 +277,9 @@ if(route==="/inspect/promo/authenticated"){
      break;
     }
     const detail=await snapshot("promo_supplier_"+line+"_product_"+product.code+"_detail",line);
-    const detailText=String(detail.page.text||"").replace(/\\u00a0/g," ");
-    const normalizedDetail=detailText.normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase();
-    const normalizedName=String(product.designation||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase().replace(/\\s+/g," ").trim();
+    const detailText=String(detail.page.text||"").replace(/\u00a0/g," ");
+    const normalizedDetail=detailText.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+    const normalizedName=String(product.designation||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/\s+/g," ").trim();
     const identityMatched=detailText.includes(product.code)||(normalizedName.length>=8&&normalizedDetail.includes(normalizedName));
     const isStillListing=parsePromoProductRows(detailText).length>0;
     const detailScreenVerified=identityMatched&&!isStillListing;
