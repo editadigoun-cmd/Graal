@@ -460,13 +460,16 @@ export function parsePromoNumber(value){
  return Number.isFinite(number)&&number>=0?number:null;
 }
 export function parsePromoSupplierRows(text){
+ const lines=String(text||"").replace(/\u00a0/g," ").split(/\r?\n/).map(value=>value.trim()).filter(Boolean);
  const rows=[];
- for(const raw of String(text||"").replace(/\u00a0/g," ").split(/\r?\n/)){
-  const line=raw.trim();
-  const match=line.match(/^(\d{1,2})\s+(.+?)\s+[—–-]\s+(\d{3,5})\s+[—–-]\s+(\d{3})\s+[—–-]\s+([A-Z])$/);
-  if(!match)continue;
-  const [,lineNumber,rawName,code,suffix,status]=match;
-  rows.push({line:Number(lineNumber),name:rawName.replace(/\s+P$/i,"").trim(),code,suffix,status,raw:line});
+ for(let i=0;i<lines.length;i++){
+  const inline=lines[i].match(/^(\d{1,2})\s+(.+?)\s+[—–-]\s+(\d{3,5})\s+[—–-]\s+(\d{3})\s+[—–-]\s+([A-Z])$/);
+  if(inline){const [,lineNumber,rawName,code,suffix,status]=inline;rows.push({line:Number(lineNumber),name:rawName.replace(/\s+P$/i,"").trim(),code,suffix,status,raw:lines[i]});continue;}
+  if(!/^\d{1,2}$/.test(lines[i]))continue;
+  const lineNumber=Number(lines[i]),rawName=lines[i+1]||"",code=lines[i+2]||"",suffix=lines[i+3]||"",status=lines[i+4]||"";
+  if(!rawName||!/^[A-Z0-9]{3,5}$/.test(code)||!/^\d{3}$/.test(suffix)||!/^[A-Z]$/.test(status))continue;
+  rows.push({line:lineNumber,name:rawName.replace(/\s+P$/i,"").trim(),code,suffix,status,raw:lines.slice(i,i+5).join(" | ")});
+  i+=4;
  }
  return [...new Map(rows.map(row=>[row.line,row])).values()].sort((a,b)=>a.line-b.line);
 }
