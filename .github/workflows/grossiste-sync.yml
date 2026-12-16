@@ -76,7 +76,7 @@ jobs:
           code=$(curl --silent --show-error --output promo-store-result.json --write-out "%{http_code}" --max-time 180 --connect-timeout 15 \
             -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/store/promo/preview" \
             -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" \
-            --data-binary @promo-recovery/workers/grossiste-sync/promo-all-staged.json)
+            --data-binary @promo-recovery/promo-all-staged.json)
           echo "PROMO preview staging HTTP status: $code"
           cat promo-store-result.json
           test "$code" = "200"
