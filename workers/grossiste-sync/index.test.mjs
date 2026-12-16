@@ -90,6 +90,25 @@ test("PROMO completeness requires one verified detail for every listed GTIN",()=
  assert.equal(isPromoSupplierComplete({...base,productDetails:[{gtin:"0000000000000",detail_verified:true}]}),false);
  assert.equal(isPromoSupplierComplete({...base,productDetails:[{gtin:"9100001254651",detail_verified:false}]}),false);
 });
+test("PROMO supplier parser reads the portal's vertical five-line supplier rows",()=>{
+ const text=["Choix N° de ligne :","ENTREE","STATISTIQUES FOURNISSEURS","C1","Retour",
+ "1","STOCKPHARMA P","996","000","N",
+ "2","STOCKPHARMA P","996","059","N",
+ "3","OZONE/HEALTH AFRICA LTD SARL","4753","000","N",
+ "4","PIEX","6743","059","N",
+ "5","TEDIS","8948","000","N",
+ "6","TEDIS","8948","059","N"].join("\n");
+ const rows=parsePromoSupplierRows(text);
+ assert.equal(rows.length,6);
+ assert.deepEqual(rows.map(r=>[r.line,r.name,r.code,r.suffix,r.status]),[
+  [1,"STOCKPHARMA","996","000","N"],
+  [2,"STOCKPHARMA","996","059","N"],
+  [3,"OZONE/HEALTH AFRICA LTD SARL","4753","000","N"],
+  [4,"PIEX","6743","059","N"],
+  [5,"TEDIS","8948","000","N"],
+  [6,"TEDIS","8948","059","N"]
+ ]);
+});
 test("PROMO listing parser keeps zero-valued numeric columns and GTIN",()=>{
  const text=[
   "STOCKPHARMA","C9","Choix N° de ligne :","ENTREE",
