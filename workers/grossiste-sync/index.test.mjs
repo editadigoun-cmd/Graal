@@ -1,7 +1,7 @@
 import test from "node:test";
 // Regression coverage for PROMO numeric parsing and supplier listings.
 import assert from "node:assert/strict";
-import worker, { parseUbipharmRows, parseUbipharmStockRows, buildUbipharmSnapshotRows, normalizePromoHeader, parsePromoNumber, parsePromoProductRows, parsePromoSupplierRows, isPromoSupplierComplete, getPromoLoginFailure } from "./index.mjs";
+import worker, { parseUbipharmRows, parseUbipharmStockRows, buildUbipharmSnapshotRows, normalizePromoHeader, parsePromoNumber, parsePromoProductRows, parsePromoSupplierRows, parsePromoOpenOrderLines, isPromoSupplierComplete, getPromoLoginFailure } from "./index.mjs";
 const env = { SYNC_TOKEN: "test-token" };
 const req = (path, method="GET", token=null) => new Request("https://sync.example"+path, { method, headers: token ? {authorization:"Bearer "+token} : {} });
 test("health endpoint reports UBIPHARM read-only extraction mode", async () => { const res=await worker.fetch(req("/health"),env); const data=await res.json(); assert.equal(res.status,200); assert.equal(data.mode,"read-only-portal-extraction"); assert.equal(data.provider,"ubipharm"); });
@@ -56,6 +56,12 @@ test("PROMO numeric parser preserves zeroes and whitespace thousands",()=>{
  assert.equal(parsePromoNumber("1\u00a0304"),1304);
  assert.equal(parsePromoNumber("12,5"),12.5);
  assert.equal(parsePromoNumber(""),null);
+});
+test("PROMO parser detects M orders when mode shares a segment with order reference",()=>{
+ const text="16.0.5376\nM ! 3/09/26 ! 1.344 ! 16.0.1.798 ! CO ! 25/10/26 ! ! 16.0.5434\nM ! 13/10/26 ! 992 !";
+ const rows=parsePromoOpenOrderLines(text);
+ assert.equal(rows.length,2);
+ assert.deepEqual(rows.map(x=>x.quantity),[1344,992]);
 });
 test("PROMO header normalization handles accents",()=>{
  assert.equal(normalizePromoHeader("Quantité commandée"),"quantite commandee");
