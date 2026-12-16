@@ -466,6 +466,10 @@ export function parsePromoOpenOrderLines(text){
 export function normalizePromoHeader(value){
  return String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
 }
+export function parsePromoListingMetrics(values){
+ const numeric=(index)=>parsePromoNumber(values?.[index]);
+ return {stock_total:numeric(0),monthly_sales:{m_minus_7:numeric(1),m_minus_6:numeric(2),m_minus_5:numeric(3),m_minus_4:numeric(4),m_minus_3:numeric(6),m_minus_2:numeric(7),m_minus_1:numeric(8)},cip_acl_code:values?.[5]||null,current_month_sales:numeric(9),average_sales_3_months:numeric(10),average_sales_12_months:numeric(11)};
+}
 export function parsePromoNumber(value){
  const raw=String(value??"").replace(/[\s\u00a0]/g,"").replace(",",".");
  if(!raw)return null;
@@ -537,9 +541,8 @@ async function storePromoPreview(request,env){
    const detail=details.find(x=>String(x.gtin)===String(p.code));
    const listingStock=parsePromoNumber(p.values?.[0]);
    const detailStock=detail?.stock_total??null;
-   const numeric=(index)=>parsePromoNumber(p.values?.[index]);
-   const currentMonthSales=numeric(9),average3Months=numeric(10),average12Months=numeric(11);
-   return {...p,stock_total:detailStock??listingStock,stock_total_status:detailStock!==null?"detail_stock_line":"listing_total_stock_first_numeric_value",monthly_sales:{m_minus_7:numeric(1),m_minus_6:numeric(2),m_minus_5:numeric(3),m_minus_4:numeric(4),m_minus_3:numeric(6),m_minus_2:numeric(7),m_minus_1:numeric(8)},current_month_sales:currentMonthSales,current_month_sales_status:currentMonthSales!==null?"listing_column_vente_du_mois_en_cours":"missing_listing_value",average_sales_3_months:average3Months,average_sales_12_months:average12Months,monthly_values_raw:p.values||[],cip_acl_code:p.values?.[5]||null,open_orders_quantity:detail?.open_orders_quantity??null,open_orders_quantity_status:detail?.open_orders_quantity_status||"detail_not_found"};
+   const metrics=parsePromoListingMetrics(p.values);
+   return {...p,...metrics,stock_total:detailStock??metrics.stock_total??listingStock,stock_total_status:detailStock!==null?"detail_stock_line":"listing_total_stock_first_numeric_value",current_month_sales_status:metrics.current_month_sales!==null?"listing_column_vente_du_mois_en_cours":"missing_listing_value",monthly_values_raw:p.values||[],open_orders_quantity:detail?.open_orders_quantity??null,open_orders_quantity_status:detail?.open_orders_quantity_status||"detail_not_found"};
   });
   productCount+=products.length;detailCount+=details.length;
   orderRowCount+=details.reduce((n,x)=>n+(x.open_order_quantity_rows||0),0);
