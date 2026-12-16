@@ -1,4 +1,5 @@
 name: Publish Provisit OTA to Cloudflare
+# Manual publication trigger requested on 2026-12-16.
 
 concurrency:
   group: provisit-cloudflare-ota
