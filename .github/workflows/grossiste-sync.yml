@@ -69,10 +69,10 @@ jobs:
           curl --fail-with-body --silent --show-error --location --max-time 60 \
             -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/editadigoun-cmd/Graal/actions/artifacts/$artifact_id/zip" -o promo-recovery.zip
-          unzip -o promo-recovery.zip 'workers/grossiste-sync/promo-all-staged.json' -d promo-recovery >/dev/null
-          test -s promo-recovery/workers/grossiste-sync/promo-all-staged.json
+          unzip -o promo-recovery.zip 'promo-all-staged.json' -d promo-recovery >/dev/null
+          test -s promo-recovery/promo-all-staged.json
           echo "Recovered existing capture; no supplier portal login or new collection will run."
-          jq '{supplier_count:(.supplierResults|length),product_count:.summary.productCount,details:.summary.productDetails,checkpoint_count}' promo-recovery/workers/grossiste-sync/promo-all-staged.json
+          jq '{supplier_count:(.supplierResults|length),product_count:.summary.productCount,details:.summary.productDetails,checkpoint_count}' promo-recovery/promo-all-staged.json
           code=$(curl --silent --show-error --output promo-store-result.json --write-out "%{http_code}" --max-time 180 --connect-timeout 15 \
             -X POST "https://provisit-grossiste-sync.ccds22431.workers.dev/store/promo/preview" \
             -H "Authorization: Bearer $SYNC_TOKEN" -H "Content-Type: application/json" \
