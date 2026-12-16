@@ -41,7 +41,7 @@ async function clickLabel(page,pattern,label){
   const els=page.locator('button:visible,input[type="button"]:visible,input[type="submit"]:visible,a:visible');
   for(let i=0,n=await els.count();i<n;i++){
     const el=els.nth(i),m=await el.evaluate(e=>({text:(e.innerText||e.textContent||"").trim(),value:e.value||""}));
-    if(pattern.test(m.text+" "+m.value)){await el.click({timeout:12000});await page.waitForTimeout(650);return true;}
+    if(pattern.test((m.text+" "+m.value).trim())){await el.click({timeout:12000});await page.waitForTimeout(650);return true;}
   }
   console.log("Bouton non trouvé :",label);return false;
 }
