@@ -1,5 +1,5 @@
 name: Deploy Provisit UBIPHARM Sync Worker
-# PROMO-STAGING-FIX: replay saved PROMO capture after deterministic staging and order parser corrections.
+# PROMO-STAGING-FIX: replay saved PROMO capture with verified current-month sales mapping.
 on:
   push:
     branches: [main]
