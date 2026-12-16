@@ -501,69 +501,49 @@ async function storePromoPreview(request,env){
  if(payload.listingComplete!==true||payload.detailsComplete!==true||expectedSupplierCount!==suppliers.length||!suppliers.every(isPromoSupplierComplete)){
   return json({status:"incomplete_preview_not_staged",error:"Import staging requires every supplier listing and one verified detail capture for every product GTIN.",supplier_count:suppliers.length,expected_supplier_count:expectedSupplierCount,incomplete_suppliers:suppliers.filter(s=>!s.listingComplete||!s.detailsComplete||!Array.isArray(s.productDetails)||s.productDetails.length!==Number(s.productCount)).map(s=>({line:s.line,name:s.supplierName,expected:s.expectedProductCount,found:s.productCount,details:s.productDetails?.length||0,error:s.error||s.navigationError||null,detail_errors:s.detailErrors||[]}))},409);
  }
- const pages=[];let productCount=0,detailCount=0;const captureDate=String(payload.captureDate||payload.capturedAt||new Date().toISOString()).slice(0,10);
+ // Stage the already captured data synchronously. AI column mapping is deliberately
+ // excluded from this request: a slow inference must never prevent raw preview rows
+ // from being saved. Ambiguous sales columns remain null until independently verified.
+ const pages=[];let productCount=0,detailCount=0,orderRowCount=0;
+ const captureDate=String(payload.captureDate||payload.capturedAt||new Date().toISOString()).slice(0,10);
  for(const supplier of suppliers){
   const listing=supplier.productPages?.map(p=>p.content?.text||"").join("\n")||"";
-  const listingTables=supplier.productPages?.flatMap(p=>p.content?.tables||[])||[];
-  const products=[...new Map(parsePromoProductRows(listing).map(p=>[p.code,p])).values()].map(p=>{
-   let stock=parsePromoNumber(p.values?.[0]),currentSales=null,currentSalesStatus="missing_listing_column",monthly={};
-   for(const table of listingTables){
-    const headers=(table.headers||[]).map(normalizePromoHeader);
-    const stockIndex=headers.findIndex(h=>h==="total stock"||h==="stock total");
-    const currentIndex=headers.findIndex(h=>h==="vente du mois en cours"||h==="ventes du mois en cours");
-    const row=(table.rows||[]).find(r=>(r||[]).some(cell=>String(cell||"").includes(p.code)));
-    if(!row)continue;
-    if(stockIndex>=0)stock=parsePromoNumber(row[stockIndex]);
-    if(currentIndex>=0){currentSales=parsePromoNumber(row[currentIndex]);currentSalesStatus="mapped_from_live_listing_header";}
-    const monthHeaders=["m 7","m 6","m 5","m 4","m 3","m 2","m 1","co","vente du mois en cours","vente moyenne sur 3 mois","12 mois"];
-    for(const h of monthHeaders){const i=headers.findIndex(x=>x===h);if(i>=0)monthly[h]=row[i]??null;}
-    break;
-   }
-   return {...p,stock_total:stock,current_month_sales:currentSales,current_month_sales_status:currentSalesStatus,monthly_values:Object.keys(monthly).length?monthly:null};
-  });
-  const aiColumnMaps=await aiMapPromoDetails(env,supplier.productDetails||[],captureDate);
+  const parsedProducts=[...new Map(parsePromoProductRows(listing).map(p=>[p.code,p])).values()];
   const details=(supplier.productDetails||[]).map(d=>{
-   const text=String(d.detail?.text||"").replace(/\u00a0/g," ");
-   const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+   const detailText=String(d.detail?.text||"").replace(/\u00a0/g," ");
+   const segments=detailText.split("!").map(x=>x.trim());
+   let orderedQuantity=0,orderQuantityRows=0;
+   for(let i=0;i<segments.length-2;i++){
+    if(!/^M$/i.test(segments[i]))continue;
+    if(!/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(segments[i+1]))continue;
+    const raw=segments[i+2].replace(/[\s,]/g,"");
+    if(!/^\d+(?:\.\d{3})*$|^\d+$/.test(raw))continue;
+    const value=Number(raw.replace(/\./g,""));
+    if(Number.isFinite(value)){orderedQuantity+=value;orderQuantityRows++;}
+   }
+   const lines=detailText.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
    const retour=lines.findIndex(x=>/^Retour$/i.test(x));
-   const stockNext=retour>=0?lines[retour+1]||null:null;const stockRaw=stockNext&&/^\d[\d ]*$/.test(stockNext)?stockNext:null;
-   const orderTables=d.detail?.tables||[];
-   const normalizeHeader=value=>String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
-   let orderedQuantity=0,orderedQuantityFound=false,orderQuantityRows=0;
-   for(const table of orderTables){
-    const headers=(table.headers||[]).map(normalizeHeader);
-    const quantityIndex=headers.findIndex(h=>h==="commande quantite"||h==="commandee quantite"||h==="quantite commandee"||h==="qte commandee"||h==="commande qte"||h.includes("commande")&&h.includes("quantite"));
-    if(quantityIndex<0)continue;
-    for(const row of table.rows||[]){const raw=String(row[quantityIndex]??"").replace(/\s/g,"").replace(",",".");const value=Number(raw);if(raw!==""&&Number.isFinite(value)){orderedQuantity+=value;orderQuantityRows++;orderedQuantityFound=true;}}
-   }
-   if(!orderedQuantityFound){
-    const segments=text.split("!").map(x=>x.trim());
-    for(let i=0;i<segments.length-2;i++){
-     if(!/\bM\s*$/i.test(segments[i]))continue;
-     if(!/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(segments[i+1]))continue;
-     const raw=segments[i+2].replace(/\s/g,"").replace(/,/g,"");
-     if(!/^\d+(?:\.\d{3})*$|^\d+$/.test(raw))continue;
-     const value=Number(raw.replace(/\./g,""));
-     if(Number.isFinite(value)){orderedQuantity+=value;orderQuantityRows++;orderedQuantityFound=true;}
-    }
-    const hasOrdersHeader=/Commande\(s\)\s*en cours/i.test(text)||/Commande\(s\) en cours/i.test(text);
-    if(!orderedQuantityFound&&hasOrdersHeader){orderedQuantity=0;orderedQuantityFound=true;}
-   }
-   const aiMap=aiColumnMaps.get(String(d.gtin||""));
-   const listingProduct=products.find(p=>String(p.code)===String(d.gtin||""));
-   const detailStock=stockRaw!==null?Number(stockRaw.replace(/\s/g,"")):null;
-   const trustedStock=aiMap?.stock_total?.value??detailStock??listingProduct?.stock_total??null;
-   const trustedMonth=aiMap?.current_month_sales?.value??listingProduct?.current_month_sales??null;
-   const trustedOrders=aiMap?.open_orders_quantity?.value??(orderedQuantityFound?orderedQuantity:null);
-   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:text,detail_tables:d.detail?.tables||[],stock_total:trustedStock,current_month_sales:trustedMonth,current_month_sales_status:aiMap?.current_month_sales?"ai_verified_column_mapping":listingProduct?.current_month_sales_status||"needs_column_verification",m1_previous_month_sales:parsePromoNumber(listingProduct?.monthly_values?.["m 1"]??null),stock_total_status:aiMap?.stock_total?"ai_verified_column_mapping":stockRaw!==null?"detail_stock_line":listingProduct?.stock_total!=null?"listing_first_numeric_column":"needs_column_verification",open_orders_quantity:trustedOrders,open_orders_quantity_status:aiMap?.open_orders_quantity?"ai_verified_column_mapping":orderedQuantityFound?"summed_commanded_quantity":"commanded_quantity_column_not_found",open_order_quantity_rows:orderQuantityRows,ai_column_evidence:aiMap||null};
+   const stockCandidate=retour>=0?lines[retour+1]||"": "";
+   const detailStock=/^\d[\d ]*$/.test(stockCandidate)?Number(stockCandidate.replace(/\s/g,"")):null;
+   return {gtin:d.gtin||null,page:d.page,row:d.row,detail_text:detailText,detail_tables:d.detail?.tables||[],stock_total:detailStock,stock_total_status:detailStock!==null?"detail_stock_line":"fallback_to_listing_total_stock",current_month_sales:null,current_month_sales_status:"pending_header_validation",open_orders_quantity:orderQuantityRows?orderedQuantity:null,open_orders_quantity_status:orderQuantityRows?"summed_M_order_lines":"no_M_order_line_captured",open_order_quantity_rows:orderQuantityRows};
+  });
+  const products=parsedProducts.map(p=>{
+   const detail=details.find(x=>String(x.gtin)===String(p.code));
+   const listingStock=parsePromoNumber(p.values?.[0]);
+   const detailStock=detail?.stock_total??null;
+   return {...p,stock_total:detailStock??listingStock,stock_total_status:detailStock!==null?"detail_stock_line":"listing_total_stock_first_numeric_value",current_month_sales:null,current_month_sales_status:"pending_header_validation",monthly_values_raw:p.values||[],open_orders_quantity:detail?.open_orders_quantity??null,open_orders_quantity_status:detail?.open_orders_quantity_status||"detail_not_found"};
   });
   productCount+=products.length;detailCount+=details.length;
-  pages.push({url:PROMO_PORTAL,title:supplier.supplierName||("PROMO fournisseur "+supplier.line),page_kind:"promo_supplier_products",provider:"promo",raw_text:products.map(p=>[p.index,p.code,p.designation,...p.values].join(" ")).join("\n"),supplier_line:supplier.line,supplier_name:supplier.supplierName||null,supplier_page_text:supplier.supplierPage?.text||"",listing_page_text:supplier.productPages?.map(p=>p.content?.text||"").join("\n--- PAGE ---\n")||"",listing_fields:supplier.productPages?.flatMap(p=>p.content?.formFields||[])||[],supplier_suffix:supplier.supplierSuffix||null,expected_product_count:supplier.expectedProductCount??null,listing_complete:supplier.listingComplete===true,products,product_details:details,product_page_count:(supplier.productPages||[]).length,detail_count:details.length});
+  orderRowCount+=details.reduce((n,x)=>n+(x.open_order_quantity_rows||0),0);
+  pages.push({url:PROMO_PORTAL,title:supplier.supplierName||("PROMO fournisseur "+supplier.line),page_kind:"promo_supplier_products",provider:"promo",raw_text:products.map(p=>[p.index,p.code,p.designation,...p.values].join(" ")).join("\n"),supplier_line:supplier.line,supplier_name:supplier.supplierName||null,supplier_page_text:supplier.supplierPage?.text||"",listing_page_text:supplier.productPages?.map(p=>p.content?.text||"").join("\n--- PAGE ---\n")||"",listing_fields:supplier.productPages?.flatMap(p=>p.content?.formFields||[])||[],supplier_suffix:supplier.supplierSuffix||null,expected_product_count:supplier.expectedProductCount??null,listing_complete:supplier.listingComplete===true,products,product_details:details,product_page_count:(supplier.productPages||[]).length,detail_count:details.length,capture_date:captureDate,numeric_mapping_validated:false});
  }
- const run=payload.checkpoint_run_id?{id:payload.checkpoint_run_id}:await insertRun(env,{grossiste_id:"e3841ec1-ceaa-4745-bd54-339fa3e196be",source:"browser",status:"needs_human",started_at:new Date().toISOString(),finished_at:new Date().toISOString(),rows_found:productCount,rows_matched:0,rows_unmatched:productCount,summary:"PROMO : "+suppliers.length+" lignes fournisseurs complètes, "+productCount+" produits capturés depuis les listes détaillées (toutes les colonnes brutes conservées). Aperçu en attente de validation humaine; aucun stock ni vente publié.",metadata:{provider:"promo",imported:false,review_required:true,supplier_count:suppliers.length,product_count:productCount,product_detail_count:detailCount,listing_complete:true,numeric_mapping_validated:false,extraction_method:"authenticated_supplier_listing_full_capture"}});
+ if(productCount!==Number(payload.summary?.productCount||0)||detailCount!==productCount){
+  return json({status:"preview_count_mismatch",supplier_count:suppliers.length,product_count:productCount,detail_count:detailCount,expected_product_count:Number(payload.summary?.productCount||0),imported:false},409);
+ }
+ const run=payload.checkpoint_run_id?{id:payload.checkpoint_run_id}:await insertRun(env,{grossiste_id:"e3841ec1-ceaa-4745-bd54-339fa3e196be",source:"browser",status:"needs_human",started_at:new Date().toISOString(),finished_at:new Date().toISOString(),rows_found:productCount,rows_matched:0,rows_unmatched:productCount,summary:"PROMO : aperçu brut préparé pour "+productCount+" produits. Ventes mensuelles laissées en attente de validation des en-têtes; aucun stock ni vente publié.",metadata:{provider:"promo",imported:false,review_required:true,supplier_count:suppliers.length,product_count:productCount,product_detail_count:detailCount,listing_complete:true,numeric_mapping_validated:false,extraction_method:"deterministic_raw_preview_no_ai_blocking"}});
  await savePreviewPages(env,run.id,pages,Number(payload.checkpoint_count||0));
- await patchRun(env,run.id,{status:"needs_human",finished_at:new Date().toISOString(),rows_found:productCount,rows_matched:0,rows_unmatched:productCount,summary:"PROMO : "+suppliers.length+" lignes fournisseurs complètes, "+productCount+" produits capturés depuis les listes détaillées (toutes les colonnes brutes conservées). "+Number(payload.checkpoint_count||0)+" écrans intermédiaires conservés. Aperçu en attente de validation humaine; aucun stock ni vente publié.",metadata:{provider:"promo",imported:false,review_required:true,supplier_count:suppliers.length,product_count:productCount,product_detail_count:detailCount,checkpoint_count:Number(payload.checkpoint_count||0),listing_complete:true,numeric_mapping_validated:false,extraction_method:"authenticated_supplier_listing_full_capture"}});
- return json({status:"preview_staged",run_id:run.id,supplier_count:suppliers.length,product_count:productCount,product_detail_count:detailCount,pages_saved:pages.length,imported:false,review_required:true});
+ await patchRun(env,run.id,{status:"needs_human",finished_at:new Date().toISOString(),rows_found:productCount,rows_matched:0,rows_unmatched:productCount,summary:"PROMO : "+suppliers.length+" fournisseurs, "+productCount+" produits et "+detailCount+" fiches détaillées préparés pour validation. "+Number(payload.checkpoint_count||0)+" écrans bruts conservés; "+orderRowCount+" lignes de commandes M détectées. Ventes mensuelles non renseignées tant que leurs colonnes ne sont pas validées. Aucun import ni publication effectué.",metadata:{provider:"promo",imported:false,review_required:true,supplier_count:suppliers.length,product_count:productCount,product_detail_count:detailCount,checkpoint_count:Number(payload.checkpoint_count||0),order_rows_parsed:orderRowCount,numeric_mapping_validated:false,current_month_sales_mapping:"pending_header_validation",extraction_method:"deterministic_raw_preview_no_ai_blocking"}});
+ return json({status:"preview_staged",run_id:run.id,supplier_count:suppliers.length,product_count:productCount,product_detail_count:detailCount,pages_saved:pages.length,order_rows_parsed:orderRowCount,imported:false,review_required:true,numeric_mapping_validated:false});
 }
 export function parseUbipharmStockRows(payload) {
  const out=[];
