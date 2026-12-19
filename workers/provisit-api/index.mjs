@@ -1939,9 +1939,13 @@ async function vmDashboard(request, env, origin) {
 async function saveManagementClient(request, env, origin) {
   const session = await authenticatedSession(request, env);
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
-  if (session.role !== "admin") return json({ error: "role_not_allowed" }, 403, origin);
+  const isAdmin = session.role === "admin";
+  const isSupervisor = session.role === "superviseur";
+  if (!isAdmin && !isSupervisor) return json({ error: "role_not_allowed" }, 403, origin);
+
   const body = await requestJson(request);
   if (body?.action === "assign") {
+    if (!isAdmin) return json({ error: "role_not_allowed" }, 403, origin);
     const ids = Array.isArray(body.ids) ? [...new Set(body.ids.filter(v => typeof v === "string"))] : [];
     const vmId = typeof body.vm_id === "string" ? body.vm_id : "";
     if (!ids.length || ids.length > 500 || !vmId) return json({ error: "invalid_assignment" }, 400, origin);
@@ -1957,42 +1961,76 @@ async function saveManagementClient(request, env, origin) {
     await env.PROVISIT_DB.batch(statements);
     return json({ ok: true, count: ids.length }, 200, origin);
   }
-  const id = typeof body?.id === "string" && body.id ? body.id : crypto.randomUUID();
+
+  const editing = typeof body?.id === "string" && !!body.id;
+  if (isSupervisor && editing) return json({ error: "supervisor_create_only" }, 403, origin);
+
+  const id = editing ? body.id : crypto.randomUUID();
   const p = body?.client || {};
   const nom = typeof p.nom === "string" ? p.nom.trim() : "";
   const specialite = typeof p.specialite === "string" ? p.specialite : "";
   const potentiel = typeof p.potentiel === "string" ? p.potentiel : "";
   const secteur = typeof p.secteur === "string" ? p.secteur : "";
   const frequency = Number(p.frequence_visite_mensuelle);
-  if (!nom || nom.length > 200 || !specialite || !potentiel || !secteur || !Number.isFinite(frequency) || frequency < 0 || frequency > 31) {
-    return json({ error: "invalid_client_data" }, 400, origin);
+  if (!nom || nom.length > 200 || !specialite || !potentiel || !secteur || !Number.isFinite(frequency) || frequency < 1 || frequency > 31) {
+    return json({ error: "invalid_client_data", message: "Vérifiez le nom, la spécialité, le potentiel, le secteur et la fréquence mensuelle." }, 400, origin);
   }
   const nullable = value => typeof value === "string" && value.trim() ? value.trim() : null;
   const values = [nom, nullable(p.centre), specialite, potentiel, nullable(p.categorie), secteur,
     nullable(p.jour_heure_habituel), nullable(p.contacts), nullable(p.observations), frequency];
-  const exists = body?.id ? await env.PROVISIT_DB.prepare("SELECT id FROM clients WHERE id = ?").bind(id).first() : null;
-  if (body?.id && !exists) return json({ error: "client_not_found" }, 404, origin);
-  const statements = [body?.id
-    ? env.PROVISIT_DB.prepare(`UPDATE clients SET nom=?, centre=?, specialite=?, potentiel=?, categorie=?, secteur=?, jour_heure_habituel=?, contacts=?, observations=?, frequence_visite_mensuelle=? WHERE id=?`).bind(...values, id)
-    : env.PROVISIT_DB.prepare(`INSERT INTO clients (id, nom, centre, specialite, potentiel, categorie, secteur, jour_heure_habituel, contacts, observations, frequence_visite_mensuelle, actif) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`).bind(id, ...values)];
-  const vmId = typeof body?.vm_id === "string" ? body.vm_id : "";
-  const supervisorId = typeof body?.superviseur_id === "string" ? body.superviseur_id : "";
-  if (vmId) {
-    const vm = await env.PROVISIT_DB.prepare("SELECT id FROM profiles WHERE id = ? AND role = 'vm' AND actif = 1").bind(vmId).first();
-    if (!vm) return json({ error: "vm_not_found" }, 400, origin);
+
+  const selectedVmIds = isSupervisor
+    ? [...new Set((Array.isArray(body?.vm_ids) ? body.vm_ids : (typeof body?.vm_id === "string" && body.vm_id ? [body.vm_id] : [])).filter(v => typeof v === "string" && v))]
+    : (typeof body?.vm_id === "string" && body.vm_id ? [body.vm_id] : []);
+  if (selectedVmIds.length > 30) return json({ error: "too_many_vms" }, 400, origin);
+
+  if (isSupervisor) {
+    const teamRows = await env.PROVISIT_DB.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all();
+    const teamIds = (teamRows.results || []).map(row => row.equipe_id).filter(Boolean);
+    if (!teamIds.length) return json({ error: "supervisor_no_team", message: "Aucune équipe n'est rattachée à votre compte superviseur." }, 403, origin);
+    if (!selectedVmIds.length) return json({ error: "vm_required", message: "Sélectionnez au moins un VM à associer à ce client." }, 400, origin);
+    const vmRows = await env.PROVISIT_DB.prepare(
+      "SELECT id FROM profiles WHERE role='vm' AND actif=1 AND id IN (" + selectedVmIds.map(() => "?").join(",") + ") AND equipe_id IN (" + teamIds.map(() => "?").join(",") + ")"
+    ).bind(...selectedVmIds, ...teamIds).all();
+    if ((vmRows.results || []).length !== selectedVmIds.length) {
+      return json({ error: "vm_outside_supervisor_team", message: "Un VM sélectionné ne fait pas partie de vos équipes ou n'est plus actif." }, 403, origin);
+    }
+  } else if (selectedVmIds.length) {
+    const vmRows = await env.PROVISIT_DB.prepare(
+      "SELECT id FROM profiles WHERE role='vm' AND actif=1 AND id IN (" + selectedVmIds.map(() => "?").join(",") + ")"
+    ).bind(...selectedVmIds).all();
+    if ((vmRows.results || []).length !== selectedVmIds.length) return json({ error: "vm_not_found" }, 400, origin);
   }
+
+  if (isSupervisor) {
+    const statements = [
+      env.PROVISIT_DB.prepare(
+        "INSERT INTO clients (id,nom,centre,specialite,potentiel,categorie,secteur,jour_heure_habituel,contacts,observations,frequence_visite_mensuelle,actif) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)"
+      ).bind(id, ...values),
+      env.PROVISIT_DB.prepare("INSERT INTO portefeuille_superviseurs (client_id,superviseur_id) VALUES (?,?)").bind(id, session.id),
+      ...selectedVmIds.map(vmId => env.PROVISIT_DB.prepare("INSERT INTO portefeuille (client_id,vm_id) VALUES (?,?)").bind(id, vmId))
+    ];
+    await env.PROVISIT_DB.batch(statements);
+    return json({ ok: true, id, vm_count: selectedVmIds.length }, 201, origin);
+  }
+
+  const exists = editing ? await env.PROVISIT_DB.prepare("SELECT id FROM clients WHERE id = ?").bind(id).first() : null;
+  if (editing && !exists) return json({ error: "client_not_found" }, 404, origin);
+  const statements = [editing
+    ? env.PROVISIT_DB.prepare("UPDATE clients SET nom=?,centre=?,specialite=?,potentiel=?,categorie=?,secteur=?,jour_heure_habituel=?,contacts=?,observations=?,frequence_visite_mensuelle=? WHERE id=?").bind(...values, id)
+    : env.PROVISIT_DB.prepare("INSERT INTO clients (id,nom,centre,specialite,potentiel,categorie,secteur,jour_heure_habituel,contacts,observations,frequence_visite_mensuelle,actif) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)").bind(id, ...values)];
+  const supervisorId = typeof body?.superviseur_id === "string" ? body.superviseur_id : "";
   if (supervisorId) {
-    const supervisor = await env.PROVISIT_DB.prepare("SELECT id FROM profiles WHERE id = ? AND role = 'superviseur' AND actif = 1").bind(supervisorId).first();
+    const supervisor = await env.PROVISIT_DB.prepare("SELECT id FROM profiles WHERE id=? AND role='superviseur' AND actif=1").bind(supervisorId).first();
     if (!supervisor) return json({ error: "supervisor_not_found" }, 400, origin);
   }
-  statements.push(env.PROVISIT_DB.prepare("DELETE FROM portefeuille WHERE client_id = ?").bind(id));
-  if (vmId) statements.push(env.PROVISIT_DB.prepare("INSERT INTO portefeuille (client_id, vm_id) VALUES (?, ?)").bind(id, vmId));
-  statements.push(env.PROVISIT_DB.prepare("DELETE FROM portefeuille_superviseurs WHERE client_id = ?").bind(id));
-  if (supervisorId) statements.push(env.PROVISIT_DB.prepare("INSERT INTO portefeuille_superviseurs (client_id, superviseur_id) VALUES (?, ?)").bind(id, supervisorId));
+  statements.push(env.PROVISIT_DB.prepare("DELETE FROM portefeuille WHERE client_id=?").bind(id));
+  for (const vmId of selectedVmIds) statements.push(env.PROVISIT_DB.prepare("INSERT INTO portefeuille (client_id,vm_id) VALUES (?,?)").bind(id, vmId));
+  statements.push(env.PROVISIT_DB.prepare("DELETE FROM portefeuille_superviseurs WHERE client_id=?").bind(id));
+  if (supervisorId) statements.push(env.PROVISIT_DB.prepare("INSERT INTO portefeuille_superviseurs (client_id,superviseur_id) VALUES (?,?)").bind(id, supervisorId));
   await env.PROVISIT_DB.batch(statements);
   return json({ ok: true, id }, 200, origin);
 }
-
 async function updateManagementClient(request,env,origin){
  const session=await authenticatedSession(request,env);
  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
