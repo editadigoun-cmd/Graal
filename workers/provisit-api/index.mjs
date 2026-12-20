@@ -714,6 +714,13 @@ async function submitVmPlanningWeek(request, env, origin) {
   const fawaz = auth.session.id === "e86efe52-ed01-4d04-8eec-e539fd1e4b30";
   const equipeKey = String(profile?.equipe_nom || "").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   const equipeOdypharm2 = equipeKey === "ODYPHARM2";
+  const isTilTeam = ["1674d861-cd10-428e-a430-cfb6790faf62","2aed270e-2542-4efc-a069-08644a23a74c"].includes(profile?.equipe_id || "");
+  if (isTilTeam) {
+    for (const day of ["LUNDI","MARDI","MERCREDI"]) {
+      const lowCount = rows.filter(row => row.jour === day && row.potentiel === "FAIBLE").length;
+      if (lowCount > 5) return json({ error: "til_daily_low_quota_exceeded", message: "Les équipes TIL Nord et TIL Sud peuvent programmer au maximum 5 clients FAIBLES par jour du lundi au mercredi." }, 400, origin);
+    }
+  }
   if (!programme.mode_pharmacie_uniquement && !fawaz && auth.session.id !== "bb2519e6-04d8-4740-b878-a0b999ad7606") {
     const minMedical = numberSetting("visites_minimum_medical_jour", 15);
     const minPharmacy = numberSetting("visites_minimum_pharmacie_jour", 3);
