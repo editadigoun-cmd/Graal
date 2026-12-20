@@ -2034,16 +2034,31 @@ async function saveManagementClient(request, env, origin) {
 async function updateManagementClient(request,env,origin){
  const session=await authenticatedSession(request,env);
  if(!session||!session.actif)return json({error:"session_invalid"},401,origin);
- if(session.role!=="admin")return json({error:"role_not_allowed"},403,origin);
+ const isAdmin=session.role==="admin",isSupervisor=session.role==="superviseur";
+ if(!isAdmin&&!isSupervisor)return json({error:"role_not_allowed"},403,origin);
  const body=await requestJson(request),id=typeof body?.id==="string"?body.id:"";
  if(!id)return json({error:"invalid_client_update"},400,origin);
- const allowed=["nom","centre","specialite","potentiel","categorie","secteur","jour_heure_habituel","contacts","observations","frequence_visite_mensuelle","actif"];
+ if(isSupervisor){
+  const owned=await env.PROVISIT_DB.prepare(
+   "SELECT 1 ok FROM portefeuille_superviseurs WHERE client_id=? AND superviseur_id=? LIMIT 1"
+  ).bind(id,session.id).first();
+  if(!owned)return json({error:"client_outside_supervisor_portfolio"},403,origin);
+  const teamIds=((await env.PROVISIT_DB.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all()).results||[]).map(x=>x.equipe_id);
+  if(!teamIds.length)return json({error:"supervisor_no_team"},403,origin);
+  const vmRows=await env.PROVISIT_DB.prepare(
+   "SELECT 1 ok FROM portefeuille pf JOIN profiles p ON p.id=pf.vm_id WHERE pf.client_id=? AND p.equipe_id IN ("+teamIds.map(()=>"?").join(",")+") LIMIT 1"
+  ).bind(id,...teamIds).first();
+  if(!vmRows)return json({error:"client_without_vm_in_supervisor_team"},403,origin);
+ }
+ const allowed=isSupervisor
+  ?["nom","centre","specialite","potentiel","categorie","secteur","jour_heure_habituel","contacts","observations","frequence_visite_mensuelle"]
+  :["nom","centre","specialite","potentiel","categorie","secteur","jour_heure_habituel","contacts","observations","frequence_visite_mensuelle","actif"];
  const entries=Object.entries(body).filter(([k])=>allowed.includes(k));
  if(!entries.length)return json({error:"no_valid_fields"},400,origin);
  const sets=[],values=[];
  for(const [key,value] of entries){
   if(key==="nom"&&(!String(value||"").trim()||String(value).length>200))return json({error:"invalid_client_name"},400,origin);
-  if(key==="frequence_visite_mensuelle"&&(!Number.isFinite(Number(value))||Number(value)<0||Number(value)>31))return json({error:"invalid_frequency"},400,origin);
+  if(key==="frequence_visite_mensuelle"&&(!Number.isFinite(Number(value))||Number(value)<1||Number(value)>31))return json({error:"invalid_frequency"},400,origin);
   if(key==="actif"&&typeof value!=="boolean")return json({error:"invalid_active_flag"},400,origin);
   sets.push(key+"=?");values.push(key==="actif"?(value?1:0):value===""?null:value);
  }
