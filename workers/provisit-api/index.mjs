@@ -1958,8 +1958,7 @@ async function saveManagementClient(request, env, origin) {
   if (!session || !session.actif) return json({ error: "session_invalid" }, 401, origin);
   const isAdmin = session.role === "admin";
   const isSupervisor = session.role === "superviseur";
-  const isVm = session.role === "vm";
-  if (!isAdmin && !isSupervisor && !isVm) return json({ error: "role_not_allowed" }, 403, origin);
+  if (!isAdmin && !isSupervisor) return json({ error: "role_not_allowed" }, 403, origin);
 
   const body = await requestJson(request);
   if (body?.action === "assign") {
@@ -1982,7 +1981,6 @@ async function saveManagementClient(request, env, origin) {
 
   const editing = typeof body?.id === "string" && !!body.id;
   if (isSupervisor && editing) return json({ error: "supervisor_create_only" }, 403, origin);
-  if (isVm && editing) return json({ error: "vm_create_only" }, 403, origin);
 
   const id = editing ? body.id : crypto.randomUUID();
   const p = body?.client || {};
@@ -1998,7 +1996,7 @@ async function saveManagementClient(request, env, origin) {
   const values = [nom, nullable(p.centre), specialite, potentiel, nullable(p.categorie), secteur,
     nullable(p.jour_heure_habituel), nullable(p.contacts), nullable(p.observations), frequency];
 
-  const selectedVmIds = isVm ? [session.id] : isSupervisor
+  const selectedVmIds = isSupervisor
     ? [...new Set((Array.isArray(body?.vm_ids) ? body.vm_ids : (typeof body?.vm_id === "string" && body.vm_id ? [body.vm_id] : [])).filter(v => typeof v === "string" && v))]
     : (typeof body?.vm_id === "string" && body.vm_id ? [body.vm_id] : []);
   if (selectedVmIds.length > 30) return json({ error: "too_many_vms" }, 400, origin);
@@ -2019,16 +2017,6 @@ async function saveManagementClient(request, env, origin) {
       "SELECT id FROM profiles WHERE role='vm' AND actif=1 AND id IN (" + selectedVmIds.map(() => "?").join(",") + ")"
     ).bind(...selectedVmIds).all();
     if ((vmRows.results || []).length !== selectedVmIds.length) return json({ error: "vm_not_found" }, 400, origin);
-  }
-
-  if (isVm) {
-    await env.PROVISIT_DB.batch([
-      env.PROVISIT_DB.prepare(
-        "INSERT INTO clients (id,nom,centre,specialite,potentiel,categorie,secteur,jour_heure_habituel,contacts,observations,frequence_visite_mensuelle,actif) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)"
-      ).bind(id, ...values),
-      env.PROVISIT_DB.prepare("INSERT INTO portefeuille (client_id,vm_id) VALUES (?,?)").bind(id, session.id)
-    ]);
-    return json({ ok: true, id, vm_count: 1 }, 201, origin);
   }
 
   if (isSupervisor) {
