@@ -1,4 +1,5 @@
 name: Deploy Provisit to Cloudflare
+# Re-run deployment after TIL quota and supervisor portfolio permission fixes.
 on:
   push:
     branches: [main]
