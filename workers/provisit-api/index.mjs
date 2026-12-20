@@ -598,7 +598,7 @@ async function addVmPlanningLines(request, env, origin) {
   if (["SOUMIS","VALIDE"].includes(validation?.statut)) return json({ error: "planning_day_locked" }, 409, origin);
   const placeholders = ids.map(() => "?").join(",");
   const clients = await env.PROVISIT_DB.prepare(
-    `SELECT id, specialite, secteur FROM clients WHERE actif=1 AND id IN (${placeholders})`
+    `SELECT id, specialite, secteur, potentiel FROM clients WHERE actif=1 AND id IN (${placeholders})`
   ).bind(...ids).all();
   if ((clients.results || []).length !== ids.length) return json({ error: "client_unavailable" }, 400, origin);
   const alternatingSectorTeam = ["f2e94e91-40ee-4be5-b72b-0cee7cc1fd9c","929677bc-0a37-4fbd-bb27-074153aad709"].includes(auth.session.equipe_id || "");
@@ -608,6 +608,16 @@ async function addVmPlanningLines(request, env, origin) {
   }
   if ((clients.results || []).some(client => type === "PHARMACIE" ? client.specialite !== "PHARMACIE" : client.specialite === "PHARMACIE")) {
     return json({ error: "visit_type_mismatch" }, 400, origin);
+  }
+  const isTilTeam = ["1674d861-cd10-428e-a430-cfb6790faf62","2aed270e-2542-4efc-a069-08644a23a74c"].includes(auth.session.equipe_id || "");
+  if (isTilTeam && type === "MEDICAL" && ["LUNDI","MARDI","MERCREDI"].includes(jour)) {
+    const existingLow = await env.PROVISIT_DB.prepare(
+      "SELECT COUNT(*) AS n FROM programme_lignes pl JOIN clients c ON c.id=pl.client_id WHERE pl.programme_id=? AND pl.jour=? AND c.potentiel='FAIBLE'"
+    ).bind(programmeId,jour).first();
+    const incomingLow = (clients.results || []).filter(client => client.potentiel === "FAIBLE").length;
+    if (Number(existingLow?.n || 0) + incomingLow > 5) {
+      return json({ error: "til_daily_low_quota_exceeded", message: "Les équipes TIL Nord et TIL Sud peuvent programmer au maximum 5 clients FAIBLES par jour du lundi au mercredi." }, 400, origin);
+    }
   }
   if (programme.mode_pharmacie_uniquement && type !== "PHARMACIE") return json({ error: "pharmacy_only_programme" }, 400, origin);
   const existing = await env.PROVISIT_DB.prepare(
