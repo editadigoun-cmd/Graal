@@ -545,14 +545,14 @@ export default function Planning() {
         })}
       </div>
 
-      {estTilNord ? (
+      {estTilNord || estTilSud ? (
         <Card className="border-sky-200 bg-sky-50/60">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-bold text-ink-700">Programmation par fréquence — {JOUR_LABEL[jourActif]}</p>
             <p className="text-sm font-extrabold tabular-nums text-sky-700">{lignes.filter((l) => l.jour === jourActif).length} client(s)</p>
           </div>
           <p className="mt-2 text-xs text-ink-600">
-            {estTilSud ? 'Les clients sont sélectionnés selon leur fréquence mensuelle. Du lundi au mercredi : 5 clients MOYENS maximum par jour. Ce plafond ne limite pas le nombre total de visites.' : 'Les clients sont sélectionnés selon leur fréquence de visite. Maximum 5 clients FAIBLES par jour du lundi au mercredi.'}
+            Les clients sont sélectionnés selon leur fréquence mensuelle. Du lundi au mercredi : maximum 5 clients FAIBLES par jour.
           </p>
         </Card>
       ) : (
@@ -820,7 +820,7 @@ export default function Planning() {
                           {bloque && (
                             <p className="text-[10px] text-flame-600 truncate">
                               {bloqueQuota
-                                ? estTilNord && ['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif) && c.potentiel === 'FAIBLE' ? 'Maximum de 5 clients FAIBLES par jour atteint' :
+                                ? (estTilNord || estTilSud) && ['LUNDI', 'MARDI', 'MERCREDI'].includes(jourActif) && c.potentiel === 'FAIBLE' ? 'Maximum de 5 clients FAIBLES par jour atteint' :
                                   estOdypharm2 ? 'Maximum de 18 pharmacies par jour atteint' :
                                   totalJourProjete >= seuils.maxVisitesJour ? `Maximum de ${seuils.maxVisitesJour} visites par jour atteint` :
                                   JOURS_DEROGATION_MOYEN.includes(jourActif) && c.potentiel === 'MOYEN' ? `Maximum de ${seuils.maxMoyenLunMarMer} MOYENS par jour atteint` :
