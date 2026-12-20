@@ -2056,16 +2056,12 @@ async function updateManagementClient(request,env,origin){
  const body=await requestJson(request),id=typeof body?.id==="string"?body.id:"";
  if(!id)return json({error:"invalid_client_update"},400,origin);
  if(isSupervisor){
-  const owned=await env.PROVISIT_DB.prepare(
-   "SELECT 1 ok FROM portefeuille_superviseurs WHERE client_id=? AND superviseur_id=? LIMIT 1"
-  ).bind(id,session.id).first();
-  if(!owned)return json({error:"client_outside_supervisor_portfolio"},403,origin);
   const teamIds=((await env.PROVISIT_DB.prepare("SELECT equipe_id FROM superviseur_equipes WHERE superviseur_id=?").bind(session.id).all()).results||[]).map(x=>x.equipe_id);
   if(!teamIds.length)return json({error:"supervisor_no_team"},403,origin);
   const vmRows=await env.PROVISIT_DB.prepare(
    "SELECT 1 ok FROM portefeuille pf JOIN profiles p ON p.id=pf.vm_id WHERE pf.client_id=? AND p.equipe_id IN ("+teamIds.map(()=>"?").join(",")+") LIMIT 1"
   ).bind(id,...teamIds).first();
-  if(!vmRows)return json({error:"client_without_vm_in_supervisor_team"},403,origin);
+  if(!vmRows)return json({error:"client_outside_supervisor_teams"},403,origin);
  }
  const allowed=isSupervisor
   ?["nom","centre","specialite","potentiel","categorie","secteur","jour_heure_habituel","contacts","observations","frequence_visite_mensuelle"]
