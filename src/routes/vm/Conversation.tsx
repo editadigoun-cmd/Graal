@@ -470,11 +470,24 @@ export default function Conversation() {
                 ) : m.type === 'audio' && url ? (
                   <AudioBubble url={url} mine={mine} />
                 ) : m.type === 'fichier' && url ? (
-                  <a href={url} download={m.contenu ?? 'fichier'} className={`flex items-center gap-2 ${mine ? 'text-white' : 'text-royal-600'}`}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const lien = document.createElement('a')
+                      lien.href = url
+                      lien.download = (m.contenu ?? 'fichier').replace(/[\\\\/:*?"<>|]/g, '_')
+                      lien.rel = 'noopener'
+                      lien.style.display = 'none'
+                      document.body.appendChild(lien)
+                      lien.click()
+                      lien.remove()
+                    }}
+                    className={`flex w-full items-center gap-2 text-left ${mine ? 'text-white' : 'text-royal-600'}`}
+                  >
                     <IconClipboard className="h-4 w-4 flex-shrink-0" />
                     <span className="underline truncate">{m.contenu ?? 'Fichier'}</span>
                     <IconDownload className="h-3.5 w-3.5 flex-shrink-0" />
-                  </a>
+                  </button>
                 ) : m.piece_jointe_path && !url ? (
                   <p className="italic opacity-70">Chargement de la pièce jointe…</p>
                 ) : (
