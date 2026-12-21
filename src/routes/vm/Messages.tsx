@@ -7,6 +7,7 @@ import { IconChat, IconUsers } from '@/components/ui/icons'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { provisitApi } from '@/lib/provisitApi'
 import dayjs from 'dayjs'
+import { BENIN_TZ, nowBenin } from '@/lib/time'
 
 interface ConvSummary {
   id: string
@@ -17,6 +18,17 @@ interface ConvSummary {
   autreNom: string
   nonLus: number
   noms: Record<string, string>
+}
+
+function formatDernierMessage(value: string | null) {
+  if (!value) return ''
+  const date = dayjs(value).tz(BENIN_TZ)
+  if (!date.isValid()) return ''
+  const aujourdHui = nowBenin()
+  if (date.isSame(aujourdHui, 'day')) return `Aujourd’hui ${date.format('HH:mm')}`
+  if (date.isSame(aujourdHui.subtract(1, 'day'), 'day')) return `Hier ${date.format('HH:mm')}`
+  if (date.year() === aujourdHui.year()) return date.format('D MMMM HH:mm')
+  return date.format('D MMMM YYYY [à] HH:mm')
 }
 
 function apercuMessage(type: string, contenu: string | null) {
@@ -84,7 +96,7 @@ export default function Messages() {
               <p className={`mt-0.5 text-xs truncate ${c.nonLus > 0 ? 'font-semibold text-ink-700' : 'text-ink-400'}`}>{c.dernierMessage ?? 'Nouvelle conversation'}</p>
             </div>
             <div className="flex flex-shrink-0 flex-col items-end gap-1.5">
-              {c.dernierAt && <span className={`text-[10px] ${c.nonLus > 0 ? 'font-bold text-emerald-600' : 'text-ink-300'}`}>{dayjs(c.dernierAt).format('HH:mm')}</span>}
+              {c.dernierAt && <span className={`text-[10px] ${c.nonLus > 0 ? 'font-bold text-emerald-600' : 'text-ink-300'}`}>{formatDernierMessage(c.dernierAt)}</span>}
               {c.nonLus > 0 && (
                 <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-emerald-500 px-1.5 text-[10px] font-bold text-white">
                   {c.nonLus > 99 ? '99+' : c.nonLus}
