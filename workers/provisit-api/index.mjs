@@ -2022,12 +2022,23 @@ async function saveManagementClient(request, env, origin) {
   if (isSupervisor) {
     const statements = [
       env.PROVISIT_DB.prepare(
-        "INSERT INTO clients (id,nom,centre,specialite,potentiel,categorie,secteur,jour_heure_habituel,contacts,observations,frequence_visite_mensuelle,actif) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)"
-      ).bind(id, ...values),
-      env.PROVISIT_DB.prepare("INSERT INTO portefeuille_superviseurs (client_id,superviseur_id) VALUES (?,?)").bind(id, session.id),
-      ...selectedVmIds.map(vmId => env.PROVISIT_DB.prepare("INSERT INTO portefeuille (client_id,vm_id) VALUES (?,?)").bind(id, vmId))
+        "INSERT INTO clients (id,nom,centre,specialite,potentiel,categorie,secteur,jour_heure_habituel,contacts,observations,frequence_visite_mensuelle,actif,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?,?)"
+      ).bind(id, ...values, new Date().toISOString(), new Date().toISOString()),
+      env.PROVISIT_DB.prepare("INSERT INTO portefeuille_superviseurs (id,client_id,superviseur_id,created_at) VALUES (?,?,?,?)").bind(crypto.randomUUID(), id, session.id, new Date().toISOString()),
+      ...selectedVmIds.map(vmId => env.PROVISIT_DB.prepare("INSERT INTO portefeuille (id,client_id,vm_id,created_at) VALUES (?,?,?,?)").bind(crypto.randomUUID(), id, vmId, new Date().toISOString()))
     ];
-    await env.PROVISIT_DB.batch(statements);
+    try {
+      await env.PROVISIT_DB.batch(statements);
+    } catch (error) {
+      console.error("SUPERVISOR_CLIENT_CREATE_FAILED", JSON.stringify({
+        reference: request.headers.get("X-Request-ID") || null,
+        supervisor_id: session.id,
+        vm_count: selectedVmIds.length,
+        message: String(error),
+        name: error?.name || "Error"
+      }));
+      return json({ error: "client_creation_failed", message: "La création du client ou son affectation a échoué. Aucune confirmation d'enregistrement n'a été envoyée." }, 500, origin);
+    }
     return json({ ok: true, id, vm_count: selectedVmIds.length }, 201, origin);
   }
 
@@ -3735,7 +3746,16 @@ async function messagingFiles(request,env,origin){
   const member=s.role==="admin"||!!(await env.PROVISIT_DB.prepare("SELECT 1 ok FROM conversation_participants WHERE conversation_id=? AND profile_id=?").bind(match[1],s.id).first());
   if(!member)return new Response("Not found",{status:404});
   const object=await env.PROVISIT_FILES.get(key);if(!object)return new Response("Not found",{status:404});
-  const headers=new Headers();object.writeHttpMetadata(headers);headers.set("cache-control","private, max-age=300");if(origin)headers.set("access-control-allow-origin",origin);headers.set("vary","Origin");
+  const headers=new Headers();object.writeHttpMetadata(headers);
+  const filename=String(object.customMetadata?.name||"document").replace(/[\\r\\n"]/g,"_").slice(0,180);
+  headers.set("content-disposition","attachment; filename*=UTF-8''"+encodeURIComponent(filename));
+  headers.set("cache-control","private, no-store");
+  headers.set("x-content-type-options","nosniff");
+  headers.set("access-control-allow-methods","GET, OPTIONS");
+  headers.set("access-control-allow-headers","Authorization, Content-Type, X-Request-ID");
+  headers.set("access-control-expose-headers","Content-Disposition, Content-Type");
+  if(origin)headers.set("access-control-allow-origin",origin);
+  headers.set("vary","Origin");
   return new Response(object.body,{headers});
  }
  return json({error:"method_not_allowed"},405,origin);
