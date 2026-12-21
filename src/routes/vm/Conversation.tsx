@@ -470,7 +470,7 @@ export default function Conversation() {
                 ) : m.type === 'audio' && url ? (
                   <AudioBubble url={url} mine={mine} />
                 ) : m.type === 'fichier' && url ? (
-                  <a href={url} target="_blank" rel="noopener noreferrer" className={`flex items-center gap-2 ${mine ? 'text-white' : 'text-royal-600'}`}>
+                  <a href={url} download={m.contenu ?? 'fichier'} className={`flex items-center gap-2 ${mine ? 'text-white' : 'text-royal-600'}`}>
                     <IconClipboard className="h-4 w-4 flex-shrink-0" />
                     <span className="underline truncate">{m.contenu ?? 'Fichier'}</span>
                     <IconDownload className="h-3.5 w-3.5 flex-shrink-0" />
