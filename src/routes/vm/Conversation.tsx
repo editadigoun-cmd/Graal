@@ -186,6 +186,7 @@ export default function Conversation() {
   const [nomsParId, setNomsParId] = useState<Record<string, string>>({})
   const [avatarsParId, setAvatarsParId] = useState<Record<string, string | null>>({})
   const [signedUrls, setSignedUrls] = useState<Record<string, string>>({})
+  const [attachmentErrors, setAttachmentErrors] = useState<Record<string, string>>({})
   const [envoiEnCours, setEnvoiEnCours] = useState(false)
   const [enregistrement, setEnregistrement] = useState(false)
   const [recordingStream, setRecordingStream] = useState<MediaStream | null>(null)
@@ -307,14 +308,27 @@ export default function Conversation() {
 
   useEffect(()=>{
     let active=true
-    const missing=messages.filter(m=>m.piece_jointe_path&&!signedUrls[m.piece_jointe_path])
+    const missing=messages.filter(m=>m.piece_jointe_path&&!signedUrls[m.piece_jointe_path]&&!attachmentErrors[m.piece_jointe_path])
     if(!session?.access_token||missing.length===0)return
     Promise.all(missing.map(async m=>{
-      try{const blob=await provisitDownload('/api/messaging/files?path='+encodeURIComponent(m.piece_jointe_path!),session.access_token);return [m.piece_jointe_path!,URL.createObjectURL(blob)] as const}
-      catch{return [m.piece_jointe_path!,null] as const}
-    })).then(pairs=>{if(!active)return;setSignedUrls(cur=>{const next={...cur};pairs.forEach(([path,url])=>{if(url)next[path]=url});return next})})
+      try{
+        const blob=await provisitDownload('/api/messaging/files?path='+encodeURIComponent(m.piece_jointe_path!),session.access_token)
+        if(!blob.size)throw new Error('Le fichier reçu est vide.')
+        return [m.piece_jointe_path!,URL.createObjectURL(blob),null] as const
+      }catch(error){
+        return [m.piece_jointe_path!,null,error instanceof Error?error.message:'Téléchargement impossible.'] as const
+      }
+    })).then(pairs=>{
+      if(!active)return
+      setSignedUrls(cur=>{const next={...cur};pairs.forEach(([path,url])=>{if(url)next[path]=url});return next})
+      setAttachmentErrors(cur=>{const next={...cur};pairs.forEach(([path,url,message])=>{if(!url&&message)next[path]=message});return next})
+    })
     return()=>{active=false}
-  },[messages,session?.access_token,signedUrls])
+  },[messages,session?.access_token,signedUrls,attachmentErrors])
+
+  function rechargerPieceJointe(path:string){
+    setAttachmentErrors(cur=>{const next={...cur};delete next[path];return next})
+  }
 
   async function envoyer(){
     if(!texte.trim()||!session?.access_token||!conversationId)return
@@ -488,6 +502,11 @@ export default function Conversation() {
                     <span className="underline truncate">{m.contenu ?? 'Fichier'}</span>
                     <IconDownload className="h-3.5 w-3.5 flex-shrink-0" />
                   </button>
+                ) : m.piece_jointe_path && !url && attachmentErrors[m.piece_jointe_path] ? (
+                  <div className="space-y-1">
+                    <p className="text-xs text-red-200">Impossible de charger la pièce jointe : {attachmentErrors[m.piece_jointe_path]}</p>
+                    <button type="button" onClick={() => rechargerPieceJointe(m.piece_jointe_path!)} className="text-xs font-semibold underline">Réessayer</button>
+                  </div>
                 ) : m.piece_jointe_path && !url ? (
                   <p className="italic opacity-70">Chargement de la pièce jointe…</p>
                 ) : (
