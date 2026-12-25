@@ -10,6 +10,25 @@ import { provisitApi, provisitUpload, provisitDownload } from '@/lib/provisitApi
 import { BENIN_TZ, nowBenin } from '@/lib/time'
 import type { Database } from '@/types/database'
 import dayjs from 'dayjs'
+import { Capacitor, registerPlugin } from '@capacitor/core'
+
+
+type NativeAttachmentPlugin = {
+  saveAttachment(options: { filename: string; mimeType: string; data: string }): Promise<{ saved: boolean; filename: string; location: string }>
+}
+const NativeAttachment = registerPlugin<NativeAttachmentPlugin>('NativePdf')
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error("Impossible de lire la pièce jointe."))
+    reader.onload = () => {
+      const value = String(reader.result || '')
+      resolve(value.slice(value.indexOf(',') + 1))
+    }
+    reader.readAsDataURL(blob)
+  })
+}
 
 type Message = Database['public']['Tables']['messages']['Row']
 type Appel = Database['public']['Tables']['appels_programmes']['Row']
@@ -326,6 +345,37 @@ export default function Conversation() {
     return()=>{active=false}
   },[messages,session?.access_token,signedUrls,attachmentErrors])
 
+  async function telechargerPieceJointe(path: string, filename: string, mimeType = 'application/octet-stream') {
+    if (!session?.access_token) return
+    setErreur(null)
+    try {
+      const blob = await provisitDownload('/api/messaging/files?path=' + encodeURIComponent(path), session.access_token)
+      if (!blob.size) throw new Error('Le fichier reçu est vide.')
+      const safeName = filename.replace(/[\\\\/:*?"<>|]/g, '_') || 'piece-jointe'
+      if (Capacitor.isNativePlatform()) {
+        const data = await blobToBase64(blob)
+        const result = await NativeAttachment.saveAttachment({
+          filename: safeName,
+          mimeType: blob.type || mimeType,
+          data
+        })
+        setErreur('Fichier enregistré dans ' + result.location + '.')
+      } else {
+        const objectUrl = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = objectUrl
+        link.download = safeName
+        link.rel = 'noopener'
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000)
+      }
+    } catch (error) {
+      setErreur(error instanceof Error ? error.message : 'Téléchargement impossible.')
+    }
+  }
+
   function rechargerPieceJointe(path:string){
     setAttachmentErrors(cur=>{const next={...cur};delete next[path];return next})
   }
@@ -478,24 +528,25 @@ export default function Conversation() {
                   </div>
                 )}
                 {m.type === 'image' && url ? (
-                  <a href={url} target="_blank" rel="noopener noreferrer">
-                    <img src={url} alt={m.contenu ?? 'Image'} className="max-w-full rounded-xl mb-1" />
-                  </a>
+                  <div className="space-y-1">
+                    <a href={url} target="_blank" rel="noopener noreferrer">
+                      <img src={url} alt={m.contenu ?? 'Image'} className="max-w-full rounded-xl mb-1" />
+                    </a>
+                    <button type="button" onClick={() => void telechargerPieceJointe(m.piece_jointe_path!, m.contenu ?? 'image')} className={`flex items-center gap-1 text-[11px] font-semibold ${mine ? 'text-white/90' : 'text-royal-600'}`}>
+                      <IconDownload className="h-3.5 w-3.5" /> Télécharger l'image
+                    </button>
+                  </div>
                 ) : m.type === 'audio' && url ? (
-                  <AudioBubble url={url} mine={mine} />
+                  <div className="space-y-1">
+                    <AudioBubble url={url} mine={mine} />
+                    <button type="button" onClick={() => void telechargerPieceJointe(m.piece_jointe_path!, m.contenu ?? 'message-vocal.webm', 'audio/webm')} className={`flex items-center gap-1 text-[11px] font-semibold ${mine ? 'text-white/90' : 'text-royal-600'}`}>
+                      <IconDownload className="h-3.5 w-3.5" /> Télécharger l'audio
+                    </button>
+                  </div>
                 ) : m.type === 'fichier' && url ? (
                   <button
                     type="button"
-                    onClick={() => {
-                      const lien = document.createElement('a')
-                      lien.href = url
-                      lien.download = (m.contenu ?? 'fichier').replace(/[\\\\/:*?"<>|]/g, '_')
-                      lien.rel = 'noopener'
-                      lien.style.display = 'none'
-                      document.body.appendChild(lien)
-                      lien.click()
-                      lien.remove()
-                    }}
+                    onClick={() => void telechargerPieceJointe(m.piece_jointe_path!, m.contenu ?? 'fichier')}
                     className={`flex w-full items-center gap-2 text-left ${mine ? 'text-white' : 'text-royal-600'}`}
                   >
                     <IconClipboard className="h-4 w-4 flex-shrink-0" />
