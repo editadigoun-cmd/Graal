@@ -143,7 +143,7 @@ public class NativePdfPlugin extends Plugin {
             call.reject("Le fichier est vide.");
             return;
         }
-        filename = filename.replaceAll("[\\\\\\\\/:*?\\\"<>|\\\\r\\\\n]", "_");
+        filename = filename.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
         byte[] bytes;
         try {
             bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
