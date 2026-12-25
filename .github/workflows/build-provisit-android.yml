@@ -24,7 +24,6 @@ permissions:
 
 jobs:
   android:
-    if: false # Re-enable after Cloudflare-only frontend migration
     runs-on: ubuntu-latest
     env:
       VITE_APP_TIMEZONE: Africa/Porto-Novo
