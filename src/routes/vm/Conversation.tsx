@@ -210,6 +210,8 @@ export default function Conversation() {
   const [enregistrement, setEnregistrement] = useState(false)
   const [recordingStream, setRecordingStream] = useState<MediaStream | null>(null)
   const [erreur, setErreur] = useState<string | null>(null)
+  const [info, setInfo] = useState<string | null>(null)
+  const [pieceApercu, setPieceApercu] = useState<{ url: string; filename: string; mimeType: string } | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
@@ -359,7 +361,7 @@ export default function Conversation() {
           mimeType: blob.type || mimeType,
           data
         })
-        setErreur('Fichier enregistré dans ' + result.location + '.')
+        setInfo('Fichier enregistré dans ' + result.location + '.')
       } else {
         const objectUrl = URL.createObjectURL(blob)
         const link = document.createElement('a')
@@ -374,6 +376,12 @@ export default function Conversation() {
     } catch (error) {
       setErreur(error instanceof Error ? error.message : 'Téléchargement impossible.')
     }
+  }
+
+  function ouvrirApercu(url: string, filename: string) {
+    const ext = filename.split('.').pop()?.toLowerCase() ?? ''
+    const mimeType = ext === 'pdf' ? 'application/pdf' : ['png','jpg','jpeg','gif','webp'].includes(ext) ? 'image/' + (ext === 'jpg' ? 'jpeg' : ext) : ['mp3','mpeg'].includes(ext) ? 'audio/mpeg' : ext === 'wav' ? 'audio/wav' : ['mp4','webm'].includes(ext) ? 'video/' + ext : ['txt','csv'].includes(ext) ? 'text/plain' : ''
+    setPieceApercu({ url, filename, mimeType })
   }
 
   function rechargerPieceJointe(path:string){
@@ -544,15 +552,14 @@ export default function Conversation() {
                     </button>
                   </div>
                 ) : m.type === 'fichier' && url ? (
-                  <button
-                    type="button"
-                    onClick={() => void telechargerPieceJointe(m.piece_jointe_path!, m.contenu ?? 'fichier')}
-                    className={`flex w-full items-center gap-2 text-left ${mine ? 'text-white' : 'text-royal-600'}`}
-                  >
-                    <IconClipboard className="h-4 w-4 flex-shrink-0" />
-                    <span className="underline truncate">{m.contenu ?? 'Fichier'}</span>
-                    <IconDownload className="h-3.5 w-3.5 flex-shrink-0" />
-                  </button>
+                  <div className="flex min-w-[190px] items-center gap-3">
+                    <IconClipboard className="h-5 w-5 flex-shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <button type="button" onClick={() => ouvrirApercu(url, m.contenu ?? 'fichier')} className="block max-w-full truncate text-left font-semibold underline">{m.contenu ?? 'Fichier'}</button>
+                      <p className={`text-[10px] ${mine ? 'text-white/65' : 'text-ink-400'}`}>Cliquer pour consulter</p>
+                    </div>
+                    <button type="button" title="Télécharger" onClick={() => void telechargerPieceJointe(m.piece_jointe_path!, m.contenu ?? 'fichier')} className="rounded-full p-2 hover:bg-black/10"><IconDownload className="h-4 w-4" /></button>
+                  </div>
                 ) : m.piece_jointe_path && !url && attachmentErrors[m.piece_jointe_path] ? (
                   <div className="space-y-1">
                     <p className="text-xs text-red-200">Impossible de charger la pièce jointe : {attachmentErrors[m.piece_jointe_path]}</p>
@@ -571,6 +578,7 @@ export default function Conversation() {
         <div ref={bottomRef} />
       </div>
 
+      {info && <div className="bg-emerald-50 px-4 py-2 text-xs text-emerald-700">{info}<button onClick={() => setInfo(null)} className="ml-2 underline">Fermer</button></div>}
       {erreur && (
         <div className="flex items-center gap-2 bg-red-50 px-4 py-2 text-xs text-red-600">
           <IconAlert className="h-3.5 w-3.5 flex-shrink-0" /><span>{erreur}</span>
@@ -661,6 +669,17 @@ export default function Conversation() {
         </div>
       </Modal>
 
+      <Modal open={!!pieceApercu} onClose={() => setPieceApercu(null)} title={pieceApercu?.filename ?? 'Aperçu du document'} description="Consultation sans téléchargement" maxWidth="max-w-5xl">
+        {pieceApercu && <div className="space-y-3">
+          {pieceApercu.mimeType.startsWith('image/') ? <img src={pieceApercu.url} alt={pieceApercu.filename} className="mx-auto max-h-[65vh] max-w-full rounded-xl object-contain" />
+            : pieceApercu.mimeType === 'application/pdf' ? <iframe src={pieceApercu.url} title={pieceApercu.filename} className="h-[65vh] w-full rounded-xl border border-ink-100" />
+            : pieceApercu.mimeType.startsWith('audio/') ? <audio src={pieceApercu.url} controls className="w-full" />
+            : pieceApercu.mimeType.startsWith('video/') ? <video src={pieceApercu.url} controls className="max-h-[65vh] w-full rounded-xl" />
+            : pieceApercu.mimeType === 'text/plain' ? <iframe src={pieceApercu.url} title={pieceApercu.filename} className="h-[65vh] w-full rounded-xl border border-ink-100 bg-white" />
+            : <div className="rounded-xl bg-ink-50 p-6 text-center"><IconClipboard className="mx-auto mb-2 h-8 w-8 text-ink-400" /><p className="font-semibold text-ink-700">Aperçu intégré indisponible pour ce format</p><p className="mt-1 text-sm text-ink-500">Téléchargez le document pour l’ouvrir avec votre application habituelle.</p></div>}
+          <div className="flex justify-end"><a href={pieceApercu.url} download={pieceApercu.filename} className="inline-flex items-center gap-2 rounded-xl bg-royal-600 px-4 py-2 text-sm font-semibold text-white"><IconDownload className="h-4 w-4" />Télécharger</a></div>
+        </div>}
+      </Modal>
       {activeCall && (
         <CallOverlay
           roomUrl={activeCall.url}
