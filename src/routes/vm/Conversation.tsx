@@ -539,7 +539,7 @@ export default function Conversation() {
                 ) : m.type === 'audio' && url ? (
                   <div className="space-y-1">
                     <AudioBubble url={url} mine={mine} />
-                    <button type="button" onClick={() => void telechargerPieceJointe(m.piece_jointe_path!, m.contenu ?? 'message-vocal.webm', 'audio/webm')} className={`flex items-center gap-1 text-[11px] font-semibold ${mine ? 'text-white/90' : 'text-royal-600'}`}>
+                    <button type="button" onClick={() => void telechargerPieceJointe(m.piece_jointe_path!, 'message-vocal.webm', 'audio/webm')} className={`flex items-center gap-1 text-[11px] font-semibold ${mine ? 'text-white/90' : 'text-royal-600'}`}>
                       <IconDownload className="h-3.5 w-3.5" /> Télécharger l'audio
                     </button>
                   </div>
