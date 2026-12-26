@@ -10,6 +10,7 @@ import { provisitApi, provisitUpload, provisitDownload } from '@/lib/provisitApi
 import { BENIN_TZ, nowBenin } from '@/lib/time'
 import type { Database } from '@/types/database'
 import dayjs from 'dayjs'
+import * as pdfjsLib from 'pdfjs-dist'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 
 
@@ -28,6 +29,69 @@ function blobToBase64(blob: Blob): Promise<string> {
     }
     reader.readAsDataURL(blob)
   })
+}
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString()
+
+function PdfPreview({ url, filename }: { url: string; filename: string }) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    let documentTask: ReturnType<typeof pdfjsLib.getDocument> | null = null
+    const container = containerRef.current
+    if (!container) return
+    container.replaceChildren()
+    setLoading(true)
+    setError(null)
+
+    void (async () => {
+      try {
+        const response = await fetch(url)
+        if (!response.ok) throw new Error('Le PDF ne peut pas être chargé.')
+        const data = await response.arrayBuffer()
+        if (cancelled) return
+        documentTask = pdfjsLib.getDocument({ data })
+        const pdf = await documentTask.promise
+        for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+          if (cancelled || !container) break
+          const page = await pdf.getPage(pageNumber)
+          const viewport = page.getViewport({ scale: Math.min(1.5, Math.max(1, (container.clientWidth || 720) / page.getViewport({ scale: 1 }).width)) })
+          const canvas = window.document.createElement('canvas')
+          const context = canvas.getContext('2d')
+          if (!context) throw new Error('Impossible de préparer l’aperçu PDF.')
+          const ratio = window.devicePixelRatio || 1
+          canvas.width = Math.floor(viewport.width * ratio)
+          canvas.height = Math.floor(viewport.height * ratio)
+          canvas.style.width = viewport.width + 'px'
+          canvas.style.height = viewport.height + 'px'
+          canvas.className = 'mx-auto mb-3 max-w-full rounded-lg bg-white shadow'
+          container.appendChild(canvas)
+          await page.render({ canvas, canvasContext: context, viewport, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined }).promise
+        }
+        if (!cancelled) setLoading(false)
+      } catch (cause) {
+        if (!cancelled) {
+          setError(cause instanceof Error ? cause.message : 'Aperçu PDF indisponible.')
+          setLoading(false)
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      void documentTask?.destroy()
+      container.replaceChildren()
+    }
+  }, [url])
+
+  return <div className="max-h-[65vh] overflow-auto rounded-xl bg-ink-100 p-2">
+    {loading && <p className="py-8 text-center text-sm text-ink-500">Chargement du PDF…</p>}
+    {error && <p className="py-8 text-center text-sm text-red-600">{error}</p>}
+    <div ref={containerRef} aria-label={'Aperçu de ' + filename} />
+  </div>
 }
 
 type Message = Database['public']['Tables']['messages']['Row']
@@ -672,7 +736,7 @@ export default function Conversation() {
       <Modal open={!!pieceApercu} onClose={() => setPieceApercu(null)} title={pieceApercu?.filename ?? 'Aperçu du document'} description="Consultation sans téléchargement" maxWidth="max-w-5xl">
         {pieceApercu && <div className="space-y-3">
           {pieceApercu.mimeType.startsWith('image/') ? <img src={pieceApercu.url} alt={pieceApercu.filename} className="mx-auto max-h-[65vh] max-w-full rounded-xl object-contain" />
-            : pieceApercu.mimeType === 'application/pdf' ? <iframe src={pieceApercu.url} title={pieceApercu.filename} className="h-[65vh] w-full rounded-xl border border-ink-100" />
+            : pieceApercu.mimeType === 'application/pdf' ? <PdfPreview url={pieceApercu.url} filename={pieceApercu.filename} />
             : pieceApercu.mimeType.startsWith('audio/') ? <audio src={pieceApercu.url} controls className="w-full" />
             : pieceApercu.mimeType.startsWith('video/') ? <video src={pieceApercu.url} controls className="max-h-[65vh] w-full rounded-xl" />
             : pieceApercu.mimeType === 'text/plain' ? <iframe src={pieceApercu.url} title={pieceApercu.filename} className="h-[65vh] w-full rounded-xl border border-ink-100 bg-white" />
