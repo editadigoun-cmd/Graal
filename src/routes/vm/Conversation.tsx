@@ -280,6 +280,7 @@ export default function Conversation() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const audioChunksRef = useRef<Blob[]>([])
+  const attachmentLoadsRef = useRef<Set<string>>(new Set())
 
   const [appels, setAppels] = useState<Appel[]>([])
   const [enregistrements, setEnregistrements] = useState<Record<string, Enregistrement[]>>({})
@@ -392,23 +393,26 @@ export default function Conversation() {
   }
 
   useEffect(()=>{
-    let active=true
-    const missing=messages.filter(m=>m.piece_jointe_path&&!signedUrls[m.piece_jointe_path]&&!attachmentErrors[m.piece_jointe_path])
-    if(!session?.access_token||missing.length===0)return
-    Promise.all(missing.map(async m=>{
-      try{
-        const blob=await provisitDownload('/api/messaging/files?path='+encodeURIComponent(m.piece_jointe_path!),session.access_token)
-        if(!blob.size)throw new Error('Le fichier reçu est vide.')
-        return [m.piece_jointe_path!,URL.createObjectURL(blob),null] as const
-      }catch(error){
-        return [m.piece_jointe_path!,null,error instanceof Error?error.message:'Téléchargement impossible.'] as const
-      }
-    })).then(pairs=>{
-      if(!active)return
-      setSignedUrls(cur=>{const next={...cur};pairs.forEach(([path,url])=>{if(url)next[path]=url});return next})
-      setAttachmentErrors(cur=>{const next={...cur};pairs.forEach(([path,url,message])=>{if(!url&&message)next[path]=message});return next})
-    })
-    return()=>{active=false}
+    const token=session?.access_token
+    if(!token)return
+    const paths=[...new Set(messages.map(m=>m.piece_jointe_path).filter((path):path is string=>!!path))]
+    for(const path of paths){
+      if(signedUrls[path]||attachmentErrors[path]||attachmentLoadsRef.current.has(path))continue
+      // A polling refresh replaces the messages array every few seconds. Keep each
+      // attachment request alive across those refreshes instead of cancelling/restarting it.
+      attachmentLoadsRef.current.add(path)
+      void (async()=>{
+        try{
+          const blob=await provisitDownload('/api/messaging/files?path='+encodeURIComponent(path),token)
+          if(!blob.size)throw new Error('Le fichier reçu est vide.')
+          setSignedUrls(cur=>cur[path]?cur:{...cur,[path]:URL.createObjectURL(blob)})
+        }catch(error){
+          setAttachmentErrors(cur=>cur[path]?cur:{...cur,[path]:error instanceof Error?error.message:'Téléchargement impossible.'})
+        }finally{
+          attachmentLoadsRef.current.delete(path)
+        }
+      })()
+    }
   },[messages,session?.access_token,signedUrls,attachmentErrors])
 
   async function telechargerPieceJointe(path: string, filename: string, mimeType = 'application/octet-stream') {
