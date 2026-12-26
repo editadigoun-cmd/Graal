@@ -50,7 +50,18 @@ jobs:
         run: npx cap sync android
       - name: Build release APK
         working-directory: android
-        run: ./gradlew assembleRelease
+        run: |
+          attempt=1
+          until ./gradlew assembleRelease --no-daemon; do
+            if [ "$attempt" -ge 4 ]; then
+              echo "Android build failed after $attempt attempts."
+              exit 1
+            fi
+            delay=$((attempt * 30))
+            echo "Gradle dependency/build request failed; retrying in ${delay}s (attempt $((attempt + 1))/4)."
+            sleep "$delay"
+            attempt=$((attempt + 1))
+          done
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
