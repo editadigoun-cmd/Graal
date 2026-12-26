@@ -69,7 +69,7 @@ function PdfPreview({ url, filename }: { url: string; filename: string }) {
           canvas.style.height = viewport.height + 'px'
           canvas.className = 'mx-auto mb-3 max-w-full rounded-lg bg-white shadow'
           container.appendChild(canvas)
-          await page.render({ canvas, canvasContext: context, viewport, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined }).promise
+          await page.render({ canvasContext: context, viewport, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined }).promise
         }
         if (!cancelled) setLoading(false)
       } catch (cause) {
